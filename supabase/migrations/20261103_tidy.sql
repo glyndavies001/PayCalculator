@@ -61,3 +61,22 @@ alter policy "glyn_bills delete" on public.glyn_bills to authenticated
   using (((select auth.uid()) = user_id) or ((select p.role from public.profiles p where p.id = (select auth.uid())) = 'owner'));
 alter policy "glyn_bills insert" on public.glyn_bills to authenticated
   with check (((select auth.uid()) = user_id) or ((select p.role from public.profiles p where p.id = (select auth.uid())) = 'owner'));
+
+-- Same two-step rules, written so the linter sees auth.jwt() worked out once per query.
+alter policy "own bank data after two-step" on public.bank_accounts
+  using ((user_id = (select auth.uid())) and (((select auth.jwt()) ->> 'aal') = 'aal2'));
+alter policy "own bank data after two-step" on public.bank_pots
+  using ((user_id = (select auth.uid())) and (((select auth.jwt()) ->> 'aal') = 'aal2'));
+alter policy "own bank data after two-step" on public.bank_transactions
+  using ((user_id = (select auth.uid())) and (((select auth.jwt()) ->> 'aal') = 'aal2'));
+alter policy "own bank data after two-step" on public.bank_pot_history
+  using ((user_id = (select auth.uid())) and (((select auth.jwt()) ->> 'aal') = 'aal2'));
+alter policy "own bank prefs after two-step" on public.bank_prefs
+  using ((user_id = (select auth.uid())) and (((select auth.jwt()) ->> 'aal') = 'aal2'))
+  with check ((user_id = (select auth.uid())) and (((select auth.jwt()) ->> 'aal') = 'aal2'));
+alter policy "own policies after two-step" on public.policies
+  using ((user_id = (select auth.uid())) and (((select auth.jwt()) ->> 'aal') = 'aal2'))
+  with check ((user_id = (select auth.uid())) and (((select auth.jwt()) ->> 'aal') = 'aal2'));
+alter policy "rename own plugs after two-step" on public.energy_devices
+  using ((user_id = (select auth.uid())) and (((select auth.jwt()) ->> 'aal') = 'aal2'))
+  with check ((user_id = (select auth.uid())) and (((select auth.jwt()) ->> 'aal') = 'aal2'));
