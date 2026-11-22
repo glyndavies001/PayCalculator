@@ -929,7 +929,7 @@ function parseTierOverride(v) {
   if (typeof v === "object" && Number.isInteger(v.tierIdx)) return v.period === getCurrentPayPeriodKey() ? v.tierIdx : null;
   return null;
 }
-const APP_VERSION = "1.25.0";
+const APP_VERSION = "1.25.1";
 // What's new: after an update, a note of what's changed shows once on each phone (every version
 // since it was last opened; not on a new install), and again from Diag → App & Status.
 // Add an entry, newest first, with every update you'd notice. Each point is {b: bold start, t: the rest}.
@@ -938,6 +938,9 @@ const newsFor = (notes, isOwner) => notes
   .map(n => ({ ...n, items: n.items.filter(it => !it.owner || isOwner) }))
   .filter(n => n.items.length);
 const WHATS_NEW = [
+  { v: "1.25.1", date: "22 Nov 2026", items: [
+    { b: "Vinted", t: " — when you log an offer, the games to pick from are now in A–Z order.", owner: true },
+  ] },
   { v: "1.25.0", date: "22 Nov 2026", items: [
     { b: "Vinted", t: " — a new page (🏷️ at the top of the Dashboard) for the games you're selling. Add each game with its asking price (and the lowest you'd take), then log offers as they come in, bundles too. Each offer shows how close it is to your price in green, amber or red, and the top shows the best mix of offers to accept for the most money.", owner: true },
   ] },
@@ -4535,7 +4538,8 @@ function VintedOfferSheet({ user, offer, preset, items, byId, sold, offers, onCl
   const [sure, setSure] = useState(false);
   const status = offer ? offer.status : "open";
   // Games to choose from: the ones for sale, plus any this offer already covers.
-  const choices = items.filter(i => !sold[i.id] || (offer && offer.item_ids.includes(i.id)));
+  const choices = items.filter(i => !sold[i.id] || (offer && offer.item_ids.includes(i.id)))
+    .sort((a, b) => a.name.localeCompare(b.name, "en-GB", { sensitivity: "base", numeric: true }));   // A–Z
   const buyers = [...new Set(offers.map(o => o.buyer).filter(b => b && b !== "Bought at asking price"))];
   const draft = { item_ids: [...games], amount: vintedMoney(amount) || 0 };
   const sc = games.size ? vintedScore(draft, byId) : null;
