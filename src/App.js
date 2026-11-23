@@ -929,7 +929,7 @@ function parseTierOverride(v) {
   if (typeof v === "object" && Number.isInteger(v.tierIdx)) return v.period === getCurrentPayPeriodKey() ? v.tierIdx : null;
   return null;
 }
-const APP_VERSION = "1.25.1";
+const APP_VERSION = "1.26.0";
 // What's new: after an update, a note of what's changed shows once on each phone (every version
 // since it was last opened; not on a new install), and again from Diag → App & Status.
 // Add an entry, newest first, with every update you'd notice. Each point is {b: bold start, t: the rest}.
@@ -938,6 +938,9 @@ const newsFor = (notes, isOwner) => notes
   .map(n => ({ ...n, items: n.items.filter(it => !it.owner || isOwner) }))
   .filter(n => n.items.length);
 const WHATS_NEW = [
+  { v: "1.26.0", date: "23 Nov 2026", items: [
+    { b: "Gas on the Energy page", t: " — your gas use and cost now come from the smart meter through Bright too: yesterday, the month so far, where the month's heading, and the last 30 days. Like electricity, it's about a day behind." },
+  ] },
   { v: "1.25.1", date: "22 Nov 2026", items: [
     { b: "Vinted", t: " — when you log an offer, the games to pick from are now in A–Z order.", owner: true },
   ] },
@@ -4024,17 +4027,18 @@ const energyMissing = error => {
 };
 // The electricity unit rate (pence per kWh) and its VAT, from an energy policy's details, e.g.
 // "Electricity unit rate: 26.282p per kWh" and "Electricity VAT: 0% from 1 October 2026".
-function energyRateOf(policies) {
+function energyRateOf(policies, fuel = "electricity") {
+  const gas = fuel === "gas", is = gas ? /\bgas\b/i : /electric/i;
   for (const p of policies || []) {
     const ds = (Array.isArray(p.details) ? p.details : []).filter(d => d && d.label && d.value);
-    const rateD = ds.find(d => /electric/i.test(d.label) && /unit/i.test(d.label))
-      || ds.find(d => /unit rate/i.test(d.label) && !/gas/i.test(d.label));
+    const rateD = ds.find(d => is.test(d.label) && /unit/i.test(d.label))
+      || (gas ? null : ds.find(d => /unit rate/i.test(d.label) && !/gas/i.test(d.label)));
     if (!rateD) continue;
     const v = String(rateD.value);
     const pm = v.match(/(\d+(?:\.\d+)?)\s*p\b/i), gm = v.match(/£\s*(\d+(?:\.\d+)?)/);
     const pence = pm ? Number(pm[1]) : gm ? Number(gm[1]) * 100 : null;
     if (!pence || !isFinite(pence) || pence <= 0 || pence > 200) continue;
-    const vatD = ds.find(d => /electric/i.test(d.label) && /vat/i.test(d.label));
+    const vatD = ds.find(d => is.test(d.label) && /vat/i.test(d.label));
     const vm = vatD && String(vatD.value).match(/(\d+(?:\.\d+)?)\s*%/);
     return { pence, vat: vm ? Number(vm[1]) : 0, from: p.provider || p.name || "your energy policy" };
   }
@@ -4627,9 +4631,11 @@ function EnergyPage({ user, mfa, onEnterCode, isOwner }) {
   const [devices, setDevices] = useState([]);
   const [days, setDays] = useState([]);             // the plugs' days: {device_id, day, wh}
   const [house, setHouse] = useState([]);           // Bright's days: {day, kwh, halves}
+  const [gas, setGas] = useState([]);               // Bright's gas days: {day, kwh, halves}
   const [readings, setReadings] = useState([]);     // today's plug readings (at most one a minute): {device_id, at, watts, total_wh}
   const [trail, setTrail] = useState([]);           // what's come in since the page opened: {t, w: {device id: watts}}
   const [rate, setRate] = useState(null);
+  const [gasRate, setGasRate] = useState(null);
   const [liveAt, setLiveAt] = useState(null);
   const [liveProblem, setLiveProblem] = useState(null);
   const [busy, setBusy] = useState(null);           // what's being done, e.g. "shelly"
@@ -4657,13 +4663,15 @@ function EnergyPage({ user, mfa, onEnterCode, isOwner }) {
       }
       return { data: all };
     };
-    const [d, h, r] = await Promise.all([
+    const [d, h, r, g] = await Promise.all([
       jwtRetry(() => supabase.from("energy_days").select("device_id,day,wh").gte("day", since)),
       jwtRetry(() => supabase.from("energy_house").select("day,kwh,halves").gte("day", since)),
       readToday(),
+      jwtRetry(() => supabase.from("energy_gas").select("day,kwh,halves").gte("day", since)),
     ]);
     if (!d.error) setDays(d.data || []);
     if (!h.error) setHouse((h.data || []).map(x => ({ day: x.day, kwh: Number(x.kwh) || 0, halves: Number(x.halves) || 0 })));
+    if (!g.error) setGas((g.data || []).map(x => ({ day: x.day, kwh: Number(x.kwh) || 0, halves: Number(x.halves) || 0 })));   // gas is optional
     if (!r.error) setReadings(r.data);
     return d.error || h.error || r.error || null;
   }, [user, since]);
@@ -4690,6 +4698,7 @@ function EnergyPage({ user, mfa, onEnterCode, isOwner }) {
     if (dErr) reportDbError("getEnergy", dErr); else reportDbError("getEnergy", null);
     setDevices(dv.data || []);
     setRate((!st.error && st.rate) || (!pol.error && pol.data ? energyRateOf(pol.data) : null));
+    setGasRate((!st.error && st.gasRate) || (!pol.error && pol.data ? energyRateOf(pol.data, "gas") : null));
     if (!st.error) setStatus(st);
     setState("ready");
   }, [user, isOwner, mfa.level, readHistory]);
@@ -5161,11 +5170,62 @@ function EnergyPage({ user, mfa, onEnterCode, isOwner }) {
         </div>
       )}
 
+      {/* ── Gas, from Bright (when it has a gas meter for the house) ── */}
+      {brightLinked && (status.bright.gas || gas.length > 0) && (() => {
+        const gasMoney = kwh => { const c = energyCost(kwh, gasRate); return c == null ? null : fmt(c); };
+        const gasFull = gas.filter(g => g.halves >= 46).sort((a, b) => b.day.localeCompare(a.day));
+        const gasLast = gasFull[0] || null;
+        const gasMonth = gas.filter(g => g.day >= monthStart);
+        const gasMonthKwh = gasMonth.reduce((a, g) => a + g.kwh, 0);
+        const gasMonthTo = gasMonth.reduce((a, g) => (g.day > a ? g.day : a), "");
+        const gasMonthFull = gasMonth.filter(g => g.halves >= 46);
+        const gasHeading = gasMonthFull.length >= 2 ? gasMonthFull.reduce((a, g) => a + g.kwh, 0) / gasMonthFull.length * monthDays : null;
+        const gasOn = Object.fromEntries(gasFull.map(g => [g.day, g.kwh]));
+        const gasData = Array.from({ length: 30 }, (_, i) => { const day = isoDayShift(today, i - 29); return { day, label: String(Number(day.slice(8))), gas: gasOn[day] != null ? gasOn[day] : null }; });
+        const row = (label, kwh) => (
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", gap: 10, padding: "4px 0" }}>
+            <span style={{ fontSize: 14.5, color: "#e8eaf0" }}>{label}</span>
+            <span><span style={{ fontSize: 13.5, color: SUBTEXT }}>{kwhText(kwh)}</span>{gasRate && <span style={{ fontSize: 15.5, fontWeight: 800, color: "#e8eaf0", marginLeft: 10 }}>{gasMoney(kwh)}</span>}</span>
+          </div>
+        );
+        return (
+          <div style={card}>
+            <div style={hdr}>🔥 Gas</div>
+            {!gasLast && !gasMonth.length && <div style={small}>Nothing from your gas meter yet. Bright is usually a day behind.</div>}
+            {gasLast && row(gasLast.day === isoDayShift(today, -1) ? "Yesterday" : energyDayLabel(gasLast.day), gasLast.kwh)}
+            {gasMonth.length > 0 && row(energyMonthName(today) + " to " + energyDayLabel(gasMonthTo).replace(/^\w+ /, ""), gasMonthKwh)}
+            {gasHeading != null && (
+              <div style={{ fontSize: 13, color: SUBTEXT, marginTop: 8, lineHeight: 1.5 }}>
+                Heading for about <b style={{ color: "#e8eaf0" }}>{gasRate ? gasMoney(gasHeading) : kwhText(gasHeading)}</b>{gasRate ? " (" + kwhText(gasHeading) + ")" : ""} by the end of {energyMonthName(today)}.
+              </div>
+            )}
+            {gasFull.length > 1 && (
+              <div style={{ marginTop: 10 }}>
+                <div style={{ ...small, fontWeight: 700, marginBottom: 2 }}>Last 30 days</div>
+                <ResponsiveContainer width="100%" height={150}>
+                  <BarChart data={gasData} margin={{ top: 6, right: 4, left: 0, bottom: 0 }}>
+                    <CartesianGrid stroke="#1e2535" vertical={false}/>
+                    <XAxis dataKey="label" interval={6} {...axis}/>
+                    <YAxis tickFormatter={kTick} width={40} {...axis}/>
+                    <Tooltip {...tip} cursor={{ fill: "rgba(255,159,67,0.08)" }} labelFormatter={(l, p) => (p && p[0] ? energyDayLabel(p[0].payload.day) : l)} formatter={v => [kwhText(Number(v) || 0) + (gasRate ? " · " + gasMoney(Number(v) || 0) : ""), "Gas"]}/>
+                    <Bar dataKey="gas" fill="#ff9f43" isAnimationActive={false}/>
+                  </BarChart>
+                </ResponsiveContainer>
+              </div>
+            )}
+            <div style={{ ...small, marginTop: 10 }}>From your gas smart meter, through Bright, about a day behind.{gasRate ? " Costs are for the gas used; the standing charge is on top." : ""}</div>
+          </div>
+        );
+      })()}
+
       {/* ── The rate ── */}
       {(shown.length > 0 || brightLinked) && (
         <div style={{ ...small, margin: "0 4px 12px" }}>
           {rate ? <>Costs use {rate.pence}p per kWh{rate.vat ? " plus " + rate.vat + "% VAT" : ""}, from {isOwner ? "your" : "the"} {rate.from} policy.{isOwner ? " Change it in Policies." : ""}</>
             : <span style={{ color: "#ffb84a" }}>{isOwner ? "Add an \"Electricity unit rate\" detail (like 26.28p per kWh) to your energy policy in Policies to see costs." : "Costs show once the electricity rate is added to the energy policy."}</span>}
+          {brightLinked && (status.bright.gas || gas.length > 0) && (gasRate
+            ? <> Gas uses {gasRate.pence}p per kWh{gasRate.vat ? " plus " + gasRate.vat + "% VAT" : ""}.</>
+            : <span style={{ color: "#ffb84a" }}> {isOwner ? "Add a \"Gas unit rate\" detail to the energy policy to see gas costs." : "Gas costs show once the gas rate is added to the energy policy."}</span>)}
         </div>
       )}
 

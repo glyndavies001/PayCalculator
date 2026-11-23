@@ -5,9 +5,10 @@
 // (on/off), apower (watts now) and aenergy.total (Wh, the plug's own running total). The API allows
 // one call a second per account.
 // Bright: the Glowmarkt API with the person's Bright login: the house's electricity in kWh per
-// half-hour, from the smart meter via the DCC, normally a day behind.
+// half-hour, from the smart meter via the DCC, normally a day behind. Gas too (kWh per half-hour, into
+// energy_gas) when Bright has a gas meter for the house; gas problems never stop the electricity.
 //
-// POST …/energy {action:"status"}                          what the Energy page shows about the links, and the rate
+// POST …/energy {action:"status"}                          what the Energy page shows about the links, and the rates
 // POST …/energy {action:"shelly_link", server, key}        save the Shelly key, find the plugs (two-step)
 // POST …/energy {action:"shelly_add", id}                  add a plug by its Device ID (two-step)
 // POST …/energy {action:"shelly_unlink"}                   forget the Shelly key; plugs and history kept (two-step)
@@ -251,17 +252,22 @@ async function brightToken(userId, link) {
   link.bright_token = t.token; link.bright_token_exp = iso(t.exp);
   return t.token;
 }
-// The smart meter's electricity use (kWh), from the person's virtual entities.
-async function brightResource(token) {
+// The smart meters' electricity and gas use (kWh), from the person's virtual entities.
+export async function brightResources(token) {
+  const out = { electricity: null, gas: null };
   const ves = await glow("virtualentity", { token });
   for (const ve of Array.isArray(ves) ? ves : []) {
     const inline = Array.isArray(ve.resources) ? ve.resources : null;
     const list = inline && inline.some(r => r && r.classifier) ? inline
       : ((await glow(`virtualentity/${ve.veId}/resources`, { token })) || {}).resources || [];
-    const r = list.find(x => x && x.classifier === "electricity.consumption");
-    if (r && r.resourceId) return r.resourceId;
+    for (const x of list) {
+      if (!x || !x.resourceId) continue;
+      if (x.classifier === "electricity.consumption" && !out.electricity) out.electricity = x.resourceId;
+      if (x.classifier === "gas.consumption" && !out.gas) out.gas = x.resourceId;
+    }
+    if (out.electricity && out.gas) break;
   }
-  return null;
+  return out;
 }
 const ukDay = new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/London", year: "numeric", month: "2-digit", day: "2-digit" });
 export const ukDayOf = ms => ukDay.format(new Date(ms));
@@ -284,22 +290,33 @@ export function brightDays(data) {
   }
   return [...days.values()].map(x => ({ ...x, kwh: Math.round(x.kwh * 1000) / 1000 })).sort((a, b) => a.day.localeCompare(b.day));
 }
-// Read the house's half-hours since `fromMs`, a week at a time, and keep the UK days.
-async function readHouse(userId, link, fromMs) {
-  const token = await brightToken(userId, link);
-  let resource = link.bright_resource;
-  if (!resource) {
-    resource = await brightResource(token);
-    if (!resource) throw new BrightError("no_meter");
-    await patchLink(userId, { bright_resource: resource });
-  }
+// One resource's half-hours since `fromMs`, a week at a time, kept as UK days by `put`.
+async function readResource(userId, token, resource, fromMs, put) {
   let kept = 0;
   const now = Date.now();
   for (let from = fromMs; from < now; from += BRIGHT_WINDOW_DAYS * DAY) {
     const to = Math.min(now, from + BRIGHT_WINDOW_DAYS * DAY);
     const j = await glow(`resource/${resource}/readings`, { token, params: { from: glowTime(from), to: glowTime(to), period: "PT30M", offset: 0, function: "sum", nulls: 1 } });
     const days = brightDays(j && j.data);
-    if (days.length) kept += Number(await rpc("energy_house_put", { p_user: userId, p_days: days })) || 0;
+    if (days.length) kept += Number(await rpc(put, { p_user: userId, p_days: days })) || 0;
+  }
+  return kept;
+}
+// Read the house's electricity (and gas, if Bright has a gas meter) since `fromMs`. Gas found for the
+// first time is read back as far as a new link is (35 days).
+async function readHouse(userId, link, fromMs) {
+  const token = await brightToken(userId, link);
+  let resource = link.bright_resource, gas = link.bright_gas_resource, gasNew = false;
+  if (!resource || !gas) {
+    const found = await brightResources(token);
+    if (!resource && found.electricity) { resource = found.electricity; await patchLink(userId, { bright_resource: resource }); }
+    if (!gas && found.gas) { gas = found.gas; gasNew = true; await patchLink(userId, { bright_gas_resource: gas }); }
+  }
+  if (!resource) throw new BrightError("no_meter");
+  let kept = await readResource(userId, token, resource, fromMs, "energy_house_put");
+  if (gas) {
+    try { kept += await readResource(userId, token, gas, gasNew ? Math.min(fromMs, ukMidnight(ukDayOf(Date.now() - 35 * DAY))) : fromMs, "energy_gas_put"); }
+    catch (e) { console.error("energy: gas read", e && e.message); }
   }
   return kept;
 }
@@ -348,27 +365,28 @@ async function cron() {
 const publicDevice = d => ({ id: d.id, shelly_id: d.shelly_id, name: d.name, icon: d.icon, model: d.model, sort: d.sort, hidden: d.hidden,
   online: d.online, is_on: d.is_on, watts: d.watts, total_wh: d.total_wh, read_at: d.read_at });
 
-// The electricity unit rate (pence per kWh) and VAT from the owner's energy policy, worked out as the app
-// does, so everyone in the household sees costs without reading the policy itself.
-export function rateFrom(policies) {
+// The electricity (or gas) unit rate (pence per kWh) and VAT from the owner's energy policy, worked out
+// as the app does, so everyone in the household sees costs without reading the policy itself.
+export function rateFrom(policies, fuel = "electricity") {
+  const gas = fuel === "gas", is = gas ? /\bgas\b/i : /electric/i;
   for (const p of policies || []) {
     const ds = (Array.isArray(p.details) ? p.details : []).filter(d => d && d.label && d.value);
-    const rateD = ds.find(d => /electric/i.test(d.label) && /unit/i.test(d.label)) || ds.find(d => /unit rate/i.test(d.label) && !/gas/i.test(d.label));
+    const rateD = ds.find(d => is.test(d.label) && /unit/i.test(d.label)) || (gas ? null : ds.find(d => /unit rate/i.test(d.label) && !/gas/i.test(d.label)));
     if (!rateD) continue;
     const v = String(rateD.value);
     const pm = v.match(/(\d+(?:\.\d+)?)\s*p\b/i), gm = v.match(/£\s*(\d+(?:\.\d+)?)/);
     const pence = pm ? Number(pm[1]) : gm ? Number(gm[1]) * 100 : null;
     if (!pence || !isFinite(pence) || pence <= 0 || pence > 200) continue;
-    const vatD = ds.find(d => /electric/i.test(d.label) && /vat/i.test(d.label));
+    const vatD = ds.find(d => is.test(d.label) && /vat/i.test(d.label));
     const vm = vatD && String(vatD.value).match(/(\d+(?:\.\d+)?)\s*%/);
     return { pence, vat: vm ? Number(vm[1]) : 0, from: p.provider || p.name || "the energy policy" };
   }
   return null;
 }
-async function rateOf(userId) {
-  if (!userId) return null;
+async function ratesOf(userId) {
+  if (!userId) return { electricity: null, gas: null };
   const rows = await db("GET", `policies?user_id=eq.${userId}&kind=eq.energy&archived=eq.false&select=provider,name,details`).catch(() => null);
-  return rateFrom(rows || []);
+  return { electricity: rateFrom(rows || []), gas: rateFrom(rows || [], "gas") };
 }
 
 export async function handler(req) {
@@ -394,11 +412,13 @@ export async function handler(req) {
 
     if (body.action === "status") {   // no readings and no secrets here
       const link = ownerId ? await getLink(ownerId) : null;
+      const rates = await ratesOf(ownerId);
       return json({
-        twoStep: user.aal === "aal2", owner: ownerId, canManage: isOwner, rate: await rateOf(ownerId),
+        twoStep: user.aal === "aal2", owner: ownerId, canManage: isOwner, rate: rates.electricity, gasRate: rates.gas,
         shelly: { linked: !!(link && link.shelly_key), server: link && link.shelly_key ? link.shelly_server : null,
           checkedAt: (link && link.shelly_checked_at) || null, problem: (link && link.shelly_key && link.shelly_error) || null },
         bright: { linked: !!(link && link.bright_user), user: isOwner && link && link.bright_user ? link.bright_user : null,
+          gas: !!(link && link.bright_user && link.bright_gas_resource),
           checkedAt: (link && link.bright_checked_at) || null, problem: (link && link.bright_user && link.bright_error) || null },
       });
     }
@@ -469,11 +489,12 @@ export async function handler(req) {
       let t;
       try { t = await glowAuth(username, password); }
       catch (e) { return json({ error: e.code === "signin" ? "bright_signin" : "bright_down" }, 400); }
-      let resource = null;
-      try { resource = await brightResource(t.token); } catch (_) { /* tried again on the next read */ }
+      let found = { electricity: null, gas: null };
+      try { found = await brightResources(t.token); } catch (_) { /* tried again on the next read */ }
+      const resource = found.electricity;
       const stamp = iso(Date.now());
       await putLink(user.id, { bright_user: username, bright_pass: password, bright_token: t.token, bright_token_exp: iso(t.exp),
-        bright_resource: resource, bright_linked_at: stamp, bright_error: resource ? null : brightProblem(new BrightError("no_meter")) });
+        bright_resource: resource, bright_gas_resource: found.gas, bright_linked_at: stamp, bright_error: resource ? null : brightProblem(new BrightError("no_meter")) });
       if (!resource) return json({ linked: true, meter: false });
       const link = await getLink(user.id);
       const r = await syncHouse(user.id, link, 35);
@@ -488,7 +509,7 @@ export async function handler(req) {
 
     if (body.action === "bright_unlink") {
       await patchLink(user.id, { bright_user: null, bright_pass: null, bright_token: null, bright_token_exp: null, bright_resource: null,
-        bright_linked_at: null, bright_checked_at: null, bright_error: null });
+        bright_gas_resource: null, bright_linked_at: null, bright_checked_at: null, bright_error: null });
       return json({ linked: false });
     }
 
