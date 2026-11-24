@@ -326,6 +326,7 @@ const SK = {
   paySeen:      "vaulted_pay_seen",      // the wage payment whose payday card was dismissed
   seenVersion:  "vaulted_seen_version",  // the version whose What's new this phone has seen
   aiNotice:     "vaulted_ai_notice",     // the Claude credit reminder hidden on this phone, and until when
+  energyTab:    "vaulted_energy_tab",    // Energy: the Electricity or Gas tab last used on this phone
   // Below kept for backward compat - falls back to defaults if missing
   collapsed:    "vaulted_cat_collapsed", // which category cards are folded (device-local)
   billSort:     "vaulted_bill_sort",      // how bills are ordered inside a category
@@ -929,7 +930,7 @@ function parseTierOverride(v) {
   if (typeof v === "object" && Number.isInteger(v.tierIdx)) return v.period === getCurrentPayPeriodKey() ? v.tierIdx : null;
   return null;
 }
-const APP_VERSION = "1.26.0";
+const APP_VERSION = "1.27.0";
 // What's new: after an update, a note of what's changed shows once on each phone (every version
 // since it was last opened; not on a new install), and again from Diag → App & Status.
 // Add an entry, newest first, with every update you'd notice. Each point is {b: bold start, t: the rest}.
@@ -938,6 +939,9 @@ const newsFor = (notes, isOwner) => notes
   .map(n => ({ ...n, items: n.items.filter(it => !it.owner || isOwner) }))
   .filter(n => n.items.length);
 const WHATS_NEW = [
+  { v: "1.27.0", date: "24 Nov 2026", items: [
+    { b: "Energy tidied up", t: " — Electricity and Gas now have their own tabs at the top of the Energy page, and the extra notes have gone." },
+  ] },
   { v: "1.26.0", date: "23 Nov 2026", items: [
     { b: "Gas on the Energy page", t: " — your gas use and cost now come from the smart meter through Bright too: yesterday, the month so far, where the month's heading, and the last 30 days. Like electricity, it's about a day behind." },
   ] },
@@ -4636,6 +4640,8 @@ function EnergyPage({ user, mfa, onEnterCode, isOwner }) {
   const [trail, setTrail] = useState([]);           // what's come in since the page opened: {t, w: {device id: watts}}
   const [rate, setRate] = useState(null);
   const [gasRate, setGasRate] = useState(null);
+  const [fuel, setFuel] = useState(() => { try { return localStorage.getItem(SK.energyTab) === "gas" ? "gas" : "elec"; } catch (e) { return "elec"; } });
+  const pickFuel = f => { haptic(); setFuel(f); try { localStorage.setItem(SK.energyTab, f); } catch (e) {} };
   const [liveAt, setLiveAt] = useState(null);
   const [liveProblem, setLiveProblem] = useState(null);
   const [busy, setBusy] = useState(null);           // what's being done, e.g. "shelly"
@@ -4864,7 +4870,6 @@ function EnergyPage({ user, mfa, onEnterCode, isOwner }) {
   const monthHouse = house.filter(h => h.day >= monthStart);
   const monthHouseKwh = monthHouse.reduce((a, h) => a + h.kwh, 0);
   const monthHouseTo = monthHouse.reduce((a, h) => (h.day > a ? h.day : a), "");
-  const pct = (part, whole) => (whole > 0 ? Math.round(part / whole * 100) : null);
   // Where the month's heading: the use so far over the time covered, for the whole month (shown after a day).
   const nowMs = Date.now();
   const [yy, mm] = today.split("-").map(Number);
@@ -4875,7 +4880,7 @@ function EnergyPage({ user, mfa, onEnterCode, isOwner }) {
   const houseHeading = houseFull.length >= 2 ? houseFull.reduce((a, h) => a + h.kwh, 0) / houseFull.length * monthDays : null;
   const headingLine = k => k == null ? null : (
     <div style={{ fontSize: 13, color: SUBTEXT, marginTop: 8, lineHeight: 1.5 }}>
-      Heading for about <b style={{ color: "#e8eaf0" }}>{rate ? money(k) : kwhText(k)}</b>{rate ? " (" + kwhText(k) + ")" : ""} by the end of {energyMonthName(today)}.
+      Heading for <b style={{ color: "#e8eaf0" }}>{rate ? money(k) : kwhText(k)}</b> this month
     </div>
   );
 
@@ -5069,8 +5074,21 @@ function EnergyPage({ user, mfa, onEnterCode, isOwner }) {
   const folded = shellyLinked && brightLinked && !manage && !statusLost;
   // overflowX: a graph's tooltip near the edge mustn't make the page wider than the phone (on iPhones that
   // also makes the sheets wider than the screen).
+  const hasGas = brightLinked && (status.bright.gas || gas.length > 0);
+  const tab = hasGas ? fuel : "elec";
+  const tabBtn = (f, label) => (
+    <button key={f} onClick={() => pickFuel(f)} style={{ flex: 1, background: tab === f ? "#1a3a5a" : "transparent", border: "none", borderRadius: 8,
+      color: tab === f ? "#8ec5ff" : SUBTEXT, fontSize: 14.5, fontWeight: 700, padding: "10px 8px", cursor: "pointer" }}>{label}</button>
+  );
   return (
     <div style={{ overflowX: "hidden" }}>
+      {hasGas && (
+        <div style={{ display: "flex", gap: 4, background: "#141824", border: "1px solid #1e2535", borderRadius: 11, padding: 4, marginBottom: 12 }}>
+          {tabBtn("elec", "⚡ Electricity")}
+          {tabBtn("gas", "🔥 Gas")}
+        </div>
+      )}
+      {tab === "elec" && <>
       {!statusLost && !shellyLinked && devices.length === 0 && !brightLinked && (
         <div style={{ ...card, textAlign: "center", padding: "20px 14px", lineHeight: 1.55 }}>
           <div style={{ fontSize: 28, marginBottom: 6 }}>⚡</div>
@@ -5085,7 +5103,7 @@ function EnergyPage({ user, mfa, onEnterCode, isOwner }) {
             <div style={{ fontSize: 12.5, color: SUBTEXT }}>{lastRead || liveAt ? "updated " + agoText(lastRead || liveAt) : ""}</div>
           </div>
           <div style={{ fontSize: 30, fontWeight: 800, color: "#e8eaf0", lineHeight: 1.15 }}>{wattsText(nowWatts)}</div>
-          <div style={{ fontSize: 13, color: SUBTEXT, marginBottom: 6 }}>{rate && nowWatts > 0 ? "About " + money(nowWatts / 1000) + " an hour at this rate" : "Using now"}</div>
+          <div style={{ fontSize: 13, color: SUBTEXT, marginBottom: 6 }}>{rate && nowWatts > 0 ? money(nowWatts / 1000) + " an hour" : "Using now"}</div>
           {shown.map(d => {
             const off = d.online === false, on = !off && d.is_on;
             return (
@@ -5131,7 +5149,6 @@ function EnergyPage({ user, mfa, onEnterCode, isOwner }) {
           <div style={hdr}>Last 30 days</div>
           {daysChart(ids, brightLinked, 170)}
           {legend(ids, brightLinked)}
-          {brightLinked && <div style={{ ...small, marginTop: 6 }}>Rest of house is the smart meter's total less your plugs. It's a day or so behind.</div>}
         </div>
       )}
 
@@ -5141,37 +5158,37 @@ function EnergyPage({ user, mfa, onEnterCode, isOwner }) {
           <div style={hdr}>Whole house</div>
           {!lastFull && !monthHouse.length && <div style={small}>{(status.bright.problem) || "Nothing from your smart meter yet. Bright is usually a day behind."}</div>}
           {lastFull && (() => {
-            const p = plugsOn(lastFull.day), share = pct(p, lastFull.kwh);
             return (
               <div style={{ padding: "4px 0 8px", borderBottom: monthHouse.length ? "1px solid #1a1f2e" : "none" }}>
                 <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", gap: 10 }}>
                   <span style={{ fontSize: 14.5, color: "#e8eaf0" }}>{lastFull.day === isoDayShift(today, -1) ? "Yesterday" : energyDayLabel(lastFull.day)}</span>
                   <span><span style={{ fontSize: 13.5, color: SUBTEXT }}>{kwhText(lastFull.kwh)}</span>{rate && <span style={{ fontSize: 15.5, fontWeight: 800, color: "#e8eaf0", marginLeft: 10 }}>{money(lastFull.kwh)}</span>}</span>
                 </div>
-                {shown.length > 0 && share != null && p > 0 && <div style={{ fontSize: 13, color: SUBTEXT, marginTop: 3 }}>Your plugs: {kwhText(p)} ({share}%)</div>}
               </div>
             );
           })()}
           {monthHouse.length > 0 && (() => {
-            const p = monthHouse.reduce((a, h) => a + plugsOn(h.day), 0), share = pct(p, monthHouseKwh);
             return (
               <div style={{ paddingTop: 8 }}>
                 <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", gap: 10 }}>
                   <span style={{ fontSize: 14.5, color: "#e8eaf0" }}>{energyMonthName(today)} to {energyDayLabel(monthHouseTo).replace(/^\w+ /, "")}</span>
                   <span><span style={{ fontSize: 13.5, color: SUBTEXT }}>{kwhText(monthHouseKwh)}</span>{rate && <span style={{ fontSize: 15.5, fontWeight: 800, color: "#e8eaf0", marginLeft: 10 }}>{money(monthHouseKwh)}</span>}</span>
                 </div>
-                {shown.length > 0 && share != null && p > 0 && <div style={{ fontSize: 13, color: SUBTEXT, marginTop: 3 }}>Your plugs: {kwhText(p)} ({share}%)</div>}
               </div>
             );
           })()}
           {headingLine(houseHeading)}
-          <div style={{ ...small, marginTop: 10 }}>From your smart meter, through Bright, about a day behind.{rate ? " Costs are for the units used; the standing charge is on top." : ""}</div>
           {status.bright.problem && (lastFull || monthHouse.length > 0) && <div style={{ fontSize: 13, color: "#ffb84a", marginTop: 6, lineHeight: 1.5 }}>{status.bright.problem}</div>}
         </div>
       )}
 
+      {(shown.length > 0 || brightLinked) && !rate && (
+        <div style={{ fontSize: 13, color: "#ffb84a", margin: "0 4px 12px", lineHeight: 1.5 }}>{isOwner ? "Add an \"Electricity unit rate\" detail (like 26.28p per kWh) to your energy policy in Policies to see costs." : "Costs show once the electricity rate is added to the energy policy."}</div>
+      )}
+      </>}
+
       {/* ── Gas, from Bright (when it has a gas meter for the house) ── */}
-      {brightLinked && (status.bright.gas || gas.length > 0) && (() => {
+      {tab === "gas" && (() => {
         const gasMoney = kwh => { const c = energyCost(kwh, gasRate); return c == null ? null : fmt(c); };
         const gasFull = gas.filter(g => g.halves >= 46).sort((a, b) => b.day.localeCompare(a.day));
         const gasLast = gasFull[0] || null;
@@ -5189,20 +5206,22 @@ function EnergyPage({ user, mfa, onEnterCode, isOwner }) {
           </div>
         );
         return (
+          <>
           <div style={card}>
-            <div style={hdr}>🔥 Gas</div>
+            <div style={hdr}>Gas</div>
             {!gasLast && !gasMonth.length && <div style={small}>Nothing from your gas meter yet. Bright is usually a day behind.</div>}
             {gasLast && row(gasLast.day === isoDayShift(today, -1) ? "Yesterday" : energyDayLabel(gasLast.day), gasLast.kwh)}
             {gasMonth.length > 0 && row(energyMonthName(today) + " to " + energyDayLabel(gasMonthTo).replace(/^\w+ /, ""), gasMonthKwh)}
             {gasHeading != null && (
               <div style={{ fontSize: 13, color: SUBTEXT, marginTop: 8, lineHeight: 1.5 }}>
-                Heading for about <b style={{ color: "#e8eaf0" }}>{gasRate ? gasMoney(gasHeading) : kwhText(gasHeading)}</b>{gasRate ? " (" + kwhText(gasHeading) + ")" : ""} by the end of {energyMonthName(today)}.
+                Heading for <b style={{ color: "#e8eaf0" }}>{gasRate ? gasMoney(gasHeading) : kwhText(gasHeading)}</b> this month
               </div>
             )}
+          </div>
             {gasFull.length > 1 && (
-              <div style={{ marginTop: 10 }}>
-                <div style={{ ...small, fontWeight: 700, marginBottom: 2 }}>Last 30 days</div>
-                <ResponsiveContainer width="100%" height={150}>
+              <div style={card}>
+                <div style={hdr}>Last 30 days</div>
+                <ResponsiveContainer width="100%" height={170}>
                   <BarChart data={gasData} margin={{ top: 6, right: 4, left: 0, bottom: 0 }}>
                     <CartesianGrid stroke="#1e2535" vertical={false}/>
                     <XAxis dataKey="label" interval={6} {...axis}/>
@@ -5213,21 +5232,12 @@ function EnergyPage({ user, mfa, onEnterCode, isOwner }) {
                 </ResponsiveContainer>
               </div>
             )}
-            <div style={{ ...small, marginTop: 10 }}>From your gas smart meter, through Bright, about a day behind.{gasRate ? " Costs are for the gas used; the standing charge is on top." : ""}</div>
-          </div>
+            {!gasRate && (
+              <div style={{ fontSize: 13, color: "#ffb84a", margin: "0 4px 12px", lineHeight: 1.5 }}>{isOwner ? "Add a \"Gas unit rate\" detail to the energy policy in Policies to see gas costs." : "Gas costs show once the gas rate is added to the energy policy."}</div>
+            )}
+          </>
         );
       })()}
-
-      {/* ── The rate ── */}
-      {(shown.length > 0 || brightLinked) && (
-        <div style={{ ...small, margin: "0 4px 12px" }}>
-          {rate ? <>Costs use {rate.pence}p per kWh{rate.vat ? " plus " + rate.vat + "% VAT" : ""}, from {isOwner ? "your" : "the"} {rate.from} policy.{isOwner ? " Change it in Policies." : ""}</>
-            : <span style={{ color: "#ffb84a" }}>{isOwner ? "Add an \"Electricity unit rate\" detail (like 26.28p per kWh) to your energy policy in Policies to see costs." : "Costs show once the electricity rate is added to the energy policy."}</span>}
-          {brightLinked && (status.bright.gas || gas.length > 0) && (gasRate
-            ? <> Gas uses {gasRate.pence}p per kWh{gasRate.vat ? " plus " + gasRate.vat + "% VAT" : ""}.</>
-            : <span style={{ color: "#ffb84a" }}> {isOwner ? "Add a \"Gas unit rate\" detail to the energy policy to see gas costs." : "Gas costs show once the gas rate is added to the energy policy."}</span>)}
-        </div>
-      )}
 
       {/* ── Connections: the owner's, folded away once Shelly and Bright are both connected ── */}
       {!isOwner ? null : !twoStep ? (
