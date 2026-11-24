@@ -930,7 +930,7 @@ function parseTierOverride(v) {
   if (typeof v === "object" && Number.isInteger(v.tierIdx)) return v.period === getCurrentPayPeriodKey() ? v.tierIdx : null;
   return null;
 }
-const APP_VERSION = "1.27.0";
+const APP_VERSION = "1.27.1";
 // What's new: after an update, a note of what's changed shows once on each phone (every version
 // since it was last opened; not on a new install), and again from Diag → App & Status.
 // Add an entry, newest first, with every update you'd notice. Each point is {b: bold start, t: the rest}.
@@ -939,6 +939,9 @@ const newsFor = (notes, isOwner) => notes
   .map(n => ({ ...n, items: n.items.filter(it => !it.owner || isOwner) }))
   .filter(n => n.items.length);
 const WHATS_NEW = [
+  { v: "1.27.1", date: "24 Nov 2026", items: [
+    { b: "Vinted page removed", t: " — the 🏷️ shortcut at the top of the Dashboard has gone.", owner: true },
+  ] },
   { v: "1.27.0", date: "24 Nov 2026", items: [
     { b: "Energy tidied up", t: " — Electricity and Gas now have their own tabs at the top of the Energy page, and the extra notes have gone." },
   ] },
@@ -1096,7 +1099,7 @@ function verCmp(a, b) {
   return 0;
 }
 const PRIMARY_TABS = ["Dashboard","Budget","Pay Calc","Settle Up"];
-const SECONDARY_TABS = ["Payslips","Timesheet","Gifts","Move","Policies","Energy","Vinted","Diag"];   // shortcuts at the top of the Dashboard (Vinted: temporary)
+const SECONDARY_TABS = ["Payslips","Timesheet","Gifts","Move","Policies","Energy","Diag"];   // shortcuts at the top of the Dashboard
 // Hollie's bar, and her shortcuts at the top of Home.
 const PARTNER_TABS = ["Home","Budget","Pay Calc","Move","Diag"];
 const PARTNER_SHORTCUTS = ["Settle Up","Gifts","Energy"];
@@ -2775,7 +2778,7 @@ function PotsCard({ pots }) {
   );
 }
 // Shortcuts to the pages that aren't on the bottom bar, at the top of the first page.
-const TAB_ICON = { "Payslips": "📄", "Timesheet": "⏱️", "Gifts": "🎁", "Move": "🏡", "Policies": "🛡️", "Energy": "⚡", "Vinted": "🏷️", "Diag": "🛠️", "Pay Info": "💷", "Tax Year": "📅", "Leave": "🌴", "Settle Up": "🤝" };
+const TAB_ICON = { "Payslips": "📄", "Timesheet": "⏱️", "Gifts": "🎁", "Move": "🏡", "Policies": "🛡️", "Energy": "⚡", "Diag": "🛠️", "Pay Info": "💷", "Tax Year": "📅", "Leave": "🌴", "Settle Up": "🤝" };
 function NavTiles({ tabs, onGo }) {
   if (!tabs || !tabs.length) return null;
   // Up to 5 in a row; more go in two even rows (6 = two rows of three).
@@ -4222,409 +4225,6 @@ function AiCreditCard({ user, summary, onChanged }) {
           ))}
         </div>
       )}
-    </div>
-  );
-}
-
-// -- Vinted (temporary, Glyn only) ----------------------------------------------------------------
-// Games for sale (vinted_items) and the offers on them (vinted_offers, item_ids = one game, or
-// several for a bundle). A game is sold when an accepted offer includes it. An offer is judged
-// against the asking prices of its games added up: green at or above the games' lowest prices (90%
-// of asking for a game without one), amber from 75% of asking, red below that.
-const VINTED_GOOD = 0.9, VINTED_OK = 0.75;
-const VINTED_LEVEL = { good: { c: "#00c88c", t: "Good offer" }, ok: { c: "#ffb84a", t: "Fair offer" }, low: { c: "#ff6b8a", t: "Low offer" } };
-const vintedPct = p => (p == null ? "–" : Math.round(p * 100) + "%");
-function vintedScore(offer, itemsById) {
-  const items = (offer.item_ids || []).map(id => itemsById[id]).filter(Boolean);
-  const asking = items.reduce((a, i) => a + (Number(i.asking) || 0), 0);
-  const floor = items.reduce((a, i) => a + (i.lowest != null && i.lowest !== "" ? Number(i.lowest) : VINTED_GOOD * (Number(i.asking) || 0)), 0);
-  const amount = Number(offer.amount) || 0;
-  const pct = asking > 0 ? amount / asking : null;
-  const level = amount >= floor - 0.005 ? "good" : pct != null && pct >= VINTED_OK ? "ok" : "low";
-  return { items, asking, floor, amount, pct, level };
-}
-// The games sold so far: game id -> the accepted offer that sold it.
-function vintedSold(offers) {
-  const sold = {};
-  offers.forEach(o => { if (o.status === "accepted") (o.item_ids || []).forEach(id => { if (!sold[id]) sold[id] = o; }); });
-  return sold;
-}
-// The open offers to accept together for the most money without selling a game twice, from the
-// offers that are at least fair (red ones are left out). Exact search with a cut-off for long lists.
-function vintedBestMix(offers, itemsById, sold) {
-  const cand = offers
-    .filter(o => o.status === "open" && (o.item_ids || []).length && o.item_ids.every(id => itemsById[id] && !sold[id]))
-    .map(o => ({ o, s: vintedScore(o, itemsById) }))
-    .filter(x => x.s.level !== "low" && x.s.amount > 0)
-    .sort((a, b) => b.s.amount - a.s.amount);
-  const rest = new Array(cand.length + 1).fill(0);
-  for (let i = cand.length - 1; i >= 0; i--) rest[i] = rest[i + 1] + cand[i].s.amount;
-  let best = { total: 0, picks: [] }, steps = 0;
-  const used = new Set(), picks = [];
-  const dfs = (i, total) => {
-    if (total > best.total + 0.004) best = { total, picks: picks.slice() };
-    if (i >= cand.length || total + rest[i] <= best.total + 0.004 || ++steps > 200000) return;
-    const c = cand[i];
-    if (c.o.item_ids.every(id => !used.has(id))) {
-      c.o.item_ids.forEach(id => used.add(id)); picks.push(c);
-      dfs(i + 1, total + c.s.amount);
-      picks.pop(); c.o.item_ids.forEach(id => used.delete(id));
-    }
-    dfs(i + 1, total);
-  };
-  dfs(0, 0);
-  const asking = best.picks.reduce((a, p) => a + p.s.asking, 0);
-  const games = best.picks.reduce((a, p) => a + p.s.items.length, 0);
-  return { picks: best.picks, total: best.total, asking, games, pct: asking > 0 ? best.total / asking : null };
-}
-
-function VintedPage({ user }) {
-  const [items, setItems] = useState([]);
-  const [offers, setOffers] = useState([]);
-  const [state, setState] = useState("loading");   // loading | ready | error
-  const [sheet, setSheet] = useState(null);        // {kind: "game", id?} | {kind: "offer", id?, games?}
-  const [showSold, setShowSold] = useState(false);
-  const [showDeclined, setShowDeclined] = useState(false);
-  const load = useCallback(async () => {
-    try {
-      const [a, b] = await Promise.all([
-        supabase.from("vinted_items").select("*").order("created_at"),
-        supabase.from("vinted_offers").select("*").order("created_at", { ascending: false }),
-      ]);
-      if (a.error || b.error) throw a.error || b.error;
-      setItems(a.data || []); setOffers(b.data || []); setState("ready");
-    } catch (e) { setState("error"); }
-  }, []);
-  useEffect(() => { load(); }, [load]);
-
-  const card = { background: "#141824", borderRadius: 12, border: "1px solid #1e2535", padding: "13px 14px", marginBottom: 12 };
-  const small = { fontSize: 13, color: SUBTEXT, lineHeight: 1.5 };
-  const lab = { fontSize: 12, color: SUBTEXT, fontWeight: 700, letterSpacing: 0.5, textTransform: "uppercase" };
-  const bigBtn = { flex: 1, background: "#1a3a5a", border: "1px solid #2a5a8a", borderRadius: 10, color: "#8ec5ff", fontSize: 15, fontWeight: 700, padding: "13px", cursor: "pointer" };
-  const pill = level => ({ fontSize: 12.5, fontWeight: 800, color: VINTED_LEVEL[level].c, border: "1px solid " + VINTED_LEVEL[level].c, borderRadius: 999, padding: "1px 8px", whiteSpace: "nowrap" });
-  const linkBtn = { background: "none", border: "none", color: "#8ec5ff", fontSize: 13.5, fontWeight: 700, padding: "6px 0", cursor: "pointer" };
-
-  if (state !== "ready") {
-    return (
-      <div style={{ ...card, textAlign: "center", padding: "22px 14px" }}>
-        <div style={{ fontSize: 28, marginBottom: 6 }}>🏷️</div>
-        {state === "loading" ? <div style={small}>Loading…</div> : (
-          <div>
-            <div style={small}>Couldn't load your Vinted list.</div>
-            <button onClick={() => { haptic(); setState("loading"); load(); }} style={{ ...linkBtn, marginTop: 6 }}>Try again</button>
-          </div>
-        )}
-      </div>
-    );
-  }
-
-  const byId = Object.fromEntries(items.map(i => [i.id, i]));
-  const sold = vintedSold(offers);
-  const forSale = items.filter(i => !sold[i.id]);
-  const soldItems = items.filter(i => sold[i.id]);
-  const mix = vintedBestMix(offers, byId, sold);
-  const askingLeft = forSale.reduce((a, i) => a + (Number(i.asking) || 0), 0);
-  const acceptedOffers = offers.filter(o => o.status === "accepted");
-  const soldTotal = acceptedOffers.reduce((a, o) => a + (Number(o.amount) || 0), 0);
-  const declined = offers.filter(o => o.status === "declined");
-  const canAccept = o => o.status === "open" && (o.item_ids || []).every(id => byId[id] && !sold[id]);
-  // An offer's part for one game (a bundle's amount split by asking price).
-  const shareOf = (o, item) => {
-    const s = vintedScore(o, byId);
-    return s.asking > 0 ? s.amount * (Number(item.asking) || 0) / s.asking : s.amount / Math.max(1, s.items.length);
-  };
-  const gameNames = o => (o.item_ids || []).map(id => (byId[id] ? byId[id].name : "a removed game")).join(" + ");
-
-  const offerRow = (o, forItem) => {
-    const s = vintedScore(o, byId);
-    const bundle = (o.item_ids || []).length > 1;
-    const blocked = o.status === "open" && !canAccept(o);
-    const goneNames = blocked ? (o.item_ids || []).filter(id => !byId[id] || sold[id]).map(id => (byId[id] ? byId[id].name : "a removed game")) : [];
-    return (
-      <div key={o.id + (forItem ? forItem.id : "")} onClick={() => { haptic(); setSheet({ kind: "offer", id: o.id }); }}
-        style={{ display: "flex", alignItems: "center", gap: 8, padding: "9px 0", borderTop: "1px solid #1e2535", cursor: "pointer", opacity: blocked ? 0.6 : 1 }}>
-        <span style={{ width: 9, height: 9, borderRadius: 5, background: VINTED_LEVEL[s.level].c, flexShrink: 0 }}/>
-        <div style={{ flex: 1, minWidth: 0 }}>
-          <div style={{ fontSize: 14.5, color: "#e8eaf0", fontWeight: 700, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{o.buyer || "No name"}</div>
-          <div style={{ ...small, fontSize: 12.5, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", color: blocked ? "#ffb84a" : SUBTEXT }}>
-            {blocked ? "Can't accept: " + goneNames.join(" + ") + (goneNames.length > 1 ? " have" : " has") + " sold"
-              : bundle ? (forItem ? "Bundle with " + o.item_ids.filter(id => id !== forItem.id).map(id => (byId[id] ? byId[id].name : "a removed game")).join(" + ") : "Bundle: " + gameNames(o)) : (forItem ? "" : gameNames(o))}
-          </div>
-        </div>
-        <div style={{ textAlign: "right", flexShrink: 0 }}>
-          <div style={{ fontSize: 15, color: "#e8eaf0", fontWeight: 800 }}>{fmt(s.amount)}</div>
-          {bundle && forItem && <div style={{ ...small, fontSize: 12 }}>{fmt(shareOf(o, forItem))} for this</div>}
-        </div>
-        <span style={pill(s.level)}>{vintedPct(s.pct)}</span>
-      </div>
-    );
-  };
-
-  return (
-    <div style={{ overflowX: "hidden" }}>
-      <div style={card}>
-        <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-          <span style={{ fontSize: 26 }}>🏷️</span>
-          <div style={{ flex: 1, minWidth: 0 }}>
-            <div style={{ fontSize: 18, fontWeight: 800, color: "#e8eaf0" }}>Vinted</div>
-            <div style={small}>{forSale.length} for sale · asking {fmt(askingLeft)}{soldItems.length ? " · sold " + soldItems.length + " for " + fmt(soldTotal) : ""}</div>
-          </div>
-        </div>
-      </div>
-
-      {mix.picks.length > 0 && (
-        <div style={{ ...card, border: "1px solid #00c88c55" }}>
-          <div style={lab}>Best mix right now</div>
-          <div style={{ fontSize: 22, fontWeight: 800, color: "#00c88c", marginTop: 4 }}>{fmt(mix.total)}</div>
-          <div style={small}>for {mix.games} {mix.games === 1 ? "game" : "games"}, {vintedPct(mix.pct)} of their asking ({fmt(mix.asking)}). Accept these together:</div>
-          <div style={{ marginTop: 6 }}>{mix.picks.map(p => offerRow(p.o))}</div>
-          <div style={{ ...small, fontSize: 12.5, marginTop: 6 }}>The most money without selling a game twice. Red offers (under 75% of asking) are left out.</div>
-        </div>
-      )}
-
-      <div style={{ display: "flex", gap: 8, marginBottom: 12 }}>
-        <button onClick={() => { haptic(); setSheet({ kind: "game" }); }} style={bigBtn}>+ Game</button>
-        <button onClick={() => { haptic(); setSheet({ kind: "offer" }); }} disabled={!forSale.length} style={{ ...bigBtn, opacity: forSale.length ? 1 : 0.5 }}>+ Offer</button>
-      </div>
-
-      {!items.length && <div style={{ ...card, ...small, textAlign: "center" }}>Add the games you're selling with + Game, then log offers as they come in.</div>}
-
-      {forSale.map(item => {
-        const its = offers.filter(o => o.status === "open" && (o.item_ids || []).includes(item.id))
-          .map(o => ({ o, share: shareOf(o, item), ok: canAccept(o) }))
-          .sort((a, b) => (b.ok - a.ok) || (b.share - a.share));
-        return (
-          <div key={item.id} style={card}>
-            <div onClick={() => { haptic(); setSheet({ kind: "game", id: item.id }); }} style={{ display: "flex", alignItems: "baseline", gap: 8, cursor: "pointer" }}>
-              <div style={{ flex: 1, minWidth: 0, fontSize: 16, fontWeight: 800, color: "#e8eaf0", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{item.name}</div>
-              <div style={{ textAlign: "right", flexShrink: 0 }}>
-                <div style={{ fontSize: 15, fontWeight: 800, color: "#e8eaf0" }}>{fmt(item.asking)}</div>
-                {item.lowest != null && <div style={{ ...small, fontSize: 12 }}>lowest {fmt(item.lowest)}</div>}
-              </div>
-            </div>
-            {its.length ? <div style={{ marginTop: 6 }}>{its.map(x => offerRow(x.o, item))}</div>
-              : <div style={{ ...small, marginTop: 4 }}>No offers yet</div>}
-            <button onClick={() => { haptic(); setSheet({ kind: "offer", games: [item.id] }); }} style={linkBtn}>+ Offer on this</button>
-          </div>
-        );
-      })}
-
-      {soldItems.length > 0 && (
-        <div style={card}>
-          <div onClick={() => { haptic(); setShowSold(v => !v); }} style={{ display: "flex", justifyContent: "space-between", cursor: "pointer" }}>
-            <div style={lab}>Sold ({soldItems.length}) · {fmt(soldTotal)}</div>
-            <span style={{ color: SUBTEXT }}>{showSold ? "⌃" : "⌄"}</span>
-          </div>
-          {showSold && acceptedOffers.map(o => offerRow(o))}
-        </div>
-      )}
-      {declined.length > 0 && (
-        <div style={card}>
-          <div onClick={() => { haptic(); setShowDeclined(v => !v); }} style={{ display: "flex", justifyContent: "space-between", cursor: "pointer" }}>
-            <div style={lab}>Declined offers ({declined.length})</div>
-            <span style={{ color: SUBTEXT }}>{showDeclined ? "⌃" : "⌄"}</span>
-          </div>
-          {showDeclined && declined.map(o => offerRow(o))}
-        </div>
-      )}
-
-      {sheet && sheet.kind === "game" && (
-        <VintedGameSheet user={user} item={sheet.id ? byId[sheet.id] : null} offers={offers} onClose={() => setSheet(null)} onSaved={load}/>
-      )}
-      {sheet && sheet.kind === "offer" && (
-        <VintedOfferSheet user={user} offer={sheet.id ? offers.find(o => o.id === sheet.id) : null} preset={sheet.games}
-          items={items} byId={byId} sold={sold} offers={offers} onClose={() => setSheet(null)} onSaved={load}/>
-      )}
-    </div>
-  );
-}
-
-const VINTED_STYLE = {
-  overlay: { position: "fixed", top: 0, left: 0, right: 0, bottom: 0, zIndex: 210, background: "rgba(0,0,0,0.6)" },
-  sheet: { position: "absolute", left: 0, right: 0, bottom: 0, background: "#141824", borderTop: "1px solid #2a3050", borderRadius: "16px 16px 0 0", padding: "8px 14px", paddingBottom: "calc(16px + env(safe-area-inset-bottom))", maxHeight: "90vh", overflowY: "auto", overflowX: "hidden" },
-  inp: { width: "100%", boxSizing: "border-box", background: "#0d1117", border: "1px solid #2a3050", borderRadius: 8, color: "#e8eaf0", fontSize: 15, padding: "12px 14px", marginBottom: 10, fontFamily: "inherit" },
-  label: { fontSize: 12.5, color: SUBTEXT, fontWeight: 700, margin: "2px 0 5px" },
-  small: { fontSize: 13, color: SUBTEXT, lineHeight: 1.5 },
-  btn: on => ({ flex: 1, background: on ? "#1a3a5a" : "#1e2535", border: "1px solid " + (on ? "#2a5a8a" : "#2a3050"), borderRadius: 10, color: on ? "#8ec5ff" : "#a0c0ff", fontSize: 15, fontWeight: 700, padding: "13px", cursor: "pointer" }),
-  danger: { width: "100%", background: "transparent", border: "1px solid #ff6b8a55", borderRadius: 10, color: "#ff6b8a", fontSize: 14, fontWeight: 700, padding: "11px", cursor: "pointer", marginTop: 10 },
-};
-const vintedMoney = s => {
-  const n = parseFloat(String(s == null ? "" : s).replace(/[£,\s]/g, ""));
-  return isFinite(n) && n >= 0 ? Math.round(n * 100) / 100 : null;
-};
-
-// Add or change a game; for one already listed: sold without an offer (at the asking price), or delete.
-function VintedGameSheet({ user, item, offers, onClose, onSaved }) {
-  const S = VINTED_STYLE;
-  const [name, setName] = useState(item ? item.name : "");
-  const [asking, setAsking] = useState(item ? String(item.asking) : "");
-  const [lowest, setLowest] = useState(item && item.lowest != null ? String(item.lowest) : "");
-  const [busy, setBusy] = useState(false);
-  const [msg, setMsg] = useState("");
-  const [sure, setSure] = useState(false);
-  const [added, setAdded] = useState(0);
-  const save = async another => {
-    const a = vintedMoney(asking), l = lowest.trim() === "" ? null : vintedMoney(lowest);
-    if (!name.trim()) { setMsg("Give the game a name"); return; }
-    if (a == null) { setMsg("Enter the asking price, like 25 or 24.50"); return; }
-    if (lowest.trim() !== "" && l == null) { setMsg("The lowest price should be a number, or leave it blank"); return; }
-    haptic("medium"); setBusy(true); setMsg("");
-    const row = { name: name.trim(), asking: a, lowest: l };
-    const r = item ? await supabase.from("vinted_items").update(row).eq("id", item.id)
-      : await supabase.from("vinted_items").insert({ ...row, user_id: user.id });
-    setBusy(false);
-    if (r.error) { setMsg("Couldn't save: " + r.error.message); return; }
-    onSaved();
-    if (another) { setName(""); setAsking(""); setLowest(""); setAdded(n => n + 1); }
-    else onClose();
-  };
-  const soldOutright = async () => {
-    haptic("medium"); setBusy(true);
-    const r = await supabase.from("vinted_offers").insert({ user_id: user.id, item_ids: [item.id], buyer: "Bought at asking price", amount: Number(item.asking) || 0, status: "accepted", decided_at: new Date().toISOString() });
-    setBusy(false);
-    if (r.error) { setMsg("Couldn't save: " + r.error.message); return; }
-    onSaved(); onClose();
-  };
-  const remove = async () => {
-    if (!sure) { haptic(); setSure(true); return; }
-    haptic("heavy"); setBusy(true);
-    // Offers that only covered this game go too; bundles just lose it.
-    for (const o of offers.filter(x => (x.item_ids || []).includes(item.id))) {
-      const left = o.item_ids.filter(id => id !== item.id);
-      const r = left.length ? await supabase.from("vinted_offers").update({ item_ids: left }).eq("id", o.id)
-        : await supabase.from("vinted_offers").delete().eq("id", o.id);
-      if (r.error) { setBusy(false); setMsg("Couldn't delete: " + r.error.message); return; }
-    }
-    const r = await supabase.from("vinted_items").delete().eq("id", item.id);
-    setBusy(false);
-    if (r.error) { setMsg("Couldn't delete: " + r.error.message); return; }
-    onSaved(); onClose();
-  };
-  return (
-    <div onClick={onClose} onTouchStart={ev => ev.stopPropagation()} style={S.overlay}>
-      <div onClick={ev => ev.stopPropagation()} style={S.sheet}>
-        <SheetGrab onClose={onClose}/>
-        <div style={{ fontSize: 17, fontWeight: 800, color: "#e8eaf0", marginBottom: 10 }}>{item ? "Change game" : "Add a game"}</div>
-        <div style={S.label}>Game</div>
-        <input value={name} onChange={e => setName(e.target.value)} placeholder="e.g. Mario Kart 8 (Switch)" style={S.inp}/>
-        <div style={{ display: "flex", gap: 8 }}>
-          <div style={{ flex: 1 }}>
-            <div style={S.label}>Asking price (£)</div>
-            <input value={asking} onChange={e => setAsking(e.target.value)} inputMode="decimal" placeholder="25" style={S.inp}/>
-          </div>
-          <div style={{ flex: 1 }}>
-            <div style={S.label}>Lowest you'd take (£)</div>
-            <input value={lowest} onChange={e => setLowest(e.target.value)} inputMode="decimal" placeholder="optional" style={S.inp}/>
-          </div>
-        </div>
-        <div style={S.small}>Offers at or above your lowest price show green. Without one, green starts at 90% of the asking price.</div>
-        {added > 0 && !msg && <div style={{ ...S.small, color: "#00c88c", marginTop: 6 }}>Added {added} — next one?</div>}
-        {msg && <div style={{ ...S.small, color: "#ff6b8a", marginTop: 6 }}>{msg}</div>}
-        <div style={{ display: "flex", gap: 8, marginTop: 12 }}>
-          {!item && <button onClick={() => save(true)} disabled={busy} style={S.btn(false)}>Save + add another</button>}
-          <button onClick={() => save(false)} disabled={busy} style={S.btn(true)}>{busy ? "Saving…" : "Save"}</button>
-        </div>
-        {item && (
-          <div>
-            <button onClick={soldOutright} disabled={busy} style={{ ...S.btn(false), width: "100%", marginTop: 10 }}>Sold at the asking price ({fmt(item.asking)})</button>
-            <button onClick={remove} disabled={busy} style={S.danger}>{sure ? "Tap again to delete it and its offers" : "Delete game"}</button>
-          </div>
-        )}
-      </div>
-    </div>
-  );
-}
-
-// Log an offer (one game, or several for a bundle), or change one: accept, decline, put back, delete.
-function VintedOfferSheet({ user, offer, preset, items, byId, sold, offers, onClose, onSaved }) {
-  const S = VINTED_STYLE;
-  const [buyer, setBuyer] = useState(offer ? offer.buyer : "");
-  const [amount, setAmount] = useState(offer ? String(offer.amount) : "");
-  const [games, setGames] = useState(() => new Set(offer ? offer.item_ids : (preset || [])));
-  const [busy, setBusy] = useState(false);
-  const [msg, setMsg] = useState("");
-  const [sure, setSure] = useState(false);
-  const status = offer ? offer.status : "open";
-  // Games to choose from: the ones for sale, plus any this offer already covers.
-  const choices = items.filter(i => !sold[i.id] || (offer && offer.item_ids.includes(i.id)))
-    .sort((a, b) => a.name.localeCompare(b.name, "en-GB", { sensitivity: "base", numeric: true }));   // A–Z
-  const buyers = [...new Set(offers.map(o => o.buyer).filter(b => b && b !== "Bought at asking price"))];
-  const draft = { item_ids: [...games], amount: vintedMoney(amount) || 0 };
-  const sc = games.size ? vintedScore(draft, byId) : null;
-  const soldElsewhere = [...games].filter(id => sold[id] && sold[id] !== offer);
-  const toggle = id => { haptic(); setGames(s => { const n = new Set(s); if (n.has(id)) n.delete(id); else n.add(id); return n; }); };
-  const save = async (newStatus) => {
-    const a = vintedMoney(amount);
-    if (!games.size) { setMsg("Tick the game (or games) it's for"); return; }
-    if (a == null) { setMsg("Enter the amount offered, like 20 or 18.50"); return; }
-    const st = newStatus || status;
-    if (st === "accepted" && soldElsewhere.length) { setMsg((byId[soldElsewhere[0]] || {}).name + " has already sold"); return; }
-    haptic("medium"); setBusy(true); setMsg("");
-    const row = { buyer: buyer.trim(), amount: a, item_ids: [...games], status: st, decided_at: st === "open" ? null : (offer && offer.status === st ? offer.decided_at : new Date().toISOString()) };
-    const r = offer ? await supabase.from("vinted_offers").update(row).eq("id", offer.id)
-      : await supabase.from("vinted_offers").insert({ ...row, user_id: user.id });
-    setBusy(false);
-    if (r.error) { setMsg("Couldn't save: " + r.error.message); return; }
-    onSaved(); onClose();
-  };
-  const remove = async () => {
-    if (!sure) { haptic(); setSure(true); return; }
-    haptic("heavy"); setBusy(true);
-    const r = await supabase.from("vinted_offers").delete().eq("id", offer.id);
-    setBusy(false);
-    if (r.error) { setMsg("Couldn't delete: " + r.error.message); return; }
-    onSaved(); onClose();
-  };
-  return (
-    <div onClick={onClose} onTouchStart={ev => ev.stopPropagation()} style={S.overlay}>
-      <div onClick={ev => ev.stopPropagation()} style={S.sheet}>
-        <SheetGrab onClose={onClose}/>
-        <div style={{ fontSize: 17, fontWeight: 800, color: "#e8eaf0", marginBottom: 2 }}>{offer ? "Offer" : "Log an offer"}</div>
-        {offer && <div style={{ ...S.small, marginBottom: 8 }}>{status === "accepted" ? "Accepted" : status === "declined" ? "Declined" : "Open"} · {new Date(offer.created_at).toLocaleDateString("en-GB", { day: "numeric", month: "short" })}</div>}
-        <div style={{ display: "flex", gap: 8, marginTop: offer ? 0 : 8 }}>
-          <div style={{ flex: 3, minWidth: 0 }}>
-            <div style={S.label}>Who offered</div>
-            <input value={buyer} onChange={e => setBuyer(e.target.value)} list="vinted-buyers" placeholder="Vinted name" style={S.inp}/>
-            <datalist id="vinted-buyers">{buyers.map(b => <option key={b} value={b}/>)}</datalist>
-          </div>
-          <div style={{ flex: 2, minWidth: 0 }}>
-            <div style={S.label}>Amount (£)</div>
-            <input value={amount} onChange={e => setAmount(e.target.value)} inputMode="decimal" placeholder="20" style={S.inp}/>
-          </div>
-        </div>
-        <div style={S.label}>For {games.size > 1 ? "these games (a bundle)" : "which game"}</div>
-        <div style={{ maxHeight: 220, overflowY: "auto", border: "1px solid #2a3050", borderRadius: 8, marginBottom: 10 }}>
-          {choices.length ? choices.map(i => (
-            <label key={i.id} style={{ display: "flex", alignItems: "center", gap: 10, padding: "10px 12px", borderBottom: "1px solid #1e2535", cursor: "pointer" }}>
-              <input type="checkbox" checked={games.has(i.id)} onChange={() => toggle(i.id)} style={{ width: 18, height: 18, accentColor: "#4a9eff" }}/>
-              <span style={{ flex: 1, minWidth: 0, color: "#e8eaf0", fontSize: 14.5, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{i.name}</span>
-              <span style={{ color: sold[i.id] && sold[i.id] !== offer ? "#ffb84a" : SUBTEXT, fontSize: 13.5 }}>{sold[i.id] && sold[i.id] !== offer ? "sold" : fmt(i.asking)}</span>
-            </label>
-          )) : <div style={{ ...S.small, padding: 12 }}>No games for sale. Add one first.</div>}
-        </div>
-        {sc && (
-          <div style={{ background: "#0d1117", border: "1px solid " + VINTED_LEVEL[sc.level].c + "66", borderRadius: 10, padding: "10px 12px", marginBottom: 6 }}>
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", gap: 8 }}>
-              <span style={{ fontSize: 15, fontWeight: 800, color: VINTED_LEVEL[sc.level].c }}>{vintedMoney(amount) != null ? VINTED_LEVEL[sc.level].t : "Enter the amount"}</span>
-              {vintedMoney(amount) != null && <span style={{ fontSize: 15, fontWeight: 800, color: VINTED_LEVEL[sc.level].c }}>{vintedPct(sc.pct)} of asking</span>}
-            </div>
-            <div style={S.small}>Asking {fmt(sc.asking)}{games.size > 1 ? " for " + games.size + " games" : ""} · green from {fmt(sc.floor)}</div>
-          </div>
-        )}
-        {soldElsewhere.length > 0 && <div style={{ ...S.small, color: "#ffb84a" }}>{soldElsewhere.map(id => (byId[id] || {}).name).join(", ")} already sold, so this can't be accepted.</div>}
-        {msg && <div style={{ ...S.small, color: "#ff6b8a", marginTop: 6 }}>{msg}</div>}
-        <div style={{ display: "flex", gap: 8, marginTop: 10 }}>
-          <button onClick={() => save()} disabled={busy} style={S.btn(!offer)}>{busy ? "Saving…" : offer ? "Save changes" : "Save offer"}</button>
-        </div>
-        {offer && (
-          <div style={{ display: "flex", gap: 8, marginTop: 8 }}>
-            {status !== "accepted" && <button onClick={() => save("accepted")} disabled={busy || soldElsewhere.length > 0} style={{ ...S.btn(true), background: "#0a2a1e", border: "1px solid #00c88c88", color: "#00c88c", opacity: soldElsewhere.length ? 0.5 : 1 }}>Accept</button>}
-            {status === "open" && <button onClick={() => save("declined")} disabled={busy} style={S.btn(false)}>Decline</button>}
-            {status !== "open" && <button onClick={() => save("open")} disabled={busy} style={S.btn(false)}>{status === "accepted" ? "Undo sale" : "Reopen"}</button>}
-          </div>
-        )}
-        {offer && <button onClick={remove} disabled={busy} style={S.danger}>{sure ? "Tap again to delete this offer" : "Delete offer"}</button>}
-      </div>
     </div>
   );
 }
@@ -10456,8 +10056,6 @@ const calcTimesheetTotals = days => {
         {tab==="Energy"&&(
           <EnergyPage user={user} mfa={mfa} isOwner={isOwner} onEnterCode={()=>setMfa(m=>({...m,need:true,skipped:false}))}/>
         )}
-
-        {tab==="Vinted"&&isOwner&&<VintedPage user={user}/>}
 
         {tab==="Settle Up"&&(()=>{
           const me=isOwner?"glyn":"hollie";
