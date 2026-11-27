@@ -939,7 +939,7 @@ function parseTierOverride(v) {
   if (typeof v === "object" && Number.isInteger(v.tierIdx)) return v.period === getCurrentPayPeriodKey() ? v.tierIdx : null;
   return null;
 }
-const APP_VERSION = "1.29.1";
+const APP_VERSION = "1.29.2";
 // What's new: after an update, a note of what's changed shows once on each phone (every version
 // since it was last opened; not on a new install), and again from Diag → App & Status.
 // Add an entry, newest first, with every update you'd notice. Each point is {b: bold start, t: the rest}.
@@ -948,6 +948,9 @@ const newsFor = (notes, isOwner) => notes
   .map(n => ({ ...n, items: n.items.filter(it => !it.owner || isOwner) }))
   .filter(n => n.items.length);
 const WHATS_NEW = [
+  { v: "1.29.2", date: "27 Nov 2026", items: [
+    { b: "Tidier Diag", t: " — Payslips and Timesheets start closed like the rest of Diag. The \"Timesheet due\" alert and sharing a payslip into Vaulted still open the right one.", owner: true },
+  ] },
   { v: "1.29.1", date: "27 Nov 2026", items: [
     { b: "Hide the joint account alert", t: " — the ✕ on \"Joint account is short before payday\" hides it until payday. It comes back if the account gets shorter still." },
     { b: "Hide policies to sort", t: " — that alert has an ✕ too, and comes back when another policy needs sorting.", owner: true },
@@ -6624,10 +6627,10 @@ export default function App() {
   // Timesheet state
   const [tsUploading,setTsUploading]=useState(false);
   const [tsProgress,setTsProgress]=useState(null);
-  const [showPayslipUpload,setShowPayslipUpload]=useState(true);
+  const [showPayslipUpload,setShowPayslipUpload]=useState(false);   // Diag sections start closed; alerts and shares open the right one
   const [showQueueDiag,setShowQueueDiag]=useState(false);
   const [showDiagApp,setShowDiagApp]=useState(false);
-  const [showDiagTimesheets,setShowDiagTimesheets]=useState(true);
+  const [showDiagTimesheets,setShowDiagTimesheets]=useState(false);
   const [showDiagAccount,setShowDiagAccount]=useState(false);
   const [showDiagBackup,setShowDiagBackup]=useState(false);
   const [showDiagBank,setShowDiagBank]=useState(false);
@@ -8337,7 +8340,7 @@ const calcTimesheetTotals = days => {
               </div>
             )}
             {showTsReminder&&(
-              <div onClick={()=>{setShowPayslipUpload(true);setTab("Diag");}} style={{background:"#1a1500",border:"1px solid #ffb84a",borderRadius:12,padding:"13px 14px",marginBottom:12,display:"flex",alignItems:"center",gap:10,cursor:"pointer"}}>
+              <div onClick={()=>{setShowDiagTimesheets(true);setTab("Diag");}} style={{background:"#1a1500",border:"1px solid #ffb84a",borderRadius:12,padding:"13px 14px",marginBottom:12,display:"flex",alignItems:"center",gap:10,cursor:"pointer"}}>
                 <span style={{fontSize:20}}>⚠️</span>
                 <div>
                   <div style={{fontSize:13.5,fontWeight:700,color:"#ffb84a"}}>Timesheet due</div>
