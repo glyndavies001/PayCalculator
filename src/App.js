@@ -937,7 +937,7 @@ function parseTierOverride(v) {
   if (typeof v === "object" && Number.isInteger(v.tierIdx)) return v.period === getCurrentPayPeriodKey() ? v.tierIdx : null;
   return null;
 }
-const APP_VERSION = "1.28.1";
+const APP_VERSION = "1.29.0";
 // What's new: after an update, a note of what's changed shows once on each phone (every version
 // since it was last opened; not on a new install), and again from Diag → App & Status.
 // Add an entry, newest first, with every update you'd notice. Each point is {b: bold start, t: the rest}.
@@ -946,6 +946,10 @@ const newsFor = (notes, isOwner) => notes
   .map(n => ({ ...n, items: n.items.filter(it => !it.owner || isOwner) }))
   .filter(n => n.items.length);
 const WHATS_NEW = [
+  { v: "1.29.0", date: "27 Nov 2026", items: [
+    { b: "Ask Vaulted", t: " — tap the speech bubble at the top of any page to ask about your money, or anything else. It knows what Vaulted shows you and can look things up online. The chat stays on your phone until you clear it." },
+    { b: "A weekly allowance", t: " — the chat shares out the Claude credit week by week so it lasts until it expires, and shows how many questions are left this week. Whatever isn't used carries on." },
+  ] },
   { v: "1.28.1", date: "27 Nov 2026", items: [
     { b: "Finance › Overview", t: " — what's left until payday, the joint account and the pots have moved to a new Overview tab, which Finance opens on. Home is now just the sections, plus anything that needs doing." },
   ] },
@@ -2784,6 +2788,9 @@ const ICON = {
   home: "M3 10.5L12 3l9 7.5 M5 9.5V21h14V9.5 M10 21v-6h4v6",
   chevR: "M9 6l6 6-6 6",
   chevL: "M15 6l-6 6 6 6",
+  chat: "M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z",
+  send: "M22 2L11 13 M22 2l-7 20-4-9-9-4 20-7z",
+  close: "M18 6L6 18 M6 6l12 12",
 };
 function LineIcon({ d, size = 20, color = SUBTEXT, width = 1.9 }) {
   return (
@@ -2938,6 +2945,192 @@ function MoneySummary({ left, payday, onPayday, stats }) {
           ))}
         </div>
       </>}
+    </div>
+  );
+}
+// ── Ask Vaulted: the chat (v1.29.0) ──────────────────────────────────────────────────────────
+// Claude (Sonnet 5.5, with web search) through /api/claude as source "chat", sent a summary of the
+// figures this phone shows (chatContext in App) and the last few messages. The conversation is kept
+// on this phone. A weekly allowance (ai_chat_allowance) spreads the Claude credit to its expiry.
+const CHAT_KEEP = 40;   // messages kept on the phone
+const CHAT_SEND = 12;   // the most recent ones sent with each question
+const CHAT_SYSTEM = who => `You're Ask Vaulted, the assistant inside Vaulted, the money app Glyn and Hollie use for their household (pay, budget, bills, the joint account, policies, energy, gifts and their planned move). You're talking to ${who}.
+- Answer in British English with £, short and plain: the answer first, in a few lines; a short list only when it helps.
+- For their money, use the figures below and do the sums carefully. If something isn't there, say so instead of guessing.
+- For anything that changes (rates, prices, news, rules), search the web and say where it came from.
+- You're not a financial adviser: give the facts and the options, and say when it's worth asking someone qualified.
+- Don't bring up the TV licence unless asked.
+Vaulted's figures right now:`;
+const hostOf = url => { try { return new URL(url).hostname.replace(/^www\./, ""); } catch (e) { return "link"; } };
+// Asks the chat. Returns {text, sources} or, when this week's allowance is used up, {blocked}.
+async function askChat(system, messages) {
+  const resp = await fetch(API_PROXY, {
+    method: "POST",
+    headers: { ...(await authHeaders()), "x-vaulted-source": "chat" },
+    body: JSON.stringify({ model: "claude-sonnet-5-5", thinking: { type: "between_tools" }, max_tokens: 4000, system, messages, web_search: true }),
+  });
+  let data = null;
+  try { data = await resp.json(); } catch (e) {}
+  try { window.dispatchEvent(new Event("vaulted-ai-used")); } catch (e) {}
+  const err = data && data.error;
+  if (resp.status === 429 && err && err.type === "chat_allowance") return { blocked: err.allowance || { pacing: true, allowed: false, reason: "week" } };
+  const msg = err ? String(err.message || (typeof err === "string" ? err : "")) : "";
+  if (/credit balance/i.test(msg)) throw new Error("The Claude credit has run out, so the chat can't answer.");
+  if (!resp.ok || !data || err) throw new Error("Couldn't get an answer" + (msg ? " (" + msg.slice(0, 120) + ")" : "") + ". Try again in a moment.");
+  const blocks = Array.isArray(data.content) ? data.content : [];
+  // The answer: the text after the last web search (what came before is "I'll look that up").
+  let from = 0;
+  blocks.forEach((b, i) => { if (b && (b.type === "web_search_tool_result" || b.type === "server_tool_use")) from = i + 1; });
+  let text = blocks.slice(from).filter(b => b && b.type === "text").map(b => b.text || "").join("").trim();
+  if (!text) text = blocks.filter(b => b && b.type === "text").map(b => b.text || "").join("").trim();
+  const seen = new Set(), sources = [];
+  blocks.forEach(b => (b && Array.isArray(b.citations) ? b.citations : []).forEach(c => {
+    if (c && c.url && !seen.has(c.url)) { seen.add(c.url); sources.push({ url: c.url, title: c.title || "" }); }
+  }));
+  return { text: text + (data.stop_reason === "max_tokens" ? "\n\n(That answer was cut short.)" : ""), sources };
+}
+// An answer as text, with **bold**, bullet and numbered lines, headings and [links](https://…).
+function ChatText({ text }) {
+  const inline = (s, k) => {
+    const out = [];
+    const re = /\*\*([^*]+)\*\*|\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/;
+    let rest = s, i = 0, m;
+    while ((m = rest.match(re))) {
+      if (m.index > 0) out.push(rest.slice(0, m.index));
+      out.push(m[1] != null
+        ? <b key={k + "b" + i++}>{m[1]}</b>
+        : <a key={k + "a" + i++} href={m[3]} target="_blank" rel="noopener noreferrer" style={{ color: "#4a9eff" }}>{m[2]}</a>);
+      rest = rest.slice(m.index + m[0].length);
+    }
+    if (rest) out.push(rest);
+    return out;
+  };
+  const parts = [];
+  let list = null;
+  String(text || "").split("\n").forEach(ln => {
+    const b = ln.match(/^\s*(?:[-*•]|\d+[.)])\s+(.*)$/);
+    if (b) { (list = list || []).push(b[1]); return; }
+    if (list) { parts.push({ list }); list = null; }
+    parts.push({ line: ln.replace(/^#+\s*/, ""), head: /^#+\s/.test(ln) });
+  });
+  if (list) parts.push({ list });
+  return (
+    <div style={{ fontSize: 14.5, lineHeight: 1.5, color: "#e8eaf0", overflowWrap: "anywhere" }}>
+      {parts.map((p, i) => p.list
+        ? <ul key={i} style={{ margin: "4px 0", paddingLeft: 20 }}>{p.list.map((x, j) => <li key={j} style={{ margin: "2px 0" }}>{inline(x, i + "-" + j)}</li>)}</ul>
+        : !p.line.trim() ? <div key={i} style={{ height: 8 }}/>
+        : <div key={i} style={{ fontWeight: p.head ? 700 : 400 }}>{inline(p.line, "l" + i)}</div>)}
+    </div>
+  );
+}
+// The chat: full screen over the page, kept above the phone's keyboard.
+function ChatSheet({ storageKey, context, suggestions, onClose }) {
+  const [msgs, setMsgs] = useState(() => { const m = load(storageKey, []); return Array.isArray(m) ? m : []; });
+  const [input, setInput] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState("");
+  const [allow, setAllow] = useState(null);
+  const [sure, setSure] = useState(false);
+  const [vv, setVv] = useState(() => ({ h: window.visualViewport ? window.visualViewport.height : window.innerHeight, top: 0 }));
+  const listRef = useRef(null);
+  useEffect(() => { save(storageKey, msgs.slice(-CHAT_KEEP)); }, [msgs, storageKey]);
+  const loadAllow = useCallback(() => {
+    Promise.resolve(supabase.rpc("ai_chat_allowance")).then(({ data, error }) => { if (!error && data) setAllow(data); }).catch(() => {});
+  }, []);
+  useEffect(() => { loadAllow(); }, [loadAllow]);
+  useEffect(() => {
+    const v = window.visualViewport;
+    if (!v) return;
+    const on = () => setVv({ h: v.height, top: v.offsetTop });
+    on();
+    v.addEventListener("resize", on); v.addEventListener("scroll", on);
+    return () => { v.removeEventListener("resize", on); v.removeEventListener("scroll", on); };
+  }, []);
+  useEffect(() => { const el = listRef.current; if (el) el.scrollTop = el.scrollHeight; }, [msgs.length, busy, err]);
+  useEffect(() => { if (!sure) return; const t = setTimeout(() => setSure(false), 3000); return () => clearTimeout(t); }, [sure]);
+  const blocked = !!(allow && allow.pacing && allow.allowed === false);
+  const resets = allow && allow.resets_at ? new Date(allow.resets_at).toLocaleDateString("en-GB", { weekday: "long" }) : "Monday";
+  const until = allow && allow.expires_on ? new Date(allow.expires_on + "T00:00:00").toLocaleDateString("en-GB", { day: "numeric", month: "long" }) : "it expires";
+  const allowLine = !allow || !allow.pacing ? null
+    : blocked ? (allow.reason === "expired" ? "The Claude credit has expired."
+      : allow.reason === "low" ? "The Claude credit that's left is kept for reading payslips and policies."
+      : "This week's chat is used up. It starts again on " + resets + ", so the credit lasts until " + until + ".")
+    : allow.questions_left > 99 ? "Plenty of questions left this week"
+    : "About " + allow.questions_left + " question" + (allow.questions_left === 1 ? "" : "s") + " left this week";
+  const send = async q0 => {
+    const q = String(q0 != null ? q0 : input).trim();
+    if (!q || busy || blocked) return;
+    haptic();
+    const before = msgs, next = [...msgs, { role: "user", text: q, at: Date.now() }];
+    setMsgs(next); setInput(""); setBusy(true); setErr("");
+    try {
+      // The last few messages, starting with a question, with any run from one side joined up.
+      const recent = next.slice(-CHAT_SEND);
+      while (recent.length && recent[0].role !== "user") recent.shift();
+      const history = recent.reduce((a, m) => {
+        const l = a[a.length - 1];
+        if (l && l.role === m.role) l.content += "\n\n" + m.text; else a.push({ role: m.role, content: m.text });
+        return a;
+      }, []);
+      const r = await askChat(context(), history);
+      if (r.blocked) { setAllow(r.blocked); setMsgs(before); setInput(q); }
+      else setMsgs(m => [...m, { role: "assistant", text: r.text || "Sorry, I didn't get an answer to that.", sources: r.sources, at: Date.now() }]);
+    } catch (e) { setErr(e.message || "Couldn't get an answer."); }
+    setBusy(false);
+    loadAllow();
+  };
+  const iconBtn = { width: 44, height: 44, borderRadius: 12, background: "#141824", border: "1px solid #1e2535", display: "flex", alignItems: "center", justifyContent: "center", cursor: "pointer", padding: 0, color: SUBTEXT, flexShrink: 0, fontFamily: "inherit" };
+  return (
+    <div role="dialog" aria-label="Ask Vaulted" data-chat="1" style={{ position: "fixed", left: 0, right: 0, top: vv.top, height: vv.h, zIndex: 400, background: "#0d0f14", color: "#e8eaf0", display: "flex", flexDirection: "column", fontFamily: "'DM Sans','Segoe UI',sans-serif" }}>
+      <style>{"[data-chat] textarea::placeholder{color:#a8e0ff;opacity:0.7}"}</style>
+      <div style={{ display: "flex", alignItems: "center", gap: 10, padding: "10px 14px", borderBottom: "1px solid #1e2535", flexShrink: 0 }}>
+        <div style={{ flex: 1, minWidth: 0 }}>
+          <div style={{ fontSize: 18, fontWeight: 800 }}>Ask Vaulted</div>
+          {allowLine && <div style={{ fontSize: 12.5, color: blocked ? "#ffb84a" : SUBTEXT, lineHeight: 1.4 }}>{allowLine}</div>}
+        </div>
+        {msgs.length > 0 && <button onClick={() => { haptic(); if (sure) { setMsgs([]); setErr(""); setSure(false); } else setSure(true); }}
+          style={{ ...iconBtn, width: "auto", padding: "0 12px", fontSize: 13.5, fontWeight: 700, color: sure ? "#ff6b8a" : SUBTEXT }}>{sure ? "Clear all?" : "Clear"}</button>}
+        <button aria-label="Close" onClick={onClose} style={iconBtn}><LineIcon d={ICON.close} size={18} width={2.2}/></button>
+      </div>
+      <div ref={listRef} style={{ flex: 1, overflowY: "auto", overscrollBehavior: "contain", padding: "14px 12px" }}>
+        {!msgs.length && (
+          <div style={{ textAlign: "center", padding: "18px 6px" }}>
+            <div style={{ fontSize: 15.5, fontWeight: 700 }}>Ask about your money, or anything else</div>
+            <div style={{ fontSize: 13, color: SUBTEXT, marginTop: 6, lineHeight: 1.5 }}>It knows what Vaulted shows you, and can look things up online.</div>
+            <div style={{ display: "flex", flexDirection: "column", gap: 8, marginTop: 16 }}>
+              {suggestions.map(s => (
+                <button key={s} onClick={() => send(s)} disabled={blocked || busy} style={{ minHeight: 44, background: "#141824", border: "1px solid #1e2535", borderRadius: 12, color: "#e8eaf0", fontSize: 14, padding: "10px 12px", cursor: "pointer", textAlign: "left", fontFamily: "inherit", opacity: blocked ? 0.5 : 1 }}>{s}</button>
+              ))}
+            </div>
+          </div>
+        )}
+        {msgs.map((m, i) => m.role === "user" ? (
+          <div key={i} style={{ display: "flex", justifyContent: "flex-end", marginBottom: 10 }}>
+            <div style={{ maxWidth: "85%", background: "rgba(74,158,255,0.16)", border: "1px solid rgba(74,158,255,0.35)", borderRadius: "14px 14px 4px 14px", padding: "9px 12px", fontSize: 14.5, lineHeight: 1.45, whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{m.text}</div>
+          </div>
+        ) : (
+          <div key={i} style={{ marginBottom: 12, background: "#141824", border: "1px solid #1e2535", borderRadius: "14px 14px 14px 4px", padding: "10px 12px", maxWidth: "92%" }}>
+            <ChatText text={m.text}/>
+            {m.sources && m.sources.length > 0 && (
+              <div style={{ marginTop: 8, fontSize: 12.5, color: SUBTEXT, lineHeight: 1.6 }}>
+                Sources: {m.sources.slice(0, 5).map((s, j) => <React.Fragment key={j}>{j ? " · " : ""}<a href={s.url} target="_blank" rel="noopener noreferrer" style={{ color: "#4a9eff" }}>{hostOf(s.url)}</a></React.Fragment>)}
+              </div>
+            )}
+          </div>
+        ))}
+        {busy && <div style={{ fontSize: 13.5, color: SUBTEXT, padding: "2px 4px" }}>Thinking…</div>}
+        {err && <div style={{ fontSize: 13.5, color: "#ff6b8a", padding: "2px 4px", lineHeight: 1.45 }}>{err}</div>}
+      </div>
+      <form onSubmit={e => { e.preventDefault(); send(); }} style={{ display: "flex", gap: 8, alignItems: "flex-end", padding: "10px 12px", paddingBottom: "calc(10px + env(safe-area-inset-bottom))", borderTop: "1px solid #1e2535", flexShrink: 0 }}>
+        <textarea value={input} onChange={e => setInput(e.target.value)} disabled={blocked} aria-label="Your question"
+          rows={Math.min(5, Math.max(1, input.split("\n").length))}
+          placeholder={blocked ? "Back on " + resets : "Ask about your money, or anything"}
+          onKeyDown={e => { if (e.key === "Enter" && !e.shiftKey && !(e.nativeEvent && e.nativeEvent.isComposing)) { e.preventDefault(); send(); } }}
+          style={{ flex: 1, minWidth: 0, resize: "none", minHeight: 44, boxSizing: "border-box", background: "#141824", border: "1px solid #1e2535", borderRadius: 12, color: "#e8eaf0", fontSize: 15, lineHeight: 1.4, padding: "11px 12px", fontFamily: "inherit", outline: "none" }}/>
+        <button type="submit" aria-label="Send" disabled={busy || blocked || !input.trim()} style={{ ...iconBtn, background: input.trim() && !busy && !blocked ? "#4a9eff" : "#141824", border: "1px solid " + (input.trim() && !busy && !blocked ? "#4a9eff" : "#1e2535") }}>
+          <LineIcon d={ICON.send} size={19} color={input.trim() && !busy && !blocked ? "#0d0f14" : SUBTEXT}/>
+        </button>
+      </form>
     </div>
   );
 }
@@ -4290,7 +4483,7 @@ const daysUntilIso = iso => {
   const t = new Date();
   return Math.round((new Date(y, m - 1, d) - new Date(t.getFullYear(), t.getMonth(), t.getDate())) / 86400000);
 };
-const AI_SOURCE_NAMES = { payslip: "Payslip", timesheet: "Timesheet", policy: "Policy", check: "Check", other: "Other" };
+const AI_SOURCE_NAMES = { payslip: "Payslip", timesheet: "Timesheet", policy: "Policy", check: "Check", chat: "Chat", other: "Other" };
 // What's left of the Claude credit (the balance from the Billing page less every read since), and
 // the reminder to show, if any: run out (a read was refused), expired, used up, under $2, or
 // 30 days before it expires.
@@ -5514,7 +5707,10 @@ export default function App() {
   }, [isOwner, tab]);
 
   // The phone's back button goes up a level: from any page back to Home (one history entry while
-  // away from Home), and from Home it leaves the app as before.
+  // away from Home), and from Home it leaves the app as before. Ask Vaulted adds its own entry, so
+  // back closes the chat first.
+  const [chatOpen,setChatOpen]=useState(false);
+  const chatDepth=useRef(0),skipPop=useRef(false);
   const navDepth=useRef(0);
   React.useEffect(()=>{
     if(tab!=="Home"&&navDepth.current===0){
@@ -5526,6 +5722,8 @@ export default function App() {
   },[tab]);
   React.useEffect(()=>{
     const onPop=()=>{
+      if(skipPop.current){skipPop.current=false;return;}   // the chat closed with its ✕: its entry dropped
+      if(chatDepth.current===1){chatDepth.current=0;setChatOpen(false);return;}
       if(navDepth.current!==1)return;
       navDepth.current=0;
       setTab("Home");
@@ -7962,7 +8160,77 @@ const calcTimesheetTotals = days => {
     ...(sharedJointRow ? [{ label: "Joint account", value: fmtS(pounds(sharedJointRow.balance)), color: "#4a9eff" }] : []),
     ...(sharedPots && sharedPots.length ? [{ label: "Joint pots", value: fmt(pounds(sharedPots.reduce((a, p) => a + (Number(p.balance) || 0), 0))), color: "#00c88c" }] : []),
   ];
-  const sheetOpen = paydayOpen||!!moveBill||catsOpen||schedOpen||giftOpen||settleOpen||moveCatsOpen||!!linkPick||linkReview||!!shareAsk;
+  // Ask Vaulted: what it's told with each question, the figures this phone shows, written out.
+  // Hollie's phone only has what Hollie sees: the joint account, her pay and her own bills.
+  const chatContext = () => {
+    const L = [];
+    const gbp = n => fmtS(Number(n) || 0);
+    const day = d => d.toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short" });
+    const me = isOwner ? "Glyn" : "Hollie";
+    L.push("Now: " + new Date().toLocaleString("en-GB", { weekday: "long", day: "numeric", month: "long", year: "numeric", hour: "2-digit", minute: "2-digit" }) + " (UK time).");
+    L.push("Next payday (Glyn's: the 29th, or the next working day; the last working day before if there's none left that month): "
+      + homePayday.date.toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long" })
+      + " (" + (homePayday.days <= 0 ? "today" : homePayday.days === 1 ? "tomorrow" : "in " + homePayday.days + " days") + ").");
+    const left = isOwner ? bankLeft : sharedLeft;
+    if (left && left.rows && left.rows.length) {
+      L.push("", "What's really left until payday (the Monzo balance less the Budget payments still to go out):");
+      left.rows.forEach(r => {
+        L.push("- " + r.label + ": " + gbp(pounds(r.left)) + " left (balance " + gbp(pounds(r.balance)) + ", " + gbp(pounds(r.dueTotal)) + " still to go"
+          + (r.comeTotal > 0 ? "; " + gbp(pounds(r.comeTotal)) + " expected from " + r.come.map(c => c.who).join(" and ") : "") + ")");
+        r.due.forEach(d => L.push("  - " + (d.due ? day(d.due) : "no date") + ": " + d.name + " " + gbp(pounds(d.amount))));
+      });
+    } else L.push("", "Monzo balances aren't available on this phone right now.");
+    if (isOwner) {
+      L.push("", "Glyn's pay (Pay Calc's estimate for the pay period ending on the 28th, paid on the next payday): net " + gbp(cr.net) + ", gross " + gbp(cr.gross)
+        + " (basic " + gbp(cr.stdPay) + ", weekday overtime " + gbp(cr.otPay) + ", weekend overtime " + gbp(cr.wkPay) + ", bonus " + gbp(cr.bonus) + "), tax " + gbp(cr.tax)
+        + ", NI " + gbp(cr.ni) + ", pension " + gbp(cr.nest) + ", student loan " + gbp(cr.sl) + ".");
+      const slips = allSorted.slice(-6).reverse();
+      if (slips.length) L.push("Recent payslips: " + slips.map(h => h.month + " net " + gbp(h.net) + " (gross " + gbp(h.gross)
+        + (Number(h.bonus) ? ", bonus " + gbp(h.bonus) : "") + (Number(h.ot) ? ", overtime " + gbp(h.ot) : "") + ")").join("; ") + ".");
+    } else {
+      L.push("", "Hollie's pay (her Pay Calc estimate for this month): net " + gbp(hollieCalc.net) + ", gross " + gbp(hollieCalc.gross)
+        + ", tax " + gbp(hollieCalc.tax) + ", NI " + gbp(hollieCalc.ni) + ", pension " + gbp(hollieCalc.pension) + ".");
+    }
+    if (laHome) {
+      const mk = monthKeyOf(laHome.yr, laHome.m);
+      const shareOf = b => (isOwner ? billShares(b).glyn : billShares(b).hollie);
+      L.push("", "Budget for " + homeName + " " + laHome.yr + " (the month being paid in for): " + me + "'s net pay " + gbp(homeNet)
+        + (laHome.income ? ", other income " + gbp(laHome.income) : "") + ", shared bills (" + me + "'s share) " + gbp(laHome.shared)
+        + ", " + me + "'s own bills " + gbp(laHome.personal) + ", left over " + gbp(homeSurplus) + ".");
+      const sh = sharedBills.map(b => { const r = withAmount(b, mk); return { name: b.name, total: Number(r.total) || 0, mine: shareOf(r) }; }).filter(b => b.total > 0);
+      if (sh.length) L.push("Shared bills (from the joint account): " + sh.map(b => b.name + " " + gbp(b.total) + " (" + me + "'s share " + gbp(b.mine) + ")").join("; ") + ".");
+      const pe = glynBills.map(b => ({ name: b.name, amt: amountOf(b, mk) })).filter(b => b.amt > 0);
+      if (pe.length) L.push(me + "'s own bills: " + pe.map(b => b.name + " " + gbp(b.amt)).join("; ") + ".");
+      if (laHome.hits && laHome.hits.length) L.push("Extra this month: " + laHome.hits.map(h => h.name + " " + gbp(h.mine)).join("; ") + ".");
+      if (laHome.incomeRows && laHome.incomeRows.length) L.push("Other income this month: " + laHome.incomeRows.map(h => h.name + " " + gbp(h.mine)).join("; ") + ".");
+    }
+    const jc = isOwner ? jointCheck : sharedJoint;
+    if (jc) L.push("", "Joint account transfers for the payday on " + day(jc.payday) + ": Glyn " + (jc.glyn ? gbp(pounds(jc.glyn)) : "not in yet")
+      + " (his share " + gbp(pounds(jc.want.glyn)) + "), Hollie " + (jc.hollie ? gbp(pounds(jc.hollie)) : "not in yet") + " (her share " + gbp(pounds(jc.want.hollie)) + ").");
+    const pots = isOwner ? jointPots : sharedPots;
+    if (pots && pots.length) L.push("Joint pots: " + pots.map(p => p.name + " " + gbp(pounds(p.balance))).join("; ") + ".");
+    if (isOwner && policyList) {
+      const pl = policyList.filter(p => !p.archived && p.kind !== "tv");
+      if (pl.length) L.push("", "Policies and deals: " + pl.map(p => policyLabel(p) + " (" + [p.provider, policyKindOf(p).l].filter(Boolean).join(", ") + ")"
+        + (p.end_date ? ", " + policyEndWord(p).toLowerCase() + " " + p.end_date : "")
+        + (p.price != null && p.price !== "" ? ", " + gbp(p.price) + " " + (POLICY_PERIOD[p.price_period] || "") : "")).join("; ") + ".");
+    }
+    if (energyPounds != null) L.push("", "Energy: electricity and gas are heading for " + gbp(energyPounds) + " this month (what's used, before standing charges).");
+    if (gifts.length) L.push("Gifts: " + gifts.length + " people on the list; " + gifts.filter(g => g.christmas_year === giftYear).length + " ticked for Christmas " + giftYear
+      + "; " + gbp(gifts.reduce((a, g) => a + giftSpent(g, giftYear), 0)) + " spent this year.");
+    const mc = movePlan && movePlan.mc;
+    if (mc) L.push("Move plan: house price " + gbp(mc.newPrice) + ", selling the current home for " + gbp(mc.salePrice) + ", savings " + gbp(mc.savings) + ", mortgage left " + gbp(mc.mortBal) + ".");
+    return CHAT_SYSTEM(me) + "\n" + L.join("\n");
+  };
+  const chatSuggestions = isOwner
+    ? ["Can I afford £300 this month?", "What's still to go out before payday?", "How does my pay compare with last month?", "What's the best easy-access savings rate right now?"]
+    : ["What's left in the joint account until payday?", "How much is in our pots?", "What's still to go out of the joint account?", "What's the best easy-access savings rate right now?"];
+  const openChat = () => { haptic(); setChatOpen(true); try { window.history.pushState({ vaulted: "chat" }, ""); chatDepth.current = 1; } catch (e) {} };
+  const closeChat = () => {
+    setChatOpen(false);
+    if (chatDepth.current === 1) { chatDepth.current = 0; skipPop.current = true; try { window.history.back(); } catch (e) { skipPop.current = false; } }
+  };
+  const sheetOpen = paydayOpen||!!moveBill||catsOpen||schedOpen||giftOpen||settleOpen||moveCatsOpen||!!linkPick||linkReview||!!shareAsk||chatOpen;
 
   return (
     <ErrorBoundary>
@@ -7993,8 +8261,11 @@ const calcTimesheetTotals = days => {
               <span style={{fontSize:18,fontWeight:800,color:"#e8eaf0",whiteSpace:"nowrap",overflow:"hidden",textOverflow:"ellipsis"}}>{inFinance?"Finance":tab}</span>
             </div>
           )}
-          <div style={{display:"flex",alignItems:"center",gap:12,flexShrink:0}}>
+          <div style={{display:"flex",alignItems:"center",gap:10,flexShrink:0}}>
             <SyncIndicator label={tab==="Home"} onClick={()=>goTab("Diag")}/>
+            <button aria-label="Ask Vaulted" onClick={openChat} style={{width:44,height:44,borderRadius:12,background:"#141824",border:"1px solid #1e2535",display:"flex",alignItems:"center",justifyContent:"center",cursor:"pointer",padding:0}}>
+              <LineIcon d={ICON.chat}/>
+            </button>
             {tab!=="Diag"&&(
               <button aria-label="Settings and Diag" onClick={()=>goTab("Diag")} style={{width:44,height:44,borderRadius:12,background:"#141824",border:"1px solid #1e2535",display:"flex",alignItems:"center",justifyContent:"center",cursor:"pointer",padding:0}}>
                 <LineIcon d={ICON.gear}/>
@@ -10850,6 +11121,9 @@ const calcTimesheetTotals = days => {
           <button onClick={()=>{haptic();if(toast.undo)toast.undo();if(toastTimer.current)clearTimeout(toastTimer.current);setToast(null);}} style={{background:"none",border:"none",color:"#4a9eff",fontSize:13.5,fontWeight:700,cursor:"pointer",padding:"4px 8px"}}>Undo</button>
         </div>
       )}
+
+      {/* Ask Vaulted */}
+      {chatOpen&&<ChatSheet storageKey={"vaulted_chat_"+(user?user.id:"me")} context={chatContext} suggestions={chatSuggestions} onClose={closeChat}/>}
 
       {/* Shared a PDF that isn't named like a payslip: which is it? */}
       {shareAsk&&isOwner&&(

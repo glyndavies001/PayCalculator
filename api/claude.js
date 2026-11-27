@@ -12,6 +12,10 @@
  * caller's own token. If a newer model turns a request down for something only it checks (an
  * unknown model name, a thinking or effort setting), it's tried once more on Claude Sonnet 4.6 so
  * reading keeps working; the x-vaulted-model header says which model answered.
+ *
+ * The chat (source "chat", v1.29.0) can search the web: the proxy adds the web search tool itself
+ * (nothing else is let through), carries on a turn Claude pauses, and first checks this week's chat
+ * allowance (ai_chat_allowance), which spreads the Claude credit evenly to its expiry date.
  */
 
 import { createClient } from "@supabase/supabase-js";
@@ -30,15 +34,35 @@ const PRICES = {
 const FALLBACK = "claude-sonnet-4-6";
 const MAX_TOKENS = 16000;
 const FIELDS = ["model", "max_tokens", "messages", "system", "thinking", "output_config", "stop_sequences"];
-const SOURCES = ["payslip", "timesheet", "policy", "check"];
+const SOURCES = ["payslip", "timesheet", "policy", "check", "chat"];
+const SEARCH_USD = 0.01;   // web search: $10 per 1,000 searches, on top of the tokens
+// The chat's web search: a few searches a question at most, results for the UK.
+const WEB_SEARCH = {
+  type: "web_search_20250305", name: "web_search", max_uses: 3,
+  user_location: { type: "approximate", region: "Wales", country: "GB", timezone: "Europe/London" },
+};
+const MAX_CONTINUES = 3;   // a paused turn (pause_turn) is carried on at most this many times
 
-// What a request cost, from the usage Claude sends back (thinking is billed as output).
+// What a request cost, from the usage Claude sends back (thinking is billed as output; web searches
+// are a cent each on top).
 function costOf(model, u) {
   const p = PRICES[model];
   if (!p || !u) return 0;
   const cacheRead = /-5-5$/.test(model) ? 0.05 : 0.1;
   const input = (u.input_tokens || 0) + (u.cache_creation_input_tokens || 0) * 1.25 + (u.cache_read_input_tokens || 0) * cacheRead;
-  return (input * p[0] + (u.output_tokens || 0) * p[1]) / 1e6;
+  const searches = (u.server_tool_use && u.server_tool_use.web_search_requests) || 0;
+  return (input * p[0] + (u.output_tokens || 0) * p[1]) / 1e6 + searches * SEARCH_USD;
+}
+// Two usages added together (a paused turn carried on is billed as more than one request).
+function addUsage(a, b) {
+  if (!a) return b;
+  if (!b) return a;
+  const n = k => (a[k] || 0) + (b[k] || 0);
+  return {
+    input_tokens: n("input_tokens"), output_tokens: n("output_tokens"),
+    cache_creation_input_tokens: n("cache_creation_input_tokens"), cache_read_input_tokens: n("cache_read_input_tokens"),
+    server_tool_use: { web_search_requests: ((a.server_tool_use && a.server_tool_use.web_search_requests) || 0) + ((b.server_tool_use && b.server_tool_use.web_search_requests) || 0) },
+  };
 }
 const errText = data => {
   const e = data && data.error;
@@ -64,6 +88,24 @@ async function callClaude(apiKey, body) {
   try { data = await upstream.json(); }
   catch (e) { data = { type: "error", error: { type: "api_error", message: "Claude sent back something unreadable (" + upstream.status + ")" } }; }
   return { status: upstream.status, data };
+}
+// Asks Claude, and carries on a turn it pauses (long web searches end in pause_turn): the paused
+// answer goes back unchanged and the rest is added on. One answer and one usage come back.
+async function callClaudeOn(apiKey, body) {
+  let out = await callClaude(apiKey, body);
+  let content = [], usage = null;
+  for (let i = 0; ; i++) {
+    const d = out.data;
+    if (out.status !== 200 || !d || !Array.isArray(d.content)) {
+      if (!content.length) return out;
+      // A carry-on failed: send back what there is so far.
+      return { status: 200, data: { type: "message", role: "assistant", content, usage, stop_reason: "pause_turn" } };
+    }
+    content = content.concat(d.content);
+    usage = addUsage(usage, d.usage);
+    if (d.stop_reason !== "pause_turn" || i >= MAX_CONTINUES) return { status: 200, data: { ...d, content, usage } };
+    out = await callClaude(apiKey, { ...body, messages: [...body.messages, { role: "assistant", content: d.content }] });
+  }
 }
 
 export default async function handler(req, res) {
@@ -105,16 +147,43 @@ export default async function handler(req, res) {
   const send = {};
   FIELDS.forEach(k => { if (body[k] !== undefined) send[k] = body[k]; });
   send.max_tokens = Math.min(MAX_TOKENS, Math.max(1, parseInt(body.max_tokens, 10) || 1024));
+  const src = String(req.headers["x-vaulted-source"] || "");
+  const asUser = createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
+    global: { headers: { Authorization: "Bearer " + token } },
+    auth: { persistSession: false, autoRefreshToken: false },
+  });
+
+  // The chat: within this week's allowance only, and the web search tool when it's asked for.
+  if (src === "chat") {
+    let allow = null;
+    try {
+      const { data, error } = await asUser.rpc("ai_chat_allowance");
+      if (error) throw new Error(error.message);
+      allow = data;
+    } catch (e) {
+      return res.status(503).json({ type: "error", error: { type: "chat_allowance", message: "Couldn't check this week's chat allowance (" + ((e && e.message) || "error") + ")" } });
+    }
+    if (allow && allow.pacing && allow.allowed === false) {
+      return res.status(429).json({ type: "error", error: { type: "chat_allowance", message: "This week's chat allowance is used up", allowance: allow } });
+    }
+    if (body.web_search === true) send.tools = [WEB_SEARCH];
+  }
 
   let model = asked;
   let out;
   try {
-    out = await callClaude(apiKey, send);
+    out = await callClaudeOn(apiKey, send);
+    // Web search switched off for the account (Claude Console): answer without it.
+    if (send.tools && out.status === 400 && /web.?search/i.test(errText(out.data))) {
+      console.warn("claude: web search turned down (" + errText(out.data).slice(0, 160) + "), answering without it");
+      delete send.tools;
+      out = await callClaudeOn(apiKey, send);
+    }
     if (asked !== FALLBACK && worthFallback(out.status, out.data)) {
       console.warn("claude: " + asked + " turned the request down (" + out.status + ": " + errText(out.data).slice(0, 200) + "), trying " + FALLBACK);
       const { thinking, output_config, ...rest } = send;
       model = FALLBACK;
-      out = await callClaude(apiKey, { ...rest, model: FALLBACK });
+      out = await callClaudeOn(apiKey, { ...rest, model: FALLBACK });
     }
   } catch (err) {
     return res.status(500).json({ error: err.message || "Proxy error" });
@@ -123,12 +192,7 @@ export default async function handler(req, res) {
   // Log what it cost. Never let this stop the answer getting back.
   const usage = out.data && out.data.usage;
   if (usage || isCreditError(out.data)) {
-    const src = String(req.headers["x-vaulted-source"] || "");
     try {
-      const asUser = createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
-        global: { headers: { Authorization: "Bearer " + token } },
-        auth: { persistSession: false, autoRefreshToken: false },
-      });
       const { error } = await asUser.from("ai_usage").insert({
         user_id: userId,
         source: SOURCES.includes(src) ? src : "other",
