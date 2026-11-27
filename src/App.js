@@ -770,12 +770,18 @@ async function trackSave(promiseOrFn) {
 // Paydays set by hand, by month: {"2026-12": "2026-12-22"} (work paying early for Christmas, say).
 // Kept in shared_settings.paydays and loaded into here, so every payday sum uses them.
 let PAYDAY_SET = {};
-// The usual payday in a month: the 29th (the last day in February), or the working day before it
-// when that's a weekend or a bank holiday. month is 0-11; outside that rolls the year.
+// The usual payday in a month: the 29th, or the next working day after it when that's a weekend
+// or a bank holiday. With none left in the month (or no 29th, as in most Februaries), the last
+// working day before it. month is 0-11; outside that rolls the year.
 function usualPayday(year, month) {
   const first = new Date(year, month, 1);
   year = first.getFullYear(); month = first.getMonth();
-  const d = new Date(year, month, Math.min(29, new Date(year, month + 1, 0).getDate()));
+  const last = new Date(year, month + 1, 0).getDate();
+  for (let day = 29; day <= last; day++) {
+    const d = new Date(year, month, day);
+    if (isWorkingDay(d)) return d;
+  }
+  const d = new Date(year, month, 28);
   while (!isWorkingDay(d)) d.setDate(d.getDate() - 1);
   return d;
 }
@@ -930,7 +936,7 @@ function parseTierOverride(v) {
   if (typeof v === "object" && Number.isInteger(v.tierIdx)) return v.period === getCurrentPayPeriodKey() ? v.tierIdx : null;
   return null;
 }
-const APP_VERSION = "1.27.1";
+const APP_VERSION = "1.27.2";
 // What's new: after an update, a note of what's changed shows once on each phone (every version
 // since it was last opened; not on a new install), and again from Diag → App & Status.
 // Add an entry, newest first, with every update you'd notice. Each point is {b: bold start, t: the rest}.
@@ -939,6 +945,9 @@ const newsFor = (notes, isOwner) => notes
   .map(n => ({ ...n, items: n.items.filter(it => !it.owner || isOwner) }))
   .filter(n => n.items.length);
 const WHATS_NEW = [
+  { v: "1.27.2", date: "27 Nov 2026", items: [
+    { b: "Payday on the right day", t: " — when the 29th is a weekend or a bank holiday, payday is now the next working day (Monday 30 November this month), or the working day before if there isn't one left in the month." },
+  ] },
   { v: "1.27.1", date: "24 Nov 2026", items: [
     { b: "Vinted page removed", t: " — the 🏷️ shortcut at the top of the Dashboard has gone.", owner: true },
   ] },
@@ -10665,7 +10674,7 @@ const calcTimesheetTotals = days => {
             <div onClick={e=>e.stopPropagation()} style={{position:"absolute",left:0,right:0,bottom:0,background:"#141824",borderTop:"1px solid #2a3050",borderRadius:"16px 16px 0 0",padding:"8px 14px",paddingBottom:"calc(16px + env(safe-area-inset-bottom))"}}>
               <SheetGrab onClose={close}/>
               <div style={{fontSize:16,color:"#e8eaf0",fontWeight:800,padding:"2px 2px 6px"}}>Paydays</div>
-              <div style={{fontSize:13.5,color:SUBTEXT,lineHeight:1.5,padding:"0 2px 10px"}}>Usually the 29th, or the working day before when that's a weekend or a bank holiday. Change one if work pays on a different day, like early for Christmas.</div>
+              <div style={{fontSize:13.5,color:SUBTEXT,lineHeight:1.5,padding:"0 2px 10px"}}>Usually the 29th, or the next working day when that's a weekend or a bank holiday (the working day before if there isn't one left in the month). Change one if work pays on a different day.</div>
               {rows.map(r=>(
                 <div key={r.mk} style={{display:"flex",alignItems:"center",gap:10,padding:"10px 2px",borderTop:"1px solid #1a1f2e"}}>
                   <span style={{flex:1,minWidth:0,fontSize:15,color:SUBTEXT}}>{r.label}{r.set&&<span style={{marginLeft:8,fontSize:12,fontWeight:700,color:"#ffb84a"}}>CHANGED</span>}</span>
