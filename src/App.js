@@ -328,6 +328,8 @@ const SK = {
   aiNotice:     "vaulted_ai_notice",     // the Claude credit reminder hidden on this phone, and until when
   energyTab:    "vaulted_energy_tab",    // Energy: the Electricity or Gas tab last used on this phone
   energyRates:  "vaulted_energy_rates",  // Home's Energy tile: the unit rates from the energy function, for a day
+  shortSeen:    "vaulted_short_seen",    // Home: the joint account short alert hidden till payday {id, payday, amount}
+  policySeen:   "vaulted_policy_seen",   // Home: policies to sort already dismissed ("id:end_date")
   // Below kept for backward compat - falls back to defaults if missing
   collapsed:    "vaulted_cat_collapsed", // which category cards are folded (device-local)
   billSort:     "vaulted_bill_sort",      // how bills are ordered inside a category
@@ -937,7 +939,7 @@ function parseTierOverride(v) {
   if (typeof v === "object" && Number.isInteger(v.tierIdx)) return v.period === getCurrentPayPeriodKey() ? v.tierIdx : null;
   return null;
 }
-const APP_VERSION = "1.29.0";
+const APP_VERSION = "1.29.1";
 // What's new: after an update, a note of what's changed shows once on each phone (every version
 // since it was last opened; not on a new install), and again from Diag → App & Status.
 // Add an entry, newest first, with every update you'd notice. Each point is {b: bold start, t: the rest}.
@@ -946,6 +948,10 @@ const newsFor = (notes, isOwner) => notes
   .map(n => ({ ...n, items: n.items.filter(it => !it.owner || isOwner) }))
   .filter(n => n.items.length);
 const WHATS_NEW = [
+  { v: "1.29.1", date: "27 Nov 2026", items: [
+    { b: "Hide the joint account alert", t: " — the ✕ on \"Joint account is short before payday\" hides it until payday. It comes back if the account gets shorter still." },
+    { b: "Hide policies to sort", t: " — that alert has an ✕ too, and comes back when another policy needs sorting.", owner: true },
+  ] },
   { v: "1.29.0", date: "27 Nov 2026", items: [
     { b: "Ask Vaulted", t: " — tap the speech bubble at the top of any page to ask about your money, or anything else. It knows what Vaulted shows you and can look things up online. The chat stays on your phone until you clear it." },
     { b: "A weekly allowance", t: " — the chat shares out the Claude credit week by week so it lasts until it expires, and shows how many questions are left this week. Whatever isn't used carries on." },
@@ -2699,7 +2705,10 @@ function BankLinkSheet({ sheet, aal2, onEnterCode, onClose }) {
 
 // Monzo's notices for Home: two-step lock, link needing attention, the joint account running short,
 // and the wage that just landed. What's really left is in Finance › Overview (MoneySummary).
-function BankCards({ left, pay, locked, attention, onDismissPay, onUnlock, onOpenBank }) {
+// The short alert's ✕ hides it until payday, unless the account gets more than £1 shorter since.
+function BankCards({ left, pay, locked, attention, onDismissPay, onUnlock, onOpenBank, shortSeen, onDismissShort }) {
+  const shortHidden = r => !!(shortSeen && left && left.next && shortSeen.id === r.id
+    && shortSeen.payday === localISO(left.next) && -r.left <= shortSeen.amount + 100);
   const card = { background: "#141824", borderRadius: 12, border: "1px solid #1e2535", padding: "13px 14px", marginBottom: 12 };
   const lab = { fontSize: 12.5, color: SUBTEXT, fontWeight: 600, letterSpacing: 0.5, textTransform: "uppercase" };
   const dshort = d => d.toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short" });
@@ -2734,7 +2743,7 @@ function BankCards({ left, pay, locked, attention, onDismissPay, onUnlock, onOpe
       <span style={{ fontSize: 18 }}>🏦</span>
       <div style={{ flex: 1, fontSize: 13.5, color: "#ffb84a" }}>{attention}</div>
     </div>}
-    {left && left.rows.filter(r => r.shortAt && r.type === "uk_retail_joint").map(r => (   // the joint account only
+    {left && left.rows.filter(r => r.shortAt && r.type === "uk_retail_joint" && !shortHidden(r)).map(r => (   // the joint account only
       <div key={"short" + r.id} data-short="1" style={{ ...card, background: "#1a0a0a", border: "1px solid #ff4a6a", display: "flex", alignItems: "flex-start", gap: 10 }}>
         <span style={{ fontSize: 18 }}>⚠️</span>
         <div style={{ flex: 1 }}>
@@ -2745,6 +2754,8 @@ function BankCards({ left, pay, locked, attention, onDismissPay, onUnlock, onOpe
               : `${r.shortAt.name} (${fmt(pounds(r.shortAt.amount))})${r.shortAt.due ? " on " + dshort(r.shortAt.due) : ""} is the first payment it won't cover${r.comeTotal > 0 ? ", even " + onceIn(r.come) : ""}.`}
           </div>
         </div>
+        {onDismissShort && <button aria-label="Hide until payday" onClick={() => { haptic(); onDismissShort({ id: r.id, payday: localISO(left.next), amount: Math.round(-r.left) }); }}
+          style={{ background: "none", border: "none", color: SUBTEXT, fontSize: 16, cursor: "pointer", padding: "2px 4px", lineHeight: 1 }}>✕</button>}
       </div>
     ))}
     {payBox}
@@ -5711,6 +5722,9 @@ export default function App() {
   // back closes the chat first.
   const [chatOpen,setChatOpen]=useState(false);
   const chatDepth=useRef(0),skipPop=useRef(false);
+  // Home alerts hidden with their ✕ (on this phone).
+  const [shortSeen,setShortSeen]=useState(()=>load(SK.shortSeen,null));
+  const [policySeen,setPolicySeen]=useState(()=>{const v=load(SK.policySeen,[]);return Array.isArray(v)?v:[];});
   const navDepth=useRef(0);
   React.useEffect(()=>{
     if(tab!=="Home"&&navDepth.current===0){
@@ -8133,6 +8147,8 @@ const calcTimesheetTotals = days => {
   // and the next one due.
   const livePolicies = isOwner && policyList ? policyList.filter(p => !p.archived && p.end_date) : [];
   const policyActs = livePolicies.filter(p => policyStatus(p, todayIso).k === "act").sort((a, b) => a.end_date.localeCompare(b.end_date));
+  const policyKey = p => p.id + ":" + p.end_date;   // a renewal (new end date) counts as new
+  const policyActsNew = policyActs.filter(p => !policySeen.includes(policyKey(p)));
   const policyNext = livePolicies.filter(p => p.end_date >= todayIso).sort((a, b) => a.end_date.localeCompare(b.end_date))[0] || null;
   const energyPounds = homeEnergyPounds(homeEnergy, new Date(nowTick));
   // Gifts: Christmas ticks through November and up to Christmas Day, otherwise the next birthday.
@@ -8347,21 +8363,24 @@ const calcTimesheetTotals = days => {
               attention={bankAttention}
               onDismissPay={()=>{haptic();if(bankPay){setPaySeen(bankPay.id);save(SK.paySeen,bankPay.id);}}}
               onUnlock={()=>{haptic();setMfa(m=>({...m,need:true,skipped:false}));}}
-              onOpenBank={()=>{haptic();setShowDiagBank(true);setTab("Diag");window.scrollTo(0,0);}}/>
+              onOpenBank={()=>{haptic();setShowDiagBank(true);setTab("Diag");window.scrollTo(0,0);}}
+              shortSeen={shortSeen} onDismissShort={v=>{setShortSeen(v);save(SK.shortSeen,v);}}/>
             </>):(
-              <BankCards left={sharedLeft}/>
+              <BankCards left={sharedLeft} shortSeen={shortSeen} onDismissShort={v=>{setShortSeen(v);save(SK.shortSeen,v);}}/>
             )}
             {/* Policies in their "time to act" window: quotes, renewal prices, switching */}
-            {policyActs.length>0&&(()=>{
-              const p=policyActs[0],st=policyStatus(p,todayIso);
+            {policyActsNew.length>0&&(()=>{
+              const p=policyActsNew[0],st=policyStatus(p,todayIso);
               return(
                 <div onClick={()=>goTab("Policies")} style={{background:"#1a1500",border:"1px solid #ffb84a",borderRadius:12,padding:"13px 14px",marginBottom:12,display:"flex",alignItems:"center",gap:10,cursor:"pointer"}}>
                   <span style={{fontSize:20}}>🛡️</span>
                   <div style={{flex:1,minWidth:0}}>
-                    <div style={{fontSize:13.5,fontWeight:700,color:"#ffb84a"}}>{policyActs.length===1?policyLabel(p)+": "+st.rule.now:policyActs.length+" policies to sort"}</div>
-                    <div style={{fontSize:12.5,color:SUBTEXT,marginTop:2}}>{policyActs.length===1?policyEndWord(p)+" "+policyDayNear(p.end_date,todayIso)+" · "+policyDaysText(st.days):policyActs.map(policyLabel).join(", ")}</div>
+                    <div style={{fontSize:13.5,fontWeight:700,color:"#ffb84a"}}>{policyActsNew.length===1?policyLabel(p)+": "+st.rule.now:policyActsNew.length+" policies to sort"}</div>
+                    <div style={{fontSize:12.5,color:SUBTEXT,marginTop:2}}>{policyActsNew.length===1?policyEndWord(p)+" "+policyDayNear(p.end_date,todayIso)+" · "+policyDaysText(st.days):policyActsNew.map(policyLabel).join(", ")}</div>
                   </div>
-                  <span style={{fontSize:12.5,color:"#ffb84a",fontWeight:700}}>Open →</span>
+                  {/* ✕: these stay hidden; the alert comes back when another policy needs sorting */}
+                  <button aria-label="Hide" onClick={e=>{e.stopPropagation();haptic();const v=policyActs.map(policyKey);setPolicySeen(v);save(SK.policySeen,v);}}
+                    style={{background:"none",border:"none",color:SUBTEXT,fontSize:16,cursor:"pointer",padding:"2px 4px",lineHeight:1}}>✕</button>
                 </div>
               );
             })()}
