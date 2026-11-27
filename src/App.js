@@ -937,7 +937,7 @@ function parseTierOverride(v) {
   if (typeof v === "object" && Number.isInteger(v.tierIdx)) return v.period === getCurrentPayPeriodKey() ? v.tierIdx : null;
   return null;
 }
-const APP_VERSION = "1.28.0";
+const APP_VERSION = "1.28.1";
 // What's new: after an update, a note of what's changed shows once on each phone (every version
 // since it was last opened; not on a new install), and again from Diag → App & Status.
 // Add an entry, newest first, with every update you'd notice. Each point is {b: bold start, t: the rest}.
@@ -946,6 +946,9 @@ const newsFor = (notes, isOwner) => notes
   .map(n => ({ ...n, items: n.items.filter(it => !it.owner || isOwner) }))
   .filter(n => n.items.length);
 const WHATS_NEW = [
+  { v: "1.28.1", date: "27 Nov 2026", items: [
+    { b: "Finance › Overview", t: " — what's left until payday, the joint account and the pots have moved to a new Overview tab, which Finance opens on. Home is now just the sections, plus anything that needs doing." },
+  ] },
   { v: "1.28.0", date: "27 Nov 2026", items: [
     { b: "A new Home", t: " — what's left until payday is at the top, then Finance and the other sections. Tap one to go in, and ‹ Home or your phone's back button brings you back. The ⚙️ at the top opens Diag." },
     { b: "Finance", t: " — the money pages are tabs inside it, so there's no bar along the bottom any more." },
@@ -1114,12 +1117,12 @@ function verCmp(a, b) {
   for (let i = 0; i < Math.max(x.length, y.length); i++) { const d = (x[i] || 0) - (y[i] || 0); if (d) return d; }
   return 0;
 }
-// Home has the sections: Finance (its pages are tabs inside it), then Policies, Energy, Gifts and
-// Move, which open straight to their page. Diag is the ⚙️ at the top of every page.
-const FINANCE_TABS = ["Budget","Pay Calc","Settle Up","Timesheet","Payslips"];
+// Home has the sections: Finance (its pages are tabs inside it; it opens on Overview), then Policies,
+// Energy, Gifts and Move, which open straight to their page. Diag is the ⚙️ at the top of every page.
+const FINANCE_TABS = ["Overview","Budget","Pay Calc","Settle Up","Timesheet","Payslips"];
 const SECTION_TABS = ["Policies","Energy","Gifts","Move"];
 // Hollie's Finance tabs and sections, and every page she can open.
-const PARTNER_FINANCE_TABS = ["Budget","Pay Calc","Settle Up"];
+const PARTNER_FINANCE_TABS = ["Overview","Budget","Pay Calc","Settle Up"];
 const PARTNER_SECTION_TABS = ["Energy","Gifts","Move"];
 const PARTNER_TABS = ["Home", ...PARTNER_FINANCE_TABS, ...PARTNER_SECTION_TABS, "Diag"];
 // Rarely used - in Finance's tabs only when "Show hidden tabs" is on in Diag. Code and data kept.
@@ -2691,7 +2694,7 @@ function BankLinkSheet({ sheet, aal2, onEnterCode, onClose }) {
 }
 
 // Monzo's notices for Home: two-step lock, link needing attention, the joint account running short,
-// and the wage that just landed. What's really left is in Home's summary (HomeSummary).
+// and the wage that just landed. What's really left is in Finance › Overview (MoneySummary).
 function BankCards({ left, pay, locked, attention, onDismissPay, onUnlock, onOpenBank }) {
   const card = { background: "#141824", borderRadius: 12, border: "1px solid #1e2535", padding: "13px 14px", marginBottom: 12 };
   const lab = { fontSize: 12.5, color: SUBTEXT, fontWeight: 600, letterSpacing: 0.5, textTransform: "uppercase" };
@@ -2815,12 +2818,12 @@ function FinanceTabs({ tabs, tab, onGo }) {
     </div>
   );
 }
-// Home's Finance card: opens on the first tab; a button for each of its pages.
-function FinanceCard({ tabs, sub, onGo }) {
+// Home's Finance card: opens on Overview; a button for each of its other pages.
+function FinanceCard({ pages, sub, onOpen, onGo }) {
   const tile = { minWidth: 0, minHeight: 56, background: "#0d1117", border: "1px solid #1e2535", borderRadius: 10, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 5, padding: "6px 2px", cursor: "pointer", fontFamily: "inherit" };
   return (
     <div data-finance="1" style={{ background: "#141824", border: "1px solid #1e2535", borderRadius: 14, padding: "12px 14px 14px", marginBottom: 12 }}>
-      <button onClick={() => onGo(tabs[0])} style={{ width: "100%", display: "flex", alignItems: "center", gap: 12, minHeight: 44, background: "none", border: "none", padding: 0, cursor: "pointer", fontFamily: "inherit", textAlign: "left" }}>
+      <button onClick={onOpen} style={{ width: "100%", display: "flex", alignItems: "center", gap: 12, minHeight: 44, background: "none", border: "none", padding: 0, cursor: "pointer", fontFamily: "inherit", textAlign: "left" }}>
         <span style={{ width: 40, height: 40, borderRadius: 12, background: "rgba(74,158,255,0.14)", display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0 }}>
           <LineIcon d={ICON.finance} size={22} color="#4a9eff"/>
         </span>
@@ -2830,11 +2833,11 @@ function FinanceCard({ tabs, sub, onGo }) {
         </span>
         <LineIcon d={ICON.chevR} size={18} width={2}/>
       </button>
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(" + tabs.length + ", minmax(0, 1fr))", gap: 6, marginTop: 10 }}>
-        {tabs.map(t => (
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(" + pages.length + ", minmax(0, 1fr))", gap: 6, marginTop: 10 }}>
+        {pages.map(t => (
           <button key={t} onClick={() => onGo(t)} style={tile}>
             <LineIcon d={FINANCE_ICON[t] || ICON.file} size={18} color="#4a9eff"/>
-            <span style={{ fontSize: tabs.length > 4 ? 11 : 12, fontWeight: 700, color: "#e8eaf0", whiteSpace: "nowrap" }}>{t}</span>
+            <span style={{ fontSize: pages.length > 4 ? 11 : 12, fontWeight: 700, color: "#e8eaf0", whiteSpace: "nowrap" }}>{t}</span>
           </button>
         ))}
       </div>
@@ -2867,10 +2870,10 @@ function SectionTiles({ tiles, onGo }) {
     </div>
   );
 }
-// Home's first card: what's really left before payday (from Monzo, the first account big), when
-// payday is (Glyn taps it to set a payday by hand), and two figures under a line. "Still to go"
-// opens each account's sums and the Budget payments still to come out before payday.
-function HomeSummary({ left, payday, onPayday, stats }) {
+// Finance › Overview's first card: what's really left before payday (from Monzo, the first account
+// big), when payday is (Glyn taps it to set a payday by hand), and two figures under a line. "Still
+// to go" opens each account's sums and the Budget payments still to come out before payday.
+function MoneySummary({ left, payday, onPayday, stats }) {
   const [open, setOpen] = useState(false);
   const lab = { fontSize: 12.5, color: SUBTEXT, fontWeight: 600, letterSpacing: 0.5, textTransform: "uppercase" };
   const small = { fontSize: 12.5, color: SUBTEXT, marginTop: 2, lineHeight: 1.45 };
@@ -8006,14 +8009,7 @@ const calcTimesheetTotals = days => {
 
         {tab==="Home"&&(
           <div>
-            {isOwner?(
-              <HomeSummary left={bankLeft} payday={homePayday} onPayday={()=>{haptic();setPaydayOpen(true);}} stats={[
-                {label:"Est. net pay",value:fmt(cr.net),color:"#4a9eff"},
-                {label:"Surplus",value:fmtS(homeSurplus),color:homeSurplus>=0?"#00c88c":"#ff4a6a",sub:"after "+(homeName||homeLabel)+"'s bills"},
-              ]}/>
-            ):(
-              <HomeSummary left={sharedLeft} payday={homePayday} stats={partnerStats}/>
-            )}
+            {/* Alerts first, only when something needs doing; then the sections */}
             {isOwner&&<>
             {discrepancies.filter(d=>d.status==="discrepancy"&&!dismissedDiscs.includes(d.month)).length>0&&(
               <div onClick={()=>{haptic();const first=discrepancies.find(d=>d.status==="discrepancy"&&!dismissedDiscs.includes(d.month));if(first)setExpandedMonth(first.month);setTab("Timesheet");}} style={{background:"#1a0a0a",border:"1px solid #ff4a6a",borderRadius:12,padding:"13px 14px",marginBottom:12,display:"flex",alignItems:"center",gap:10,cursor:"pointer"}}>
@@ -8109,12 +8105,24 @@ const calcTimesheetTotals = days => {
               </div>
             )}
             </>}
-            <FinanceCard tabs={financeTabs} sub={isOwner?"Budget, pay, timesheets and payslips":"Budget, pay and settling up"} onGo={goTab}/>
+            <FinanceCard pages={financeTabs.filter(t=>t!=="Overview")} sub="Your money, budget and pay" onOpen={()=>goTab("Overview")} onGo={goTab}/>
             <SectionTiles tiles={sectionTiles} onGo={goTab}/>
-            {isOwner?<>
+          </div>
+        )}
+
+        {/* Finance › Overview: what's left until payday, payday, the joint account and its pots */}
+        {tab==="Overview"&&(
+          <div>
+            {isOwner?(<>
+              <BankCards locked={mfa.hasFactor&&!mfaAal2&&!!bankLinkInfo} onUnlock={()=>{haptic();setMfa(m=>({...m,need:true,skipped:false}));}}/>
+              <MoneySummary left={bankLeft} payday={homePayday} onPayday={()=>{haptic();setPaydayOpen(true);}} stats={[
+                {label:"Est. net pay",value:fmt(cr.net),color:"#4a9eff"},
+                {label:"Surplus",value:fmtS(homeSurplus),color:homeSurplus>=0?"#00c88c":"#ff4a6a",sub:"after "+(homeName||homeLabel)+"'s bills"},
+              ]}/>
               <JointCard check={jointCheck}/>
               <PotsCard pots={jointPots}/>
-            </>:<>
+            </>):(<>
+              <MoneySummary left={sharedLeft} payday={homePayday} stats={partnerStats}/>
               <JointCard check={sharedJoint} me="hollie"/>
               <PotsCard pots={sharedPots}/>
               {!sharedLeft&&!(sharedPots&&sharedPots.length)&&(
@@ -8122,7 +8130,7 @@ const calcTimesheetTotals = days => {
                   The joint account's figures show here once Glyn's phone has checked Monzo.
                 </div>
               )}
-            </>}
+            </>)}
           </div>
         )}
 
