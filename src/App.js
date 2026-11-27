@@ -327,6 +327,7 @@ const SK = {
   seenVersion:  "vaulted_seen_version",  // the version whose What's new this phone has seen
   aiNotice:     "vaulted_ai_notice",     // the Claude credit reminder hidden on this phone, and until when
   energyTab:    "vaulted_energy_tab",    // Energy: the Electricity or Gas tab last used on this phone
+  energyRates:  "vaulted_energy_rates",  // Home's Energy tile: the unit rates from the energy function, for a day
   // Below kept for backward compat - falls back to defaults if missing
   collapsed:    "vaulted_cat_collapsed", // which category cards are folded (device-local)
   billSort:     "vaulted_bill_sort",      // how bills are ordered inside a category
@@ -936,7 +937,7 @@ function parseTierOverride(v) {
   if (typeof v === "object" && Number.isInteger(v.tierIdx)) return v.period === getCurrentPayPeriodKey() ? v.tierIdx : null;
   return null;
 }
-const APP_VERSION = "1.27.2";
+const APP_VERSION = "1.28.0";
 // What's new: after an update, a note of what's changed shows once on each phone (every version
 // since it was last opened; not on a new install), and again from Diag → App & Status.
 // Add an entry, newest first, with every update you'd notice. Each point is {b: bold start, t: the rest}.
@@ -945,6 +946,12 @@ const newsFor = (notes, isOwner) => notes
   .map(n => ({ ...n, items: n.items.filter(it => !it.owner || isOwner) }))
   .filter(n => n.items.length);
 const WHATS_NEW = [
+  { v: "1.28.0", date: "27 Nov 2026", items: [
+    { b: "A new Home", t: " — what's left until payday is at the top, then Finance and the other sections. Tap one to go in, and ‹ Home or your phone's back button brings you back. The ⚙️ at the top opens Diag." },
+    { b: "Finance", t: " — the money pages are tabs inside it, so there's no bar along the bottom any more." },
+    { b: "Pay over time", t: " — the pay figures, tax year and charts from the old Dashboard are at the bottom of Payslips.", owner: true },
+    { b: "Policies to sort", t: " — when it's time to act on a policy, like getting quotes, Home tells you.", owner: true },
+  ] },
   { v: "1.27.2", date: "27 Nov 2026", items: [
     { b: "Payday on the right day", t: " — when the 29th is a weekend or a bank holiday, payday is now the next working day (Monday 30 November this month), or the working day before if there isn't one left in the month." },
   ] },
@@ -1107,12 +1114,15 @@ function verCmp(a, b) {
   for (let i = 0; i < Math.max(x.length, y.length); i++) { const d = (x[i] || 0) - (y[i] || 0); if (d) return d; }
   return 0;
 }
-const PRIMARY_TABS = ["Dashboard","Budget","Pay Calc","Settle Up"];
-const SECONDARY_TABS = ["Payslips","Timesheet","Gifts","Move","Policies","Energy","Diag"];   // shortcuts at the top of the Dashboard
-// Hollie's bar, and her shortcuts at the top of Home.
-const PARTNER_TABS = ["Home","Budget","Pay Calc","Move","Diag"];
-const PARTNER_SHORTCUTS = ["Settle Up","Gifts","Energy"];
-// Rarely used - out of the menus unless "Show hidden tabs" is on in Diag. Code and data kept.
+// Home has the sections: Finance (its pages are tabs inside it), then Policies, Energy, Gifts and
+// Move, which open straight to their page. Diag is the ⚙️ at the top of every page.
+const FINANCE_TABS = ["Budget","Pay Calc","Settle Up","Timesheet","Payslips"];
+const SECTION_TABS = ["Policies","Energy","Gifts","Move"];
+// Hollie's Finance tabs and sections, and every page she can open.
+const PARTNER_FINANCE_TABS = ["Budget","Pay Calc","Settle Up"];
+const PARTNER_SECTION_TABS = ["Energy","Gifts","Move"];
+const PARTNER_TABS = ["Home", ...PARTNER_FINANCE_TABS, ...PARTNER_SECTION_TABS, "Diag"];
+// Rarely used - in Finance's tabs only when "Show hidden tabs" is on in Diag. Code and data kept.
 const HIDDEN_TABS = ["Pay Info","Tax Year","Leave"];
 
 // Move Plan: how the household's take-home should split once we move. Targets are
@@ -1184,7 +1194,7 @@ function fyAvgNet(history) {
 }
 
 // Tax-year-to-date totals + a simple full-year projection (avg per payslip x 12).
-// fyLabel like "2026/27". Used for the Dashboard "on track" card.
+// fyLabel like "2026/27". Used for the "on track" card under Payslips.
 function fyTotals(history) {
   const now = new Date();
   const fyStartYear = now.getMonth()>=3 ? now.getFullYear() : now.getFullYear()-1;
@@ -2262,7 +2272,7 @@ function LoginScreen({ onLogin }) {
   );
 }
 
-function SyncIndicator({ onClick }) {
+function SyncIndicator({ onClick, label }) {
   const [pending, setPending] = useState(0);
   const [online, setOnline] = useState(navigator.onLine);
   const [dbErr, setDbErr] = useState(lastDbError);
@@ -2287,15 +2297,17 @@ function SyncIndicator({ onClick }) {
 
   const color = (!online || dbErr) ? "#ff4a6a" : pending > 0 ? "#ffb84a" : "#00c88c";
   const title = dbErr ? "Sync error -- see Diagnostics" : !online ? "Offline" : pending > 0 ? `Saving ${pending}...` : "Synced";
+  const word = dbErr ? "Sync error" : !online ? "Offline" : pending > 0 ? "Saving…" : "Synced";
 
   return (
-    <div onClick={onClick} title={title} style={{display:"flex",alignItems:"center",gap:4,cursor:"pointer",padding:"6px",margin:"-6px"}}>
+    <div onClick={onClick} title={title} style={{display:"flex",alignItems:"center",gap:6,cursor:"pointer",padding:"6px",margin:"-6px"}}>
       <span style={{
         width:10,height:10,borderRadius:"50%",background:color,
         boxShadow:`0 0 6px ${color}`,
         transition:"background 0.3s",
         opacity: pending > 0 ? 0.7 : 1
       }}/>
+      {label&&<span style={{fontSize:12.5,color:SUBTEXT}}>{word}</span>}
     </div>
   );
 }
@@ -2678,12 +2690,9 @@ function BankLinkSheet({ sheet, aal2, onEnterCode, onClose }) {
   );
 }
 
-// Dashboard: the wage that just landed, and what's really left before payday. part="alerts" is
-// just the notices (unlock, link problems, the joint account running short, pay landed), which
-// go at the top; part="left" is just the What's really left card.
-function BankCards({ part, left, pay, locked, attention, onDismissPay, onUnlock, onOpenBank }) {
-  const alerts = part !== "left", leftCard = part !== "alerts";
-  const [open, setOpen] = useState(false);
+// Monzo's notices for Home: two-step lock, link needing attention, the joint account running short,
+// and the wage that just landed. What's really left is in Home's summary (HomeSummary).
+function BankCards({ left, pay, locked, attention, onDismissPay, onUnlock, onOpenBank }) {
   const card = { background: "#141824", borderRadius: 12, border: "1px solid #1e2535", padding: "13px 14px", marginBottom: 12 };
   const lab = { fontSize: 12.5, color: SUBTEXT, fontWeight: 600, letterSpacing: 0.5, textTransform: "uppercase" };
   const dshort = d => d.toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short" });
@@ -2708,18 +2717,17 @@ function BankCards({ part, left, pay, locked, attention, onDismissPay, onUnlock,
       </div>
     );
   }
-  const n = left ? left.rows.reduce((s, r) => s + r.due.length, 0) : 0;
   return (<>
-    {alerts && locked && <div onClick={onUnlock} style={{ ...card, display: "flex", alignItems: "center", gap: 10, cursor: "pointer" }}>
+    {locked && <div onClick={onUnlock} style={{ ...card, display: "flex", alignItems: "center", gap: 10, cursor: "pointer" }}>
       <span style={{ fontSize: 18 }}>🔒</span>
       <div style={{ flex: 1, fontSize: 13.5, color: SUBTEXT }}>Enter your two-step code to see your Monzo balance</div>
       <span style={{ fontSize: 12.5, color: "#4a9eff", fontWeight: 700 }}>Unlock →</span>
     </div>}
-    {alerts && attention && <div onClick={onOpenBank} style={{ ...card, background: "#1a1500", border: "1px solid #ffb84a", display: "flex", alignItems: "center", gap: 10, cursor: "pointer" }}>
+    {attention && <div onClick={onOpenBank} style={{ ...card, background: "#1a1500", border: "1px solid #ffb84a", display: "flex", alignItems: "center", gap: 10, cursor: "pointer" }}>
       <span style={{ fontSize: 18 }}>🏦</span>
       <div style={{ flex: 1, fontSize: 13.5, color: "#ffb84a" }}>{attention}</div>
     </div>}
-    {alerts && left && left.rows.filter(r => r.shortAt && r.type === "uk_retail_joint").map(r => (   // the joint account only
+    {left && left.rows.filter(r => r.shortAt && r.type === "uk_retail_joint").map(r => (   // the joint account only
       <div key={"short" + r.id} data-short="1" style={{ ...card, background: "#1a0a0a", border: "1px solid #ff4a6a", display: "flex", alignItems: "flex-start", gap: 10 }}>
         <span style={{ fontSize: 18 }}>⚠️</span>
         <div style={{ flex: 1 }}>
@@ -2732,36 +2740,7 @@ function BankCards({ part, left, pay, locked, attention, onDismissPay, onUnlock,
         </div>
       </div>
     ))}
-    {alerts && payBox}
-    {leftCard && left && <div style={{ ...card, cursor: "pointer" }} onClick={() => { haptic(); setOpen(o => !o); }}>
-      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", gap: 8 }}>
-        <div style={lab}>💰 What's really left</div>
-        <div style={{ fontSize: 12.5, color: SUBTEXT }}>to payday {dshort(left.next)}</div>
-      </div>
-      {left.rows.map((r, i) => (
-        <div key={r.id} style={{ marginTop: i ? 10 : 6, paddingTop: i ? 10 : 0, borderTop: i ? "1px solid #1a1f2e" : "none" }}>
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", gap: 8 }}>
-            <span style={{ fontSize: 13, color: SUBTEXT, fontWeight: 600 }}>{r.label}</span>
-            <span style={{ fontSize: i ? 17 : 24, fontWeight: 800, color: r.left >= 0 ? "#00c88c" : "#ff4a6a" }}>{fmtS(pounds(r.left))}</span>
-          </div>
-          <div style={{ fontSize: 12.5, color: SUBTEXT, marginTop: 2, textAlign: "right" }}>{fmtS(pounds(r.balance))} now − {fmt(pounds(r.dueTotal))} still to go</div>
-          {r.comeTotal > 0 && <div data-come="1" style={{ fontSize: 12.5, color: SUBTEXT, marginTop: 2, textAlign: "right" }}>+ {fmt(pounds(r.comeTotal))} from {r.come.map(c => c.who).join(" and ")}, not in yet</div>}
-          {r.unlisted > 0 && <div data-unlisted="1" style={{ fontSize: 12.5, color: SUBTEXT, marginTop: 3, textAlign: "right", lineHeight: 1.45 }}>{fmt(pounds(r.unlisted))} already taken that Monzo hasn't listed yet{r.taken.length ? " (" + r.taken.map(d => d.name).join(", ") + ")" : ""}, so not counted again</div>}
-        </div>
-      ))}
-      <div style={{ fontSize: 13, color: "#4a9eff", marginTop: 10 }}>{n ? `${open ? "▾" : "▸"} ${n} Budget payment${n === 1 ? "" : "s"} still to go` : "Nothing in your Budget left to go out before payday"}</div>
-      {open && left.rows.map(r => r.due.length > 0 && (
-        <div key={"d" + r.id} style={{ marginTop: 6 }}>
-          {left.rows.length > 1 && <div style={{ fontSize: 12, color: SUBTEXT, fontWeight: 700, textTransform: "uppercase", letterSpacing: 0.5, margin: "6px 0 2px" }}>{r.label}</div>}
-          {r.due.map(d => (
-            <div key={d.key} style={{ display: "flex", justifyContent: "space-between", gap: 8, fontSize: 13, padding: "3px 0" }}>
-              <span style={{ color: SUBTEXT, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}><span style={{ color: d.late ? "#ffb84a" : SUBTEXT }}>{d.due ? d.due.toLocaleDateString("en-GB", { day: "numeric", month: "short" }) : "No date"}</span> {d.name}{d.pot && <span style={{ color: SUBTEXT }}> · into {d.pot} pot</span>}</span>
-              <span style={{ color: "#e8eaf0", fontWeight: 600, flexShrink: 0 }}>{fmt(pounds(d.amount))}</span>
-            </div>
-          ))}
-        </div>
-      ))}
-    </div>}
+    {payBox}
   </>);
 }
 
@@ -2786,20 +2765,176 @@ function PotsCard({ pots }) {
     </div>
   );
 }
-// Shortcuts to the pages that aren't on the bottom bar, at the top of the first page.
-const TAB_ICON = { "Payslips": "📄", "Timesheet": "⏱️", "Gifts": "🎁", "Move": "🏡", "Policies": "🛡️", "Energy": "⚡", "Diag": "🛠️", "Pay Info": "💷", "Tax Year": "📅", "Leave": "🌴", "Settle Up": "🤝" };
-function NavTiles({ tabs, onGo }) {
-  if (!tabs || !tabs.length) return null;
-  // Up to 5 in a row; more go in two even rows (6 = two rows of three).
+// ── Home and its sections (v1.28.0) ───────────────────────────────────────────────────────────
+// Line icons, 24×24, drawn with the stroke.
+const ICON = {
+  gear: "M12 9a3 3 0 1 0 0 6a3 3 0 1 0 0-6z M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z",
+  finance: "M17 20H7c1.5-1 2.5-3 2.5-5V8.5A3.5 3.5 0 0 1 16 7 M6.5 13h7",
+  budget: "M9 6h11M9 12h11M9 18h11 M4 6h.01M4 12h.01M4 18h.01",
+  calc: "M7 2h10a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2z M9 6h6 M9 11h.01M12 11h.01M15 11h.01M9 15h.01M12 15h.01M15 15h.01M9 18h6",
+  settle: "M7 7h12l-3-3 M17 17H5l3 3",
+  clock: "M12 3a9 9 0 1 0 0 18a9 9 0 1 0 0-18z M12 7v5l3 2",
+  file: "M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z M14 2v6h6 M8 13h8M8 17h5",
+  shield: "M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z",
+  zap: "M13 2L3 14h9l-1 8 10-12h-9l1-8z",
+  gift: "M4 8h16a1 1 0 0 1 1 1v2a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V9a1 1 0 0 1 1-1z M12 8v13 M19 12v7a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2v-7 M7.5 8a2.5 2.5 0 0 1 0-5C11 3 12 8 12 8s1-5 4.5-5a2.5 2.5 0 0 1 0 5",
+  home: "M3 10.5L12 3l9 7.5 M5 9.5V21h14V9.5 M10 21v-6h4v6",
+  chevR: "M9 6l6 6-6 6",
+  chevL: "M15 6l-6 6 6 6",
+};
+function LineIcon({ d, size = 20, color = SUBTEXT, width = 1.9 }) {
+  return (
+    <svg aria-hidden="true" width={size} height={size} viewBox="0 0 24 24" fill="none" stroke={color} strokeWidth={width} strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0 }}>
+      <path d={d}/>
+    </svg>
+  );
+}
+const FINANCE_ICON = { "Budget": ICON.budget, "Pay Calc": ICON.calc, "Settle Up": ICON.settle, "Timesheet": ICON.clock, "Payslips": ICON.file };
+// Each section's icon, its colour and the tint behind it.
+const SECTION_LOOK = {
+  Policies: { icon: ICON.shield, color: "#9d93ff", tint: "rgba(124,111,255,0.16)" },
+  Energy:   { icon: ICON.zap,    color: "#ffb84a", tint: "rgba(255,184,74,0.14)" },
+  Gifts:    { icon: ICON.gift,   color: "#ff8aa3", tint: "rgba(255,107,138,0.14)" },
+  Move:     { icon: ICON.home,   color: "#00c88c", tint: "rgba(0,200,140,0.14)" },
+};
+// Finance's pages, as tabs under the top bar (two rows when the hidden ones are shown).
+function FinanceTabs({ tabs, tab, onGo }) {
   const cols = tabs.length <= 5 ? tabs.length : Math.ceil(tabs.length / 2);
   return (
-    <div data-shortcuts="1" style={{ display: "grid", gridTemplateColumns: "repeat(" + cols + ",1fr)", gap: 6, marginBottom: 12 }}>
-      {tabs.map(t => (
-        <button key={t} onClick={() => onGo(t)} style={{ minWidth: 0, background: "#141824", border: "1px solid #1e2535", borderRadius: 12, padding: "10px 0 9px", textAlign: "center", cursor: "pointer" }}>
-          <div style={{ fontSize: 20, lineHeight: 1 }}>{TAB_ICON[t] || "•"}</div>
-          <div style={{ fontSize: 12, fontWeight: 700, color: "#e8eaf0", marginTop: 5, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{t}</div>
-        </button>
+    <div role="tablist" aria-label="Finance" style={{ display: "grid", gridTemplateColumns: "repeat(" + cols + ", minmax(0, 1fr))", gap: 6, marginTop: 10 }}>
+      {tabs.map(t => {
+        const on = t === tab;
+        return (
+          <button key={t} role="tab" aria-selected={on} onClick={() => { if (!on) onGo(t); }} style={{
+            minHeight: 44, minWidth: 0, borderRadius: 10, background: on ? "rgba(74,158,255,0.14)" : "#141824",
+            border: "1px solid " + (on ? "#4a9eff" : "#1e2535"), color: on ? "#4a9eff" : SUBTEXT, fontFamily: "inherit",
+            fontSize: cols >= 5 ? 11 : 12, fontWeight: 700, padding: "0 1px", cursor: "pointer", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis",
+          }}>{t}</button>
+        );
+      })}
+    </div>
+  );
+}
+// Home's Finance card: opens on the first tab; a button for each of its pages.
+function FinanceCard({ tabs, sub, onGo }) {
+  const tile = { minWidth: 0, minHeight: 56, background: "#0d1117", border: "1px solid #1e2535", borderRadius: 10, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 5, padding: "6px 2px", cursor: "pointer", fontFamily: "inherit" };
+  return (
+    <div data-finance="1" style={{ background: "#141824", border: "1px solid #1e2535", borderRadius: 14, padding: "12px 14px 14px", marginBottom: 12 }}>
+      <button onClick={() => onGo(tabs[0])} style={{ width: "100%", display: "flex", alignItems: "center", gap: 12, minHeight: 44, background: "none", border: "none", padding: 0, cursor: "pointer", fontFamily: "inherit", textAlign: "left" }}>
+        <span style={{ width: 40, height: 40, borderRadius: 12, background: "rgba(74,158,255,0.14)", display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0 }}>
+          <LineIcon d={ICON.finance} size={22} color="#4a9eff"/>
+        </span>
+        <span style={{ flex: 1, display: "flex", flexDirection: "column", minWidth: 0 }}>
+          <span style={{ fontSize: 17, fontWeight: 700, color: "#e8eaf0" }}>Finance</span>
+          <span style={{ fontSize: 12.5, color: SUBTEXT }}>{sub}</span>
+        </span>
+        <LineIcon d={ICON.chevR} size={18} width={2}/>
+      </button>
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(" + tabs.length + ", minmax(0, 1fr))", gap: 6, marginTop: 10 }}>
+        {tabs.map(t => (
+          <button key={t} onClick={() => onGo(t)} style={tile}>
+            <LineIcon d={FINANCE_ICON[t] || ICON.file} size={18} color="#4a9eff"/>
+            <span style={{ fontSize: tabs.length > 4 ? 11 : 12, fontWeight: 700, color: "#e8eaf0", whiteSpace: "nowrap" }}>{t}</span>
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+// Home's other sections, two to a row (an odd one out takes the whole row), each with a line from it.
+function SectionTiles({ tiles, onGo }) {
+  return (
+    <div data-sections="1" style={{ display: "grid", gridTemplateColumns: "repeat(2, minmax(0, 1fr))", gap: 10, marginBottom: 12 }}>
+      {tiles.map((s, i) => {
+        const look = SECTION_LOOK[s.t] || SECTION_LOOK.Policies;
+        const wide = tiles.length % 2 === 1 && i === tiles.length - 1;
+        return (
+          <button key={s.t} onClick={() => onGo(s.t)} style={{
+            gridColumn: wide ? "1 / -1" : "auto", minWidth: 0, minHeight: wide ? 64 : 76, background: "#141824", border: "1px solid #1e2535",
+            borderRadius: 14, padding: 12, display: "flex", alignItems: "center", gap: 10, cursor: "pointer", fontFamily: "inherit", textAlign: "left",
+          }}>
+            <span style={{ width: 36, height: 36, borderRadius: 11, background: look.tint, display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0 }}>
+              <LineIcon d={look.icon} color={look.color}/>
+            </span>
+            <span style={{ display: "flex", flexDirection: "column", minWidth: 0, flex: 1 }}>
+              <span style={{ fontSize: 15, fontWeight: 700, color: "#e8eaf0" }}>{s.t}</span>
+              {s.sub && <span style={{ fontSize: 12.5, color: SUBTEXT, lineHeight: 1.35 }}>{s.sub}</span>}
+            </span>
+            {wide && <LineIcon d={ICON.chevR} size={18} width={2}/>}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+// Home's first card: what's really left before payday (from Monzo, the first account big), when
+// payday is (Glyn taps it to set a payday by hand), and two figures under a line. "Still to go"
+// opens each account's sums and the Budget payments still to come out before payday.
+function HomeSummary({ left, payday, onPayday, stats }) {
+  const [open, setOpen] = useState(false);
+  const lab = { fontSize: 12.5, color: SUBTEXT, fontWeight: 600, letterSpacing: 0.5, textTransform: "uppercase" };
+  const small = { fontSize: 12.5, color: SUBTEXT, marginTop: 2, lineHeight: 1.45 };
+  const rows = left && left.rows ? left.rows : [];
+  const main = rows[0] || null;
+  const n = rows.reduce((s, r) => s + r.due.length, 0);
+  const days = payday.days;
+  const tone = r => (r.left >= 0 ? "#00c88c" : "#ff4a6a");
+  const when = days <= 0 ? "Payday today" : days === 1 ? "Payday tomorrow"
+    : "Payday " + payday.date.toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long" }) + " · " + days + " days";
+  const paydayEl = (content, style) => onPayday
+    ? <button onClick={onPayday} style={{ ...style, display: "block", background: "none", border: "none", padding: 0, cursor: "pointer", fontFamily: "inherit", textAlign: "left" }}>{content}</button>
+    : <div style={style}>{content}</div>;
+  return (
+    <div data-summary="1" style={{ background: "#141824", borderRadius: 14, border: "1px solid #1e2535", padding: "14px 16px", marginBottom: 12 }}>
+      <div style={lab}>{main ? "Left until payday" : "Next payday"}</div>
+      {main ? <>
+        <div style={{ display: "flex", alignItems: "baseline", gap: 8, marginTop: 4, flexWrap: "wrap" }}>
+          <span style={{ fontSize: 30, fontWeight: 800, letterSpacing: -0.5, color: tone(main) }}>{fmtS(pounds(main.left))}</span>
+          {rows.length > 1 && <span style={{ fontSize: 13, color: SUBTEXT, fontWeight: 600 }}>{main.label}</span>}
+        </div>
+        {paydayEl(when, { fontSize: 13.5, color: SUBTEXT, marginTop: 2 })}
+      </> : <>
+        {paydayEl(days <= 0 ? "Today" : days === 1 ? "Tomorrow" : payday.date.toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "short" }),
+          { fontSize: 24, fontWeight: 800, color: "#e8eaf0", marginTop: 4 })}
+        {days > 1 && <div style={{ fontSize: 13.5, color: SUBTEXT, marginTop: 2 }}>in {days} days</div>}
+      </>}
+      {rows.slice(1).map(r => (
+        <div key={r.id} style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", gap: 8, marginTop: 8 }}>
+          <span style={{ fontSize: 13, color: SUBTEXT, fontWeight: 600 }}>{r.label}</span>
+          <span style={{ fontSize: 17, fontWeight: 800, color: tone(r) }}>{fmtS(pounds(r.left))}</span>
+        </div>
       ))}
+      {rows.filter(r => r.comeTotal > 0).map(r => (
+        <div key={"c" + r.id} data-come="1" style={small}>+ {fmt(pounds(r.comeTotal))} from {r.come.map(c => c.who).join(" and ")}, not in yet{rows.length > 1 ? " (" + r.label + ")" : ""}</div>
+      ))}
+      {main && <button onClick={() => { haptic(); setOpen(o => !o); }} aria-expanded={open} style={{ display: "block", background: "none", border: "none", padding: "8px 0 0", margin: 0, color: "#4a9eff", fontSize: 13, cursor: "pointer", fontFamily: "inherit", textAlign: "left" }}>
+        {open ? "▾" : "▸"} {n ? `${n} Budget payment${n === 1 ? "" : "s"} still to go` : "Nothing in your Budget left to go out before payday"}
+      </button>}
+      {open && rows.map(r => (
+        <div key={"d" + r.id} style={{ marginTop: 6 }}>
+          {rows.length > 1 && <div style={{ fontSize: 12, color: SUBTEXT, fontWeight: 700, textTransform: "uppercase", letterSpacing: 0.5, margin: "6px 0 2px" }}>{r.label}</div>}
+          <div style={small}>{fmtS(pounds(r.balance))} now − {fmt(pounds(r.dueTotal))} still to go</div>
+          {r.unlisted > 0 && <div data-unlisted="1" style={small}>{fmt(pounds(r.unlisted))} already taken that Monzo hasn't listed yet{r.taken.length ? " (" + r.taken.map(d => d.name).join(", ") + ")" : ""}, so not counted again</div>}
+          {r.due.map(d => (
+            <div key={d.key} style={{ display: "flex", justifyContent: "space-between", gap: 8, fontSize: 13, padding: "3px 0" }}>
+              <span style={{ color: SUBTEXT, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}><span style={{ color: d.late ? "#ffb84a" : SUBTEXT }}>{d.due ? d.due.toLocaleDateString("en-GB", { day: "numeric", month: "short" }) : "No date"}</span> {d.name}{d.pot && <span style={{ color: SUBTEXT }}> · into {d.pot} pot</span>}</span>
+              <span style={{ color: "#e8eaf0", fontWeight: 600, flexShrink: 0 }}>{fmt(pounds(d.amount))}</span>
+            </div>
+          ))}
+        </div>
+      ))}
+      {stats && stats.length > 0 && <>
+        <div style={{ height: 1, background: "#1e2535", margin: "12px 0 10px" }}/>
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(" + stats.length + ", minmax(0, 1fr))", gap: 10 }}>
+          {stats.map(st => (
+            <div key={st.label} style={{ minWidth: 0 }}>
+              <div style={lab}>{st.label}</div>
+              <div style={{ fontSize: 19, fontWeight: 700, color: st.color, marginTop: 3 }}>{st.value}</div>
+              {st.sub && <div style={{ fontSize: 12.5, color: SUBTEXT, marginTop: 1 }}>{st.sub}</div>}
+            </div>
+          ))}
+        </div>
+      </>}
     </div>
   );
 }
@@ -4062,6 +4197,56 @@ function energyRateOf(policies, fuel = "electricity") {
 }
 const energyCost = (kwh, rate) => (rate ? kwh * rate.pence / 100 * (1 + rate.vat / 100) : null);
 const kwhText = kwh => (kwh >= 100 ? Math.round(kwh) : kwh >= 10 ? kwh.toFixed(1) : kwh.toFixed(2)) + " kWh";
+// ── Home's Energy tile ──
+// Where this month's electricity and gas are heading, in pounds together, each worked out as the
+// Energy page does (the average whole day so far times the days in the month, once there are two).
+// Null without a rate, or before then.
+function homeEnergyPounds(e, now = new Date()) {
+  if (!e || !e.rates || !e.rates.rate) return null;
+  const monthDays = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate();
+  const head = rows => {
+    const full = rows.filter(r => r.halves >= 46);
+    return full.length >= 2 ? full.reduce((a, r) => a + r.kwh, 0) / full.length * monthDays : null;
+  };
+  const el = head(e.house), gs = head(e.gas);
+  if (el == null) return null;
+  return energyCost(el, e.rates.rate) + (gs != null && e.rates.gasRate ? energyCost(gs, e.rates.gasRate) : 0);
+}
+// This month's days for the tile, and the rates: from Glyn's energy policy once it's loaded, else
+// from the energy function (kept on the phone for a day, as they only change with the tariff).
+function useHomeEnergy(user, policyList) {
+  const [rows, setRows] = useState(null);
+  const [cached, setCached] = useState(() => load(SK.energyRates, null));
+  useEffect(() => {
+    if (!user) return;
+    let gone = false;
+    const now = new Date(), from = localISO(new Date(now.getFullYear(), now.getMonth(), 1));
+    const num = d => (d || []).map(x => ({ day: x.day, kwh: Number(x.kwh) || 0, halves: Number(x.halves) || 0 }));
+    Promise.all([
+      jwtRetry(() => supabase.from("energy_house").select("day,kwh,halves").gte("day", from)),
+      jwtRetry(() => supabase.from("energy_gas").select("day,kwh,halves").gte("day", from)),
+    ]).then(([h, g]) => {
+      if (!gone && !h.error) setRows({ house: num(h.data), gas: g.error ? [] : num(g.data) });
+    }).catch(() => {});
+    return () => { gone = true; };
+  }, [user]);
+  const polRates = useMemo(() => (policyList ? { rate: energyRateOf(policyList), gasRate: energyRateOf(policyList, "gas") } : null), [policyList]);
+  const fresh = !!(cached && cached.rate && Date.now() - (cached.at || 0) < DAY_MS);
+  const need = !!(user && rows && rows.house.length && !(polRates && polRates.rate) && !fresh);
+  useEffect(() => {
+    if (!need) return;
+    let gone = false;
+    energyCall("status").then(st => {
+      if (gone || !st || st.error || !st.rate) return;
+      const c = { rate: st.rate, gasRate: st.gasRate || null, at: Date.now() };
+      save(SK.energyRates, c);
+      setCached(c);
+    });
+    return () => { gone = true; };
+  }, [need]);
+  if (!rows) return null;
+  return { ...rows, rates: polRates && polRates.rate ? polRates : cached };
+}
 const wattsText = w => (w >= 1000 ? (w / 1000).toFixed(2) + " kW" : Math.round(w) + " W");
 const isoDayShift = (iso, n) => { const [y, m, d] = iso.split("-").map(Number); return localISO(new Date(y, m - 1, d + n)); };
 const energyMonthName = iso => { const [y, m] = iso.split("-").map(Number); return new Date(y, m - 1, 1).toLocaleDateString("en-GB", { month: "long" }); };
@@ -4191,7 +4376,7 @@ function AiCreditCard({ user, summary, onChanged }) {
         </div>
       )}
       {!credit && !editing && (
-        <div style={small}>Copy your Claude credit balance and when it expires from the Anthropic Billing page. Vaulted then counts what each read costs and reminds you on the Dashboard when it's under $2, 30 days before it expires, or if it runs out. Only you see this.</div>
+        <div style={small}>Copy your Claude credit balance and when it expires from the Anthropic Billing page. Vaulted then counts what each read costs and reminds you on Home when it's under $2, 30 days before it expires, or if it runs out. Only you see this.</div>
       )}
       {summary && summary.notice && !editing && (
         <div style={{ ...small, color: colour, fontWeight: 700, marginTop: 8 }}>{level === "out" ? "Top up on the Billing page, then tap Update balance." : summary.notice.title}</div>
@@ -4961,7 +5146,7 @@ function EnergyPage({ user, mfa, onEnterCode, isOwner }) {
 }
 
 export default function App() {
-  const [tab,setTab]=useState("Dashboard");
+  const [tab,setTab]=useState("Home");
   const [policyTick,setPolicyTick]=useState(0);        // pull-to-refresh reloads the Policies page too
   const [shareAsk,setShareAsk]=useState(null);         // shared PDFs not named like payslips: payslip or policy?
   const [policyShare,setPolicyShare]=useState(null);   // documents shared in, for the Policies page
@@ -5321,9 +5506,33 @@ export default function App() {
   // Partner (Hollie) restricted view: keep her on allowed tabs only
   React.useEffect(() => {
     if (!isOwner) {
-      if (![...PARTNER_TABS, ...PARTNER_SHORTCUTS].includes(tab)) setTab("Home");
+      if (!PARTNER_TABS.includes(tab)) setTab("Home");
     }
   }, [isOwner, tab]);
+
+  // The phone's back button goes up a level: from any page back to Home (one history entry while
+  // away from Home), and from Home it leaves the app as before.
+  const navDepth=useRef(0);
+  React.useEffect(()=>{
+    if(tab!=="Home"&&navDepth.current===0){
+      try{window.history.pushState({vaulted:"page"},"");navDepth.current=1;}catch(e){}
+    }else if(tab==="Home"&&navDepth.current===1){
+      navDepth.current=0;
+      try{window.history.back();}catch(e){}   // back to Home with a button: drop the entry added above
+    }
+  },[tab]);
+  React.useEffect(()=>{
+    const onPop=()=>{
+      if(navDepth.current!==1)return;
+      navDepth.current=0;
+      setTab("Home");
+      window.scrollTo(0,0);
+    };
+    window.addEventListener("popstate",onPop);
+    return()=>window.removeEventListener("popstate",onPop);
+  },[]);
+  // Home's Energy tile: this month's electricity and gas so far, and the rates.
+  const homeEnergy=useHomeEnergy(user,isOwner?policyList:null);
 
   // Auto-scroll the page while dragging a bill near the top/bottom edge
   React.useEffect(() => {
@@ -7304,11 +7513,6 @@ const calcTimesheetTotals = days => {
     const timer = setInterval(() => setNowTick(Date.now()), 60 * 60 * 1000);
     return () => clearInterval(timer);
   }, []);
-  const nextPayday=useMemo(()=>{
-    const pd=getNextPayday();
-    const days=Math.ceil((pd-new Date(nowTick))/(1000*60*60*24));
-    return {date:pd.toLocaleDateString("en-GB",{day:"numeric",month:"short"}),days};
-  },[nowTick]);
 
   // Budget bills against Monzo: which payment pays each bill (matched automatically unless
   // you've picked one) and how each stands this month. "od" = an Overdraft bill, cleared by
@@ -7713,10 +7917,48 @@ const calcTimesheetTotals = days => {
     :bankLinkInfo.status==="reauth"?"Your Monzo link has stopped. Tap to link it again."
     :bankLinkInfo.status==="approve"&&!(bankLinkInfo.authorisedAt&&Date.now()-Date.parse(bankLinkInfo.authorisedAt)<20*60000)?"Monzo wants you to approve Vaulted again (it asks every 90 days). Tap to do it."
     :null;
-  const primaryTabs = isOwner ? PRIMARY_TABS : PARTNER_TABS;
-  const shortcutTabs = isOwner ? [...SECONDARY_TABS, ...(showHiddenTabs ? HIDDEN_TABS : [])] : PARTNER_SHORTCUTS;
-  const homeTab = primaryTabs[0];
+  // Home's sections and Finance's tabs (the hidden ones too when Diag's "Show hidden tabs" is on).
+  const financeTabs = isOwner ? FINANCE_TABS : PARTNER_FINANCE_TABS;
+  const financeTabsShown = isOwner && showHiddenTabs ? [...FINANCE_TABS, ...HIDDEN_TABS] : financeTabs;
+  const inFinance = financeTabsShown.includes(tab);
   const goTab = t => { haptic(); setTab(t); window.scrollTo(0, 0); };
+  const todayIso = localISO(new Date(nowTick));
+  const homePayday = (() => {
+    const today = new Date(nowTick); today.setHours(0, 0, 0, 0);
+    const date = upcomingPayday(new Date(nowTick));
+    return { date, days: Math.round((date - today) / DAY_MS) };
+  })();
+  // Glyn's policies in their "time to act" window (quotes, renewal price, switching), soonest first,
+  // and the next one due.
+  const livePolicies = isOwner && policyList ? policyList.filter(p => !p.archived && p.end_date) : [];
+  const policyActs = livePolicies.filter(p => policyStatus(p, todayIso).k === "act").sort((a, b) => a.end_date.localeCompare(b.end_date));
+  const policyNext = livePolicies.filter(p => p.end_date >= todayIso).sort((a, b) => a.end_date.localeCompare(b.end_date))[0] || null;
+  const energyPounds = homeEnergyPounds(homeEnergy, new Date(nowTick));
+  // Gifts: Christmas ticks through November and up to Christmas Day, otherwise the next birthday.
+  const giftLine = (() => {
+    if (!gifts.length) return "Birthdays and Christmas";
+    const now = new Date(nowTick), y = now.getFullYear();
+    if (now.getMonth() === 10 || (now.getMonth() === 11 && now.getDate() <= 25)) {
+      const n = gifts.filter(g => g.christmas_year === y).length;
+      const toGo = Math.round((new Date(y, 11, 25) - new Date(y, now.getMonth(), now.getDate())) / DAY_MS);
+      return n ? n + " ticked for Christmas" : toGo === 0 ? "Christmas today" : "Christmas in " + toGo + " days";
+    }
+    const next = gifts.map(g => ({ g, b: nextBirthday(g.dob) })).filter(x => x.b).sort((a, b) => a.b.days - b.b.days)[0];
+    if (!next) return "Birthdays and Christmas";
+    return next.g.name + "'s birthday " + (next.b.days === 0 ? "today" : next.b.days === 1 ? "tomorrow" : next.b.next.toLocaleDateString("en-GB", { day: "numeric", month: "short" }));
+  })();
+  const movePrice = movePlan && movePlan.mc ? Number(movePlan.mc.newPrice) || 0 : 0;
+  const sectionTiles = (isOwner ? SECTION_TABS : PARTNER_SECTION_TABS).map(t => ({ t,
+    sub: t === "Policies" ? (policyNext ? "Next due " + policyDayNear(policyNext.end_date, todayIso) : "Your policies and deals")
+      : t === "Energy" ? (energyPounds != null ? "Heading for £" + Math.round(energyPounds).toLocaleString("en-GB") + " this month" : "Electricity and gas")
+      : t === "Gifts" ? giftLine
+      : movePrice > 0 ? "£" + Math.round(movePrice / 1000) + "k house plan" : "Plan the move" }));
+  // Hollie's summary figures: the joint account's balance and its pots, from Glyn's phone.
+  const sharedJointRow = sharedLeft && sharedLeft.rows ? (sharedLeft.rows.find(r => r.type === "uk_retail_joint") || sharedLeft.rows[0] || null) : null;
+  const partnerStats = [
+    ...(sharedJointRow ? [{ label: "Joint account", value: fmtS(pounds(sharedJointRow.balance)), color: "#4a9eff" }] : []),
+    ...(sharedPots && sharedPots.length ? [{ label: "Joint pots", value: fmt(pounds(sharedPots.reduce((a, p) => a + (Number(p.balance) || 0), 0))), color: "#00c88c" }] : []),
+  ];
   const sheetOpen = paydayOpen||!!moveBill||catsOpen||schedOpen||giftOpen||settleOpen||moveCatsOpen||!!linkPick||linkReview||!!shareAsk;
 
   return (
@@ -7725,7 +7967,7 @@ const calcTimesheetTotals = days => {
       onTouchStart={e=>{ if(window.scrollY<=0&&!sheetOpen&&!scrollableAncestorScrolled(e.target)){pullStart.current=e.touches[0].clientY;pullDist.current=0;} else {pullStart.current=null;} }}
       onTouchMove={e=>{ if(pullStart.current==null||refreshing)return; if(window.scrollY>0){pullStart.current=null;pullDist.current=0;if(pullY!==0)setPullY(0);return;} const dy=e.touches[0].clientY-pullStart.current; if(dy>12){const d=Math.min((dy-12)*0.5,90);pullDist.current=d;setPullY(d);} else if(pullDist.current!==0){pullDist.current=0;setPullY(0);} }}
       onTouchEnd={()=>{ if(pullStart.current==null)return; const d=pullDist.current; pullStart.current=null; pullDist.current=0; if(d>70&&!refreshing){setRefreshing(true);setPullY(0);haptic("medium");Promise.resolve(refreshAll&&refreshAll()).finally(()=>setTimeout(()=>setRefreshing(false),600));} else {setPullY(0);} }}
-      style={{minHeight:"100vh",background:"#0d0f14",color:"#e8eaf0",fontFamily:"'DM Sans','Segoe UI',sans-serif",paddingBottom:"calc(96px + env(safe-area-inset-bottom))"}}>
+      style={{minHeight:"100vh",background:"#0d0f14",color:"#e8eaf0",fontFamily:"'DM Sans','Segoe UI',sans-serif",paddingBottom:"calc(24px + env(safe-area-inset-bottom))"}}>
       {/* Auto-import toast */}
       {tsAutoMsg && (
         <div style={{position:"fixed",top:16,left:"50%",transform:"translateX(-50%)",zIndex:999,background:tsAutoMsg.ok?"#0a1a10":"#1a0a10",border:"1px solid "+(tsAutoMsg.ok?"#00c88c":"#ff4a6a"),borderRadius:10,padding:"10px 18px",fontSize:13.5,fontWeight:600,color:tsAutoMsg.ok?"#00c88c":"#ff6b8a",boxShadow:"0 4px 20px #000a",whiteSpace:"nowrap"}}>
@@ -7733,43 +7975,46 @@ const calcTimesheetTotals = days => {
         </div>
       )}
 
-      <div style={{background:"linear-gradient(135deg,#1a1f2e,#0d1117)",borderBottom:"1px solid #1e2535",padding:"14px 14px",position:"sticky",top:0,zIndex:100}}>
-        <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:10}}>
-          <h1 style={{margin:0,fontSize:20,fontWeight:800,color:"#fff",letterSpacing:3}}>
-            <span style={{color:"#4a9eff"}}>V</span>AULTED
-          </h1>
-          <div style={{display:"flex",alignItems:"center",gap:8}}>
-            <SyncIndicator onClick={()=>{haptic();setTab("Diag");}}/>
-            <button onClick={()=>{haptic("medium");handleSignOut();}} title="Sign out"
-              style={{background:"none",border:"none",color:SUBTEXT,fontSize:18,cursor:"pointer",padding:"4px 6px",lineHeight:1}}>🔒</button>
-          </div>
-          <div style={{textAlign:"right"}}>
-            <div style={{fontSize:12.5,color:SUBTEXT}}>{history.length} payslips</div>
-            <div onClick={isOwner?()=>{haptic();setPaydayOpen(true);}:undefined} style={{fontSize:12.5,color:SUBTEXT,cursor:isOwner?"pointer":"default"}}>Paid in <span style={{color:"#ffb84a",fontWeight:700}}>{nextPayday.days}d</span> - {nextPayday.date}</div>
+      <div style={{background:"#0d0f14",borderBottom:"1px solid #1e2535",padding:"10px 14px",position:"sticky",top:0,zIndex:100}}>
+        <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:10,minHeight:44}}>
+          {tab==="Home"?(
+            <div style={{display:"flex",flexDirection:"column",minWidth:0}}>
+              <span style={{fontSize:22,fontWeight:800,letterSpacing:-0.3,color:"#e8eaf0",lineHeight:1.2}}>Vaulted</span>
+              <span style={{fontSize:12.5,color:SUBTEXT}}>{new Date(nowTick).toLocaleDateString("en-GB",{weekday:"long",day:"numeric",month:"long"})}</span>
+            </div>
+          ):(
+            <div style={{display:"flex",alignItems:"center",gap:10,minWidth:0}}>
+              <button onClick={()=>goTab("Home")} style={{display:"flex",alignItems:"center",gap:4,minHeight:44,boxSizing:"border-box",padding:"0 14px 0 8px",borderRadius:12,background:"#141824",border:"1px solid #1e2535",color:"#4a9eff",fontSize:14,fontWeight:700,cursor:"pointer",fontFamily:"inherit",flexShrink:0}}>
+                <LineIcon d={ICON.chevL} size={18} color="#4a9eff" width={2.2}/>Home
+              </button>
+              <span style={{fontSize:18,fontWeight:800,color:"#e8eaf0",whiteSpace:"nowrap",overflow:"hidden",textOverflow:"ellipsis"}}>{inFinance?"Finance":tab}</span>
+            </div>
+          )}
+          <div style={{display:"flex",alignItems:"center",gap:12,flexShrink:0}}>
+            <SyncIndicator label={tab==="Home"} onClick={()=>goTab("Diag")}/>
+            {tab!=="Diag"&&(
+              <button aria-label="Settings and Diag" onClick={()=>goTab("Diag")} style={{width:44,height:44,borderRadius:12,background:"#141824",border:"1px solid #1e2535",display:"flex",alignItems:"center",justifyContent:"center",cursor:"pointer",padding:0}}>
+                <LineIcon d={ICON.gear}/>
+              </button>
+            )}
           </div>
         </div>
+        {inFinance&&<FinanceTabs tabs={financeTabsShown} tab={tab} onGo={goTab}/>}
       </div>
 
       <div style={{padding:"14px 12px"}}>
 
-        {tab==="Home"&&!isOwner&&(
+        {tab==="Home"&&(
           <div>
-            <NavTiles tabs={shortcutTabs} onGo={goTab}/>
-            <BankCards part="alerts" left={sharedLeft}/>
-            <BankCards part="left" left={sharedLeft}/>
-            <JointCard check={sharedJoint} me="hollie"/>
-            <PotsCard pots={sharedPots}/>
-            {!sharedLeft&&!(sharedPots&&sharedPots.length)&&(
-              <div style={{...card,fontSize:13.5,color:SUBTEXT,textAlign:"center",padding:"20px 12px",lineHeight:1.5}}>
-                The joint account's figures show here once Glyn's phone has checked Monzo.
-              </div>
+            {isOwner?(
+              <HomeSummary left={bankLeft} payday={homePayday} onPayday={()=>{haptic();setPaydayOpen(true);}} stats={[
+                {label:"Est. net pay",value:fmt(cr.net),color:"#4a9eff"},
+                {label:"Surplus",value:fmtS(homeSurplus),color:homeSurplus>=0?"#00c88c":"#ff4a6a",sub:"after "+(homeName||homeLabel)+"'s bills"},
+              ]}/>
+            ):(
+              <HomeSummary left={sharedLeft} payday={homePayday} stats={partnerStats}/>
             )}
-          </div>
-        )}
-
-        {tab==="Dashboard"&&(
-          <div>
-            <NavTiles tabs={shortcutTabs} onGo={goTab}/>
+            {isOwner&&<>
             {discrepancies.filter(d=>d.status==="discrepancy"&&!dismissedDiscs.includes(d.month)).length>0&&(
               <div onClick={()=>{haptic();const first=discrepancies.find(d=>d.status==="discrepancy"&&!dismissedDiscs.includes(d.month));if(first)setExpandedMonth(first.month);setTab("Timesheet");}} style={{background:"#1a0a0a",border:"1px solid #ff4a6a",borderRadius:12,padding:"13px 14px",marginBottom:12,display:"flex",alignItems:"center",gap:10,cursor:"pointer"}}>
                 <span style={{fontSize:20}}>⚠️</span>
@@ -7828,13 +8073,32 @@ const calcTimesheetTotals = days => {
                 <button aria-label="Hide for a week" onClick={e=>{e.stopPropagation();haptic();hideAiNotice();}} style={{background:"none",border:"none",color:SUBTEXT,fontSize:16,cursor:"pointer",padding:"2px 4px"}}>✕</button>
               </div>
             )}
-            {/* Monzo notices stay at the top; its cards sit under the pay and budget figures */}
-            <BankCards part="alerts" left={bankLeft} pay={bankPay}
+            </>}
+            {isOwner?(<>
+            <BankCards left={bankLeft} pay={bankPay}
               locked={mfa.hasFactor&&!mfaAal2&&!!bankLinkInfo}
               attention={bankAttention}
               onDismissPay={()=>{haptic();if(bankPay){setPaySeen(bankPay.id);save(SK.paySeen,bankPay.id);}}}
               onUnlock={()=>{haptic();setMfa(m=>({...m,need:true,skipped:false}));}}
               onOpenBank={()=>{haptic();setShowDiagBank(true);setTab("Diag");window.scrollTo(0,0);}}/>
+            </>):(
+              <BankCards left={sharedLeft}/>
+            )}
+            {/* Policies in their "time to act" window: quotes, renewal prices, switching */}
+            {policyActs.length>0&&(()=>{
+              const p=policyActs[0],st=policyStatus(p,todayIso);
+              return(
+                <div onClick={()=>goTab("Policies")} style={{background:"#1a1500",border:"1px solid #ffb84a",borderRadius:12,padding:"13px 14px",marginBottom:12,display:"flex",alignItems:"center",gap:10,cursor:"pointer"}}>
+                  <span style={{fontSize:20}}>🛡️</span>
+                  <div style={{flex:1,minWidth:0}}>
+                    <div style={{fontSize:13.5,fontWeight:700,color:"#ffb84a"}}>{policyActs.length===1?policyLabel(p)+": "+st.rule.now:policyActs.length+" policies to sort"}</div>
+                    <div style={{fontSize:12.5,color:SUBTEXT,marginTop:2}}>{policyActs.length===1?policyEndWord(p)+" "+policyDayNear(p.end_date,todayIso)+" · "+policyDaysText(st.days):policyActs.map(policyLabel).join(", ")}</div>
+                  </div>
+                  <span style={{fontSize:12.5,color:"#ffb84a",fontWeight:700}}>Open →</span>
+                </div>
+              );
+            })()}
+            {isOwner&&<>
             {missingMonths.length>0&&(
               <div style={{background:"#1a0f1a",border:"1px solid #c84aff",borderRadius:12,padding:"13px 14px",marginBottom:12}}>
                 <div style={{display:"flex",alignItems:"center",gap:8,marginBottom:5}}>
@@ -7844,165 +8108,21 @@ const calcTimesheetTotals = days => {
                 <div style={{fontSize:13,color:SUBTEXT,lineHeight:1.8}}>{missingMonths.join(", ")}</div>
               </div>
             )}
-            <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:10,marginBottom:12}}>
-              {[
-                {label:"Est. Net Pay",    value:fmt(cr.net),      sub:"from Pay Calc",   accent:"#4a9eff"},
-                {label:"Monthly Surplus", value:fmtS(homeSurplus), sub:"after "+homeLabel+"'s bills", accent:homeSurplus>=0?"#00c88c":"#ff4a6a"},
-                {label:"Latest Net",      value:fmt(latest?.net), sub:latest?.month,     accent:"#7c6fff"},
-                {label:"FY Avg Net",      value:fmt(ts.avgNet),   sub:"Apr to now",      accent:"#ffb84a"},
-              ].map(k=>(
-                <div key={k.label} style={{...card,textAlign:"center",padding:"14px 10px"}}>
-                  <div style={{fontSize:12.5,color:SUBTEXT,fontWeight:600,letterSpacing:0.5,textTransform:"uppercase",marginBottom:6}}>{k.label}</div>
-                  <div style={{fontSize:22,fontWeight:700,color:k.accent,letterSpacing:-0.5}}>{k.value}</div>
-                  <div style={{fontSize:12.5,color:SUBTEXT,marginTop:4}}>{k.sub}</div>
-                </div>
-              ))}
-            </div>
-
-            {history.length>0&&(()=>{
-              const fyt=fyTotals(history);
-              if(fyt.count===0) return null;
-              return(
-                <div style={{...card,marginBottom:12}}>
-                  <SectionLabel>Tax Year {fyt.fyLabel} — On Track</SectionLabel>
-                  <div style={{fontSize:12,color:SUBTEXT,marginBottom:8}}>Projected full year · based on {fyt.count}/12 payslips</div>
-                  <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:8}}>
-                    <div style={{background:"#0d1117",borderRadius:8,padding:"10px",textAlign:"center"}}>
-                      <div style={{fontSize:12.5,color:SUBTEXT,marginBottom:4}}>Gross</div>
-                      <div style={{fontSize:16,fontWeight:700,color:"#7c6fff"}}>{fmt(fyt.projGross)}</div>
-                      <div style={{fontSize:12,color:SUBTEXT,marginTop:3}}>{fmt(fyt.gross)} so far</div>
-                    </div>
-                    <div style={{background:"#0d1117",borderRadius:8,padding:"10px",textAlign:"center"}}>
-                      <div style={{fontSize:12.5,color:SUBTEXT,marginBottom:4}}>Net</div>
-                      <div style={{fontSize:16,fontWeight:700,color:"#4a9eff"}}>{fmt(fyt.projNet)}</div>
-                      <div style={{fontSize:12,color:SUBTEXT,marginTop:3}}>{fmt(fyt.net)} so far</div>
-                    </div>
-                  </div>
-                </div>
-              );
-            })()}
-
-            {latest&&prevMonth&&(()=>{
-              return(
-                <div style={{...card,marginBottom:12}}>
-                  <SectionLabel>Latest vs Previous Month</SectionLabel>
-                  <div style={{fontSize:12,color:SUBTEXT,marginBottom:8}}>{latest.month} vs {prevMonth.month}</div>
-                  <div style={{display:"grid",gridTemplateColumns:"1fr 1fr 1fr",gap:8}}>
-                    {[
-                      {label:"Gross",diff:latest.gross-prevMonth.gross,prev:prevMonth.gross,val:fmt(latest.gross)},
-                      {label:"Net",  diff:latest.net-prevMonth.net,    prev:prevMonth.net,  val:fmt(latest.net)},
-                      {label:"Bonus",diff:latest.bonus-prevMonth.bonus,prev:prevMonth.bonus,val:fmt(latest.bonus)},
-                    ].map(k=>{
-                      const pct = k.prev > 0 ? Math.round((k.diff/k.prev)*1000)/10 : null;
-                      return (
-                        <div key={k.label} style={{background:"#0d1117",borderRadius:8,padding:"10px",textAlign:"center"}}>
-                          <div style={{fontSize:12.5,color:SUBTEXT,marginBottom:4}}>{k.label}</div>
-                          <div style={{fontSize:14,fontWeight:700,color:"#e8eaf0"}}>{k.val}</div>
-                          <div style={{fontSize:12.5,fontWeight:600,color:k.diff>=0?"#00c88c":"#ff6b8a",marginTop:3}}>
-                            <span style={{whiteSpace:"nowrap"}}>{k.diff>=0?"+":""}{fmt(Math.abs(k.diff))}</span>
-                            {pct !== null && <span style={{display:"block",fontSize:11.5,opacity:0.7}}>({pct>=0?"+":""}{pct}%)</span>}
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                </div>
-              );
-            })()}
-
-            <div style={{...card,marginBottom:12}}>
-              <SectionLabel>Monthly Budget · {homeName}</SectionLabel>
-              {[
-                ["Net Pay",               fmt(homeNet),   "#4a9eff"],
-                ...(laHome&&laHome.income?[["Other Income",fmtS(laHome.income),"#00c88c"]]:[]),
-                ["Shared Bills (my half)",fmt(laHome?laHome.shared:shGlyn),   "#ff6b8a"],
-                ["My Personal Bills",     fmt(laHome?laHome.personal:glOnly),   "#ff8c4a"],
-                ["Total Outgoings",       fmt(laHome?laHome.total:totalOut), "#ff4a6a"],
-                ["Monthly Surplus",       fmtS(homeSurplus),  homeSurplus>=0?"#00c88c":"#ff4a6a"],
-              ].map(([l,v,c],i,arr)=>(
-                <StatRow key={l} label={l} value={v} color={c} last={i===arr.length-1}/>
-              ))}
-            </div>
-
-            {/* Monzo: what's really left and the joint account */}
-            <BankCards part="left" left={bankLeft}/>
-            <JointCard check={jointCheck}/>
-            <PotsCard pots={jointPots}/>
-
-            <div style={{...card,marginBottom:12}}>
-              <SectionLabel>Student Loan -- Plan 2</SectionLabel>
-              <div style={{display:"flex",justifyContent:"space-between",marginBottom:8}}>
-                <span style={{fontSize:13.5,color:SUBTEXT}}>{slProgress.elapsed} of {slProgress.total} years</span>
-                <span style={{fontSize:13.5,fontWeight:700,color:"#c84aff"}}>{slProgress.pct}% complete</span>
-              </div>
-              <div style={{background:"#1e2535",borderRadius:99,height:8,overflow:"hidden",marginBottom:6}}>
-                <div style={{width:slProgress.pct+"%",height:"100%",background:"linear-gradient(90deg,#7c6fff,#c84aff)",borderRadius:99}}/>
-              </div>
-              <div style={{display:"flex",justifyContent:"space-between",fontSize:12.5,color:SUBTEXT}}>
-                <span>Started {SL_START_YEAR}</span>
-                <span style={{color:SUBTEXT}}>{slProgress.yearsLeft} years to write-off</span>
-                <span>Write-off {SL_WRITEOFF_YEAR}</span>
-              </div>
-            </div>
-
-            <div style={{...card,marginBottom:12}}>
-              <button onClick={()=>setShowAllTimeTotals(o=>!o)} style={{width:"100%",display:"flex",justifyContent:"space-between",alignItems:"center",background:"none",border:"none",cursor:"pointer",padding:0,marginBottom:showAllTimeTotals?12:0}}>
-                <SectionLabel>All-Time Totals</SectionLabel>
-                <span style={{fontSize:13,color:SUBTEXT,marginTop:-10}}>{showAllTimeTotals?"A":"V"}</span>
-              </button>
-              {showAllTimeTotals&&[
-                ["Total Earned (Gross)", fmt(ts.gross), "#7c6fff"],
-                ["Total Net Received",   fmt(ts.net),   "#4a9eff"],
-                ["Total Tax Paid",       fmt(ts.tax),   "#ff6b8a"],
-                ["Total NI Paid",        fmt(ts.ni),    "#ff8c4a"],
-                ["Total NEST",           fmt(ts.nest),  "#00c88c"],
-                ["Total Student Loan",   fmt(ts.sl),    "#ffb84a"],
-                ["Total Bonuses",        fmt(ts.bonus), "#c84aff"],
-                ["Total Overtime Pay",   fmt(ts.ot),    "#4affd4"],
-              ].map(([l,v,c],i,arr)=>(
-                <StatRow key={l} label={l} value={v} color={c} last={i===arr.length-1}/>
-              ))}
-            </div>
-
-            <div style={{fontSize:13,color:SUBTEXT,fontWeight:600,marginBottom:8}}>Historical Charts</div>
-            <div style={{border:"1px solid #1e2535",borderRadius:10,overflow:"hidden",marginBottom:8}}>
-              <button onClick={()=>{haptic();setNetTrendOpen(o=>!o);}} style={{width:"100%",display:"flex",justifyContent:"space-between",alignItems:"center",padding:"13px 14px",background:"#141824",border:"none",cursor:"pointer",color:"#e8eaf0"}}>
-                <span style={{fontSize:13.5,fontWeight:600,color:SUBTEXT}}>Net Pay Trend</span>
-                <span style={{fontSize:13,color:SUBTEXT}}>{netTrendOpen?"A":"V"}</span>
-              </button>
-              {netTrendOpen&&(
-                <div style={{padding:"12px",background:"#111520"}}>
-                  <div style={{display:"flex",justifyContent:"flex-end",gap:3,marginBottom:10}}>
-                    {RANGES.map(r=>(
-                      <button key={r} onClick={()=>setChartRange(r)} style={{
-                        background:chartRange===r?"#4a9eff":"#1e2535",color:chartRange===r?"#fff":SUBTEXT,
-                        border:"none",borderRadius:4,padding:"3px 7px",fontSize:12,fontWeight:600,cursor:"pointer"
-                      }}>{r}</button>
-                    ))}
-                  </div>
-                  <ResponsiveContainer width="100%" height={160}>
-                    <LineChart data={chartData} margin={{top:8,right:12,left:0,bottom:0}}>
-                      <CartesianGrid strokeDasharray="3 3" stroke="#1e2535"/>
-                      <XAxis dataKey="month" tick={{fill:SUBTEXT,fontSize:11}} tickLine={false} interval={chartEvery(chartData.length)} tickFormatter={chartMonth}/>
-                      <YAxis tick={{fill:SUBTEXT,fontSize:11}} tickLine={false} tickFormatter={v=>"£"+v}/>
-                      <Tooltip contentStyle={{background:"#1a1f2e",border:"1px solid #2a3050",borderRadius:6,color:"#e8eaf0",fontSize:12.5}} formatter={v=>fmt(v)}/>
-                      <Line type="monotone" dataKey="net" stroke="#4a9eff" strokeWidth={2} dot={false} name="Net Pay"/>
-                    </LineChart>
-                  </ResponsiveContainer>
+            </>}
+            <FinanceCard tabs={financeTabs} sub={isOwner?"Budget, pay, timesheets and payslips":"Budget, pay and settling up"} onGo={goTab}/>
+            <SectionTiles tiles={sectionTiles} onGo={goTab}/>
+            {isOwner?<>
+              <JointCard check={jointCheck}/>
+              <PotsCard pots={jointPots}/>
+            </>:<>
+              <JointCard check={sharedJoint} me="hollie"/>
+              <PotsCard pots={sharedPots}/>
+              {!sharedLeft&&!(sharedPots&&sharedPots.length)&&(
+                <div style={{...card,fontSize:13.5,color:SUBTEXT,textAlign:"center",padding:"20px 12px",lineHeight:1.5}}>
+                  The joint account's figures show here once Glyn's phone has checked Monzo.
                 </div>
               )}
-            </div>
-            {[
-              {title:"Gross Pay",    key:"gross", color:"#7c6fff"},
-              {title:"Tax Paid",     key:"tax",   color:"#ff6b8a"},
-              {title:"NI Paid",      key:"ni",    color:"#ff8c4a"},
-              {title:"NEST Pension", key:"nest",  color:"#00c88c"},
-              {title:"Student Loan", key:"sl",    color:"#ffb84a"},
-              {title:"Bonus",        key:"bonus", color:"#c84aff"},
-              {title:"Overtime Pay", key:"ot",    color:"#4affd4"},
-            ].map(c=>(
-              <CollapsibleChart key={c.key} title={c.title} data={allSorted} dataKey={c.key} color={c.color}/>
-            ))}
+            </>}
           </div>
         )}
 
@@ -8871,6 +8991,146 @@ const calcTimesheetTotals = days => {
                 </div>
               );
             })()}
+            {/* Pay over time (on the Dashboard until v1.28.0) */}
+            <div style={{fontSize:13,color:SUBTEXT,fontWeight:600,margin:"16px 0 8px"}}>Pay over time</div>
+            <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:10,marginBottom:12}}>
+              {[
+                {label:"Latest Net",      value:fmt(latest?.net), sub:latest?.month,     accent:"#7c6fff"},
+                {label:"FY Avg Net",      value:fmt(ts.avgNet),   sub:"Apr to now",      accent:"#ffb84a"},
+              ].map(k=>(
+                <div key={k.label} style={{...card,textAlign:"center",padding:"14px 10px"}}>
+                  <div style={{fontSize:12.5,color:SUBTEXT,fontWeight:600,letterSpacing:0.5,textTransform:"uppercase",marginBottom:6}}>{k.label}</div>
+                  <div style={{fontSize:22,fontWeight:700,color:k.accent,letterSpacing:-0.5}}>{k.value}</div>
+                  <div style={{fontSize:12.5,color:SUBTEXT,marginTop:4}}>{k.sub}</div>
+                </div>
+              ))}
+            </div>
+
+            {history.length>0&&(()=>{
+              const fyt=fyTotals(history);
+              if(fyt.count===0) return null;
+              return(
+                <div style={{...card,marginBottom:12}}>
+                  <SectionLabel>Tax Year {fyt.fyLabel} — On Track</SectionLabel>
+                  <div style={{fontSize:12,color:SUBTEXT,marginBottom:8}}>Projected full year · based on {fyt.count}/12 payslips</div>
+                  <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:8}}>
+                    <div style={{background:"#0d1117",borderRadius:8,padding:"10px",textAlign:"center"}}>
+                      <div style={{fontSize:12.5,color:SUBTEXT,marginBottom:4}}>Gross</div>
+                      <div style={{fontSize:16,fontWeight:700,color:"#7c6fff"}}>{fmt(fyt.projGross)}</div>
+                      <div style={{fontSize:12,color:SUBTEXT,marginTop:3}}>{fmt(fyt.gross)} so far</div>
+                    </div>
+                    <div style={{background:"#0d1117",borderRadius:8,padding:"10px",textAlign:"center"}}>
+                      <div style={{fontSize:12.5,color:SUBTEXT,marginBottom:4}}>Net</div>
+                      <div style={{fontSize:16,fontWeight:700,color:"#4a9eff"}}>{fmt(fyt.projNet)}</div>
+                      <div style={{fontSize:12,color:SUBTEXT,marginTop:3}}>{fmt(fyt.net)} so far</div>
+                    </div>
+                  </div>
+                </div>
+              );
+            })()}
+
+            {latest&&prevMonth&&(()=>{
+              return(
+                <div style={{...card,marginBottom:12}}>
+                  <SectionLabel>Latest vs Previous Month</SectionLabel>
+                  <div style={{fontSize:12,color:SUBTEXT,marginBottom:8}}>{latest.month} vs {prevMonth.month}</div>
+                  <div style={{display:"grid",gridTemplateColumns:"1fr 1fr 1fr",gap:8}}>
+                    {[
+                      {label:"Gross",diff:latest.gross-prevMonth.gross,prev:prevMonth.gross,val:fmt(latest.gross)},
+                      {label:"Net",  diff:latest.net-prevMonth.net,    prev:prevMonth.net,  val:fmt(latest.net)},
+                      {label:"Bonus",diff:latest.bonus-prevMonth.bonus,prev:prevMonth.bonus,val:fmt(latest.bonus)},
+                    ].map(k=>{
+                      const pct = k.prev > 0 ? Math.round((k.diff/k.prev)*1000)/10 : null;
+                      return (
+                        <div key={k.label} style={{background:"#0d1117",borderRadius:8,padding:"10px",textAlign:"center"}}>
+                          <div style={{fontSize:12.5,color:SUBTEXT,marginBottom:4}}>{k.label}</div>
+                          <div style={{fontSize:14,fontWeight:700,color:"#e8eaf0"}}>{k.val}</div>
+                          <div style={{fontSize:12.5,fontWeight:600,color:k.diff>=0?"#00c88c":"#ff6b8a",marginTop:3}}>
+                            <span style={{whiteSpace:"nowrap"}}>{k.diff>=0?"+":""}{fmt(Math.abs(k.diff))}</span>
+                            {pct !== null && <span style={{display:"block",fontSize:11.5,opacity:0.7}}>({pct>=0?"+":""}{pct}%)</span>}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              );
+            })()}
+
+            <div style={{...card,marginBottom:12}}>
+              <SectionLabel>Student Loan -- Plan 2</SectionLabel>
+              <div style={{display:"flex",justifyContent:"space-between",marginBottom:8}}>
+                <span style={{fontSize:13.5,color:SUBTEXT}}>{slProgress.elapsed} of {slProgress.total} years</span>
+                <span style={{fontSize:13.5,fontWeight:700,color:"#c84aff"}}>{slProgress.pct}% complete</span>
+              </div>
+              <div style={{background:"#1e2535",borderRadius:99,height:8,overflow:"hidden",marginBottom:6}}>
+                <div style={{width:slProgress.pct+"%",height:"100%",background:"linear-gradient(90deg,#7c6fff,#c84aff)",borderRadius:99}}/>
+              </div>
+              <div style={{display:"flex",justifyContent:"space-between",fontSize:12.5,color:SUBTEXT}}>
+                <span>Started {SL_START_YEAR}</span>
+                <span style={{color:SUBTEXT}}>{slProgress.yearsLeft} years to write-off</span>
+                <span>Write-off {SL_WRITEOFF_YEAR}</span>
+              </div>
+            </div>
+
+            <div style={{...card,marginBottom:12}}>
+              <button onClick={()=>setShowAllTimeTotals(o=>!o)} style={{width:"100%",display:"flex",justifyContent:"space-between",alignItems:"center",background:"none",border:"none",cursor:"pointer",padding:0,marginBottom:showAllTimeTotals?12:0}}>
+                <SectionLabel>All-Time Totals</SectionLabel>
+                <span style={{fontSize:13,color:SUBTEXT,marginTop:-10}}>{showAllTimeTotals?"A":"V"}</span>
+              </button>
+              {showAllTimeTotals&&[
+                ["Total Earned (Gross)", fmt(ts.gross), "#7c6fff"],
+                ["Total Net Received",   fmt(ts.net),   "#4a9eff"],
+                ["Total Tax Paid",       fmt(ts.tax),   "#ff6b8a"],
+                ["Total NI Paid",        fmt(ts.ni),    "#ff8c4a"],
+                ["Total NEST",           fmt(ts.nest),  "#00c88c"],
+                ["Total Student Loan",   fmt(ts.sl),    "#ffb84a"],
+                ["Total Bonuses",        fmt(ts.bonus), "#c84aff"],
+                ["Total Overtime Pay",   fmt(ts.ot),    "#4affd4"],
+              ].map(([l,v,c],i,arr)=>(
+                <StatRow key={l} label={l} value={v} color={c} last={i===arr.length-1}/>
+              ))}
+            </div>
+
+            <div style={{fontSize:13,color:SUBTEXT,fontWeight:600,marginBottom:8}}>Historical Charts</div>
+            <div style={{border:"1px solid #1e2535",borderRadius:10,overflow:"hidden",marginBottom:8}}>
+              <button onClick={()=>{haptic();setNetTrendOpen(o=>!o);}} style={{width:"100%",display:"flex",justifyContent:"space-between",alignItems:"center",padding:"13px 14px",background:"#141824",border:"none",cursor:"pointer",color:"#e8eaf0"}}>
+                <span style={{fontSize:13.5,fontWeight:600,color:SUBTEXT}}>Net Pay Trend</span>
+                <span style={{fontSize:13,color:SUBTEXT}}>{netTrendOpen?"A":"V"}</span>
+              </button>
+              {netTrendOpen&&(
+                <div style={{padding:"12px",background:"#111520"}}>
+                  <div style={{display:"flex",justifyContent:"flex-end",gap:3,marginBottom:10}}>
+                    {RANGES.map(r=>(
+                      <button key={r} onClick={()=>setChartRange(r)} style={{
+                        background:chartRange===r?"#4a9eff":"#1e2535",color:chartRange===r?"#fff":SUBTEXT,
+                        border:"none",borderRadius:4,padding:"3px 7px",fontSize:12,fontWeight:600,cursor:"pointer"
+                      }}>{r}</button>
+                    ))}
+                  </div>
+                  <ResponsiveContainer width="100%" height={160}>
+                    <LineChart data={chartData} margin={{top:8,right:12,left:0,bottom:0}}>
+                      <CartesianGrid strokeDasharray="3 3" stroke="#1e2535"/>
+                      <XAxis dataKey="month" tick={{fill:SUBTEXT,fontSize:11}} tickLine={false} interval={chartEvery(chartData.length)} tickFormatter={chartMonth}/>
+                      <YAxis tick={{fill:SUBTEXT,fontSize:11}} tickLine={false} tickFormatter={v=>"£"+v}/>
+                      <Tooltip contentStyle={{background:"#1a1f2e",border:"1px solid #2a3050",borderRadius:6,color:"#e8eaf0",fontSize:12.5}} formatter={v=>fmt(v)}/>
+                      <Line type="monotone" dataKey="net" stroke="#4a9eff" strokeWidth={2} dot={false} name="Net Pay"/>
+                    </LineChart>
+                  </ResponsiveContainer>
+                </div>
+              )}
+            </div>
+            {[
+              {title:"Gross Pay",    key:"gross", color:"#7c6fff"},
+              {title:"Tax Paid",     key:"tax",   color:"#ff6b8a"},
+              {title:"NI Paid",      key:"ni",    color:"#ff8c4a"},
+              {title:"NEST Pension", key:"nest",  color:"#00c88c"},
+              {title:"Student Loan", key:"sl",    color:"#ffb84a"},
+              {title:"Bonus",        key:"bonus", color:"#c84aff"},
+              {title:"Overtime Pay", key:"ot",    color:"#4affd4"},
+            ].map(c=>(
+              <CollapsibleChart key={c.key} title={c.title} data={allSorted} dataKey={c.key} color={c.color}/>
+            ))}
           </div>
         )}
 
@@ -10577,25 +10837,11 @@ const calcTimesheetTotals = days => {
 
       {/* Undo toast */}
       {toast&&(
-        <div style={{position:"fixed",left:12,right:12,bottom:"calc(80px + env(safe-area-inset-bottom))",zIndex:220,display:"flex",alignItems:"center",justifyContent:"space-between",gap:10,background:"#1a1f2e",border:"1px solid #2a3050",borderRadius:10,padding:"12px 14px",boxShadow:"0 4px 20px #000a"}}>
+        <div style={{position:"fixed",left:12,right:12,bottom:"calc(16px + env(safe-area-inset-bottom))",zIndex:220,display:"flex",alignItems:"center",justifyContent:"space-between",gap:10,background:"#1a1f2e",border:"1px solid #2a3050",borderRadius:10,padding:"12px 14px",boxShadow:"0 4px 20px #000a"}}>
           <span style={{fontSize:13.5,color:"#e8eaf0"}}>{toast.msg}</span>
           <button onClick={()=>{haptic();if(toast.undo)toast.undo();if(toastTimer.current)clearTimeout(toastTimer.current);setToast(null);}} style={{background:"none",border:"none",color:"#4a9eff",fontSize:13.5,fontWeight:700,cursor:"pointer",padding:"4px 8px"}}>Undo</button>
         </div>
       )}
-
-      {/* Bottom navigation */}
-      <div style={{position:"fixed",left:0,right:0,bottom:0,zIndex:200,display:"flex",background:"#0d1117",borderTop:"1px solid #1e2535",paddingBottom:"env(safe-area-inset-bottom)"}}>
-        {primaryTabs.map(t=>{
-          const on=tab===t||(t===homeTab&&shortcutTabs.includes(tab));
-          return (
-            <button key={t} onClick={()=>goTab(t)} style={{
-              flex:1,background:"none",border:"none",cursor:"pointer",padding:"11px 2px 13px",
-              color:on?"#4a9eff":SUBTEXT,fontSize:12.5,fontWeight:700,
-              borderTop:"2px solid "+(on?"#4a9eff":"transparent")
-            }}>{t}</button>
-          );
-        })}
-      </div>
 
       {/* Shared a PDF that isn't named like a payslip: which is it? */}
       {shareAsk&&isOwner&&(
