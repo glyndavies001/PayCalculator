@@ -939,7 +939,7 @@ function parseTierOverride(v) {
   if (typeof v === "object" && Number.isInteger(v.tierIdx)) return v.period === getCurrentPayPeriodKey() ? v.tierIdx : null;
   return null;
 }
-const APP_VERSION = "1.29.3";
+const APP_VERSION = "1.30.0";
 // What's new: after an update, a note of what's changed shows once on each phone (every version
 // since it was last opened; not on a new install), and again from Diag → App & Status.
 // Add an entry, newest first, with every update you'd notice. Each point is {b: bold start, t: the rest}.
@@ -948,6 +948,10 @@ const newsFor = (notes, isOwner) => notes
   .map(n => ({ ...n, items: n.items.filter(it => !it.owner || isOwner) }))
   .filter(n => n.items.length);
 const WHATS_NEW = [
+  { v: "1.30.0", date: "28 Nov 2026", items: [
+    { b: "Your share on Home", t: " — Home shows your share of the joint bills for the next payday. If last payday's isn't in yet, it shows that one until it is." },
+    { b: "Joint account, a week ahead", t: " — from a week before payday, the joint account card shows what's due in on the coming payday." },
+  ] },
   { v: "1.29.3", date: "28 Nov 2026", items: [
     { b: "Tidier Diag", t: " — on Hollie's phone, Diag no longer shows Payslips and Timesheets, as they're Glyn's." },
   ] },
@@ -1605,6 +1609,23 @@ function payCycle(now = new Date()) {
   let start = getPayday(today.getFullYear(), today.getMonth());
   if (start > today) start = getPayday(today.getFullYear(), today.getMonth() - 1);
   return { start, next: getPayday(start.getFullYear(), start.getMonth() + 1) };
+}
+// The joint account card moves on to what's due in on the coming payday this many days before it (v1.30.0).
+const JOINT_AHEAD_DAYS = 7;
+function jointWindow(now = new Date()) {
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const cyc = payCycle(now);
+  return { cyc, today, ahead: Math.round((cyc.next - today) / DAY_MS) <= JOINT_AHEAD_DAYS };
+}
+// Home's share card (v1.30.0): last payday's share until your transfer for it is in, or its transfer
+// window closes (8 days); otherwise the coming payday's, all month. cur: who's paid in for last payday,
+// from Glyn's Monzo, or null when that can't be told, which counts as in once payday itself has gone.
+function shareTarget(win, cur, me) {
+  const { cyc, today } = win;
+  const since = Math.round((today - cyc.start) / DAY_MS);
+  const owe = since <= 8 && (cur ? !(Number(cur[me]) > 0) : since === 0);
+  const pd = owe ? cyc.start : cyc.next;
+  return { pd, owe, late: owe && since > 3, days: Math.round((pd - today) / DAY_MS) };
 }
 // The month the Budget opens on: the one you're paying into the joint account for. Each payday's
 // transfers pay for the month after it, and once Monzo shows you've both paid in it moves on a month.
@@ -3156,6 +3177,8 @@ function JointCard({ check, me = "glyn" }) {
   const card = { background: "#141824", borderRadius: 12, border: "1px solid #1e2535", padding: "13px 14px", marginBottom: 12 };
   const lab = { fontSize: 12.5, color: SUBTEXT, fontWeight: 600, letterSpacing: 0.5, textTransform: "uppercase" };
   const dshort = d => d.toLocaleDateString("en-GB", { day: "numeric", month: "short" });
+  // A week before payday (v1.30.0) it shows that payday instead: each share, to pay in, ticked when it lands.
+  const ahead = !!check.ahead;
   // Ticked only when the transfer matches the share to the penny (a 50/50 split can come to half a
   // penny, so 1p either way still matches); any other gap is shown, under £1 in pence ("50p").
   const gap = p => (p < 100 ? Math.round(p) + "p" : fmt(pounds(p)));
@@ -3163,15 +3186,16 @@ function JointCard({ check, me = "glyn" }) {
   const line = (who, got, want, whose) => {
     const diff = got - want;
     const ok = got > 0 && Math.abs(diff) <= 1;
-    const note = !got ? (check.late ? "Not seen yet" : "Not in yet")
+    const note = !got ? (ahead ? "To pay in" : check.late ? "Not seen yet" : "Not in yet")
       : ok ? "✓ " + whose + " share"
       : gap(Math.abs(diff)) + (diff > 0 ? " more" : " less") + " than " + whose + " share";
+    const shown = got || (ahead ? want : 0);
     return (
       <div key={who} style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", gap: 8, padding: "5px 0" }}>
         <span style={{ fontSize: 13.5, color: SUBTEXT, fontWeight: 600 }}>{who}</span>
         <span style={{ textAlign: "right" }}>
-          <span style={{ fontSize: 14, fontWeight: 800, color: got ? "#e8eaf0" : SUBTEXT }}>{got ? fmt(pounds(got)) : "—"}</span>
-          <span style={{ display: "block", fontSize: 12.5, fontWeight: 600, color: !got ? (check.late ? "#ffb84a" : SUBTEXT) : ok ? "#00c88c" : "#ffb84a" }}>{note}{!ok || !got ? " (" + fmt(pounds(want)) + ")" : ""}</span>
+          <span style={{ fontSize: 14, fontWeight: 800, color: shown ? "#e8eaf0" : SUBTEXT }}>{shown ? fmt(pounds(shown)) : "—"}</span>
+          <span style={{ display: "block", fontSize: 12.5, fontWeight: 600, color: !got ? (check.late ? "#ffb84a" : SUBTEXT) : ok ? "#00c88c" : "#ffb84a" }}>{note}{got ? (ok ? "" : " (" + fmt(pounds(want)) + ")") : ahead ? "" : " (" + fmt(pounds(want)) + ")"}</span>
         </span>
       </div>
     );
@@ -3179,10 +3203,11 @@ function JointCard({ check, me = "glyn" }) {
   const r = check.row;
   return (
     <div data-joint="1" style={card}>
-      <div style={lab}>🤝 Joint account · payday {dshort(check.payday)}</div>
+      <div style={lab}>🤝 Joint account · payday {ahead ? check.payday.toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short" }) : dshort(check.payday)}</div>
+      {ahead && <div style={{ fontSize: 12.5, color: SUBTEXT, marginTop: 4 }}>For {check.month.toLocaleDateString("en-GB", { month: "long" })}'s bills</div>}
       <div style={{ marginTop: 6 }}>
-        {line("Glyn in", check.glyn, check.want.glyn, me === "glyn" ? "your" : "his")}
-        {line("Hollie in", check.hollie, check.want.hollie, me === "hollie" ? "your" : "her")}
+        {line(ahead ? "Glyn" : "Glyn in", check.glyn, check.want.glyn, me === "glyn" ? "your" : "his")}
+        {line(ahead ? "Hollie" : "Hollie in", check.hollie, check.want.hollie, me === "hollie" ? "your" : "her")}
       </div>
       {r && <div style={{ borderTop: "1px solid #1a1f2e", marginTop: 6, paddingTop: 8, fontSize: 13, lineHeight: 1.5 }}>
         {r.left >= 0
@@ -3193,6 +3218,27 @@ function JointCard({ check, me = "glyn" }) {
   );
 }
 
+// Home (v1.30.0): your share of the joint bills for a payday (see shareTarget). Tap for Finance › Overview.
+function ShareCard({ share, onOpen }) {
+  const s = share;
+  const day = s.pd.toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short" });
+  const mon = s.month.toLocaleDateString("en-GB", { month: "long" });
+  const gap = p => (p < 100 ? Math.round(p) + "p" : fmt(pounds(p)));
+  const diff = s.got - s.want, ok = s.got > 0 && Math.abs(diff) <= 1;
+  const when = s.days === 0 ? "today" : s.days === 1 ? "tomorrow" : s.days > 1 ? "in " + s.days + " days" : null;
+  const tail = s.got > 0
+    ? (ok ? ["✓ in", "#00c88c"] : [fmt(pounds(s.got)) + " in, " + gap(Math.abs(diff)) + (diff > 0 ? " more" : " less"), "#ffb84a"])
+    : s.days < 0 ? (s.late ? ["not seen yet", "#ffb84a"] : ["not in yet", SUBTEXT])
+    : when ? [when, SUBTEXT] : null;
+  return (
+    <button data-share="1" onClick={onOpen} style={{ width: "100%", display: "block", textAlign: "left", fontFamily: "inherit", cursor: "pointer",
+      background: "#141824", border: "1px solid " + (s.late ? "#ffb84a" : "#1e2535"), borderRadius: 14, padding: "13px 14px", marginBottom: 12 }}>
+      <div style={{ fontSize: 12.5, color: SUBTEXT, fontWeight: 600, letterSpacing: 0.5, textTransform: "uppercase" }}>🤝 Your share · payday {day}</div>
+      <div style={{ fontSize: 26, fontWeight: 800, color: "#e8eaf0", marginTop: 4 }}>{fmt(pounds(s.want))}</div>
+      <div style={{ fontSize: 12.5, fontWeight: 600, color: SUBTEXT, marginTop: 2 }}>For {mon}'s joint bills{tail && <span style={{ color: tail[1] }}> · {tail[0]}</span>}</div>
+    </button>
+  );
+}
 
 // ── Policies (v1.20.0; several documents at once and Budget links v1.21.0) ────────────────────
 // Insurance, energy, broadband and anything else with an end or renewal date, with their
@@ -5368,6 +5414,7 @@ export default function App() {
   const [policyOpenReq,setPolicyOpenReq]=useState(null);   // a policy to open on the Policies page (from a bill)
   const takePolicyOpen=useCallback(()=>setPolicyOpenReq(null),[]);
   const [isOwner,setIsOwner]=useState(true);   // false = partner (Hollie): restricted view
+  const [roleKnown,setRoleKnown]=useState(false);   // isOwner is right (it's true until the role loads)
   const [user,setUser]=useState(null);
   const [authLoading,setAuthLoading]=useState(true);
   const [dataLoading,setDataLoading]=useState(true);   // cleared once the first load finishes
@@ -5818,7 +5865,7 @@ export default function App() {
         db.getAccumulator(user.id),
       ]);
       // A null from any fetch means it failed: keep what's on screen, never blank it.
-      if (role) setIsOwner(role === "owner");
+      if (role) { setIsOwner(role === "owner"); setRoleKnown(true); }
       if (payslips) setHistory(sortH(payslips));
       if (sBills) { setSharedBills(sBills.map(mapSharedBillRow)); sharedOk.current = true; }
       if (gBills) { setGlynBills(gBills.map(mapGlynBillRow)); personalOk.current = true; }
@@ -7237,6 +7284,7 @@ export default function App() {
   // cache and redirects here. Once the user is signed in, pull them out, process
   // them through the normal payslip flow, and land on the Diag payslips section.
   const shareIntakeRan=useRef(false);
+  const [sharedIn,setSharedIn]=useState(null);
   const sharedToPayslips=async files=>{
     setTab("Diag");
     setShowPayslipUpload(true);
@@ -7265,11 +7313,7 @@ export default function App() {
         }
         await share.delete("/shared-meta");
         for(let i=0;i<(meta.count||0);i++)await share.delete(`/shared-file-${i}`);
-        if(files.length){
-          // Named like a payslip: straight in, as before. Anything else asks: payslip or policy?
-          if(files.every(f=>/pay ?slip|payroll/i.test(f.name||"")))await sharedToPayslips(files);
-          else setShareAsk(files);
-        }
+        if(files.length)setSharedIn(files);   // dealt with below, once we know whose phone this is
       }catch(e){console.error("Share intake failed:",e);}
     })();
   },[user]);
@@ -7281,13 +7325,16 @@ export default function App() {
       .then(({data,error})=>{if(!gone&&!error)setPolicyList(data||[]);}).catch(()=>{});
     return()=>{gone=true;};
   },[user,isOwner,mfa.level,policyTick]);
-  // Hollie has no Policies page: anything she shares goes to payslips.
+  // Glyn's phone: named like a payslip goes straight in, as before; anything else asks payslip or policy.
+  // Hollie's phone has no payslips or policies, so it just says so (v1.30.0).
   useEffect(()=>{
-    if(!shareAsk||isOwner)return;
-    const f=shareAsk;
-    setShareAsk(null);
-    sharedToPayslips(f);
-  },[shareAsk,isOwner]);
+    if(!sharedIn||!roleKnown)return;
+    const files=sharedIn;
+    setSharedIn(null);
+    if(!isOwner){showUndoToast("PDFs go into Vaulted on Glyn's phone",null);return;}
+    if(files.every(f=>/pay ?slip|payroll/i.test(f.name||"")))sharedToPayslips(files).catch(e=>console.error("Share intake failed:",e));
+    else setShareAsk(files);
+  },[sharedIn,roleKnown,isOwner]);
 
   const hSplit=(id,mode,value)=>{updSB(sharedBills.map(b=>b.id===id?{...b,splitMode:mode||null,splitValue:mode&&value!=null?value:null}:b));};
   // Editing an amount: a variable bill changes for the month in view; a regular bill from the
@@ -7923,15 +7970,17 @@ const calcTimesheetTotals = days => {
     // joint: who's paid into the joint account this payday, against the shares; pots: the joint pots.
     const joint=jointPay?{payday:localISO(jointPay.payday),month:localISO(jointPay.month),glyn:jointPay.glyn,hollie:jointPay.hollie,
       want:jointPay.want,late:jointPay.late?1:0}:null;
+    // ahead: from a week before payday, who's paid in for the coming one so far (v1.30.0).
+    const ahead=jointAheadPay?{payday:localISO(jointAheadPay.payday),glyn:jointAheadPay.glyn,hollie:jointAheadPay.hollie}:null;
     const pots=jointPots?jointPots.map(p=>({n:p.name,b:p.balance})):null;
     const body={v:1,by:user.id,mk:bankMatch.mk,ticks,house:hp.length?{total:hp.reduce((s,p)=>s+(Number(p.balance)||0),0),n:hp.length}:null,
-      pay:ownPay?ownPay.pay:null,left,joint,pots};
+      pay:ownPay?ownPay.pay:null,left,joint,ahead,pots};
     const src=bank.accounts.reduce((m,a)=>!m||(a.updated_at&&Date.parse(a.updated_at)>Date.parse(m))?a.updated_at:m,null);
     const key=stableJson(body);
     const newer=s=>!s||(src&&Date.parse(src)-Date.parse(s)>3*3600000);
     const mine=cur&&cur.by===user.id;
     if(mine&&cur.src&&src&&Date.parse(cur.src)>Date.parse(src))return;   // another of your devices has newer figures
-    if(mine&&stableJson({v:cur.v,by:cur.by,mk:cur.mk,ticks:cur.ticks,house:cur.house,pay:cur.pay,left:cur.left??null,joint:cur.joint??null,pots:cur.pots??null})===key&&!newer(cur.src)){summarySent.current={key,src:cur.src};return;}
+    if(mine&&stableJson({v:cur.v,by:cur.by,mk:cur.mk,ticks:cur.ticks,house:cur.house,pay:cur.pay,left:cur.left??null,joint:cur.joint??null,ahead:cur.ahead??null,pots:cur.pots??null})===key&&!newer(cur.src)){summarySent.current={key,src:cur.src};return;}
     if(sent&&sent.key===key&&!newer(sent.src))return;   // this phone already shared it (so no two phones can keep answering each other)
     sendSummary({...body,src,at:new Date().toISOString()},key,src);
   });
@@ -7966,18 +8015,33 @@ const calcTimesheetTotals = days => {
     return bank.pots.filter(p=>!p.deleted&&jIds.includes(p.account_id))
       .map(p=>({name:p.name,balance:Number(p.balance)||0})).sort((a,b)=>a.name.localeCompare(b.name));
   })();
+  // Each share of a payday's joint transfer, in pence. It pays for the month after the payday (a bill
+  // not set for that month counts at the payday month's amount). Both phones work it out the same way.
+  const jointWant=pd=>{
+    const nm=new Date(pd.getFullYear(),pd.getMonth()+1,1);
+    const split=splitFor(nm.getFullYear(),nm.getMonth()+1,monthKeyOf(pd.getFullYear(),pd.getMonth()+1));
+    return {month:nm,want:{glyn:Math.round(split.glyn*100),hollie:Math.round(split.hollie*100)}};
+  };
+  const jointNext=jointWindow(new Date(nowTick));
   const jointPay=(()=>{
     if(!isOwner||!bank.accounts.length)return null;
     const j=bank.accounts.find(a=>a.type==="uk_retail_joint");
     if(!j)return null;
     const now=new Date(nowTick);
-    const cyc=payCycle(now);
-    const nm=new Date(cyc.start.getFullYear(),cyc.start.getMonth()+1,1);
-    const split=splitFor(nm.getFullYear(),nm.getMonth()+1,monthKeyOf(cyc.start.getFullYear(),cyc.start.getMonth()+1));
-    const want={glyn:Math.round(split.glyn*100),hollie:Math.round(split.hollie*100)};
+    const cyc=jointNext.cyc;
+    const {month:nm,want}=jointWant(cyc.start);
     const tr=paydayTransfers(bank.txns,j.account_id,cyc.start,now,want);   // top-ups to a share count
     return {jointId:j.account_id,payday:cyc.start,month:nm,glyn:tr.glyn,hollie:tr.hollie,
       want,late:now.getTime()-cyc.start.getTime()>3*DAY_MS};
+  })();
+  // From a week before payday: who's paid in for the coming one so far (the card's week-ahead view).
+  // What's really left until payday still counts last payday's (jointPay).
+  const jointAheadPay=(()=>{
+    if(!jointPay||!jointNext.ahead)return null;
+    const pd=jointNext.cyc.next;
+    const {month,want}=jointWant(pd);
+    const tr=paydayTransfers(bank.txns,jointPay.jointId,pd,new Date(nowTick),want);
+    return {jointId:jointPay.jointId,payday:pd,month,glyn:tr.glyn,hollie:tr.hollie,want,late:false,ahead:true};
   })();
   // What's really left in each account before payday: the balance less the Budget bills still to
   // go out of it, plus any share not in the joint account yet.
@@ -8003,15 +8067,37 @@ const calcTimesheetTotals = days => {
       due:(L.due||[]).map((d,i)=>({key:"j"+i,name:d.n,amount:d.a,due:d.d?new Date(d.d+"T12:00:00"):null,late:!!d.l,pot:d.p||null}))};
     return {rows:[row],next,updated:bankSummary.src||null};
   })();
+  // Hollie's phone: who's paid in, as Glyn's phone last shared it; the shares from the Budget, like his.
   const sharedJoint=(()=>{
-    const J=!isOwner&&bankSummary&&bankSummary.joint;
-    if(!J||!sharedLeft)return null;
-    return {payday:new Date(J.payday+"T00:00:00"),month:new Date(J.month+"T00:00:00"),glyn:J.glyn,hollie:J.hollie,
-      want:J.want,late:!!J.late,row:sharedLeft.rows[0]};
+    const S=!isOwner&&bankSummary;
+    if(!S||!sharedLeft)return null;
+    const row=sharedLeft.rows[0];
+    if(jointNext.ahead){
+      const pd=jointNext.cyc.next,A=S.ahead&&S.ahead.payday===localISO(pd)?S.ahead:null;
+      const {month,want}=jointWant(pd);
+      return {payday:pd,month,glyn:A?Number(A.glyn)||0:0,hollie:A?Number(A.hollie)||0:0,want,late:false,ahead:true,row};
+    }
+    const J=S.joint;
+    if(!J)return null;
+    const pd=new Date(J.payday+"T00:00:00");
+    return {payday:pd,month:new Date(J.month+"T00:00:00"),glyn:J.glyn,hollie:J.hollie,
+      want:jointWant(pd).want,late:nowTick-pd.getTime()>3*DAY_MS,row};
   })();
   const sharedPots=!isOwner&&bankSummary&&Array.isArray(bankSummary.pots)?bankSummary.pots.map(p=>({name:p.n,balance:p.b})):null;
-  const jointCheck=jointPay&&bankLeft?{payday:jointPay.payday,month:jointPay.month,glyn:jointPay.glyn,hollie:jointPay.hollie,
-    want:jointPay.want,row:bankLeft.rows.find(r=>r.id===jointPay.jointId),late:jointPay.late}:null;
+  const jointView=jointAheadPay||jointPay;
+  const jointCheck=jointView&&bankLeft?{payday:jointView.payday,month:jointView.month,glyn:jointView.glyn,hollie:jointView.hollie,
+    want:jointView.want,row:bankLeft.rows.find(r=>r.id===jointView.jointId),late:jointView.late,ahead:!!jointView.ahead}:null;
+  // Home (v1.30.0): your share for the coming payday, or last payday's while yours isn't in yet.
+  const myShare=(()=>{
+    const me=isOwner?"glyn":"hollie";
+    const S=!isOwner&&bankSummary;
+    const cur=isOwner?jointPay:(S&&S.joint&&S.joint.payday===localISO(jointNext.cyc.start)?S.joint:null);
+    const t=shareTarget(jointNext,cur,me);
+    const {month,want}=jointWant(t.pd);
+    if(!(want[me]>0))return null;
+    const early=t.owe?null:isOwner?jointAheadPay:(S&&S.ahead&&S.ahead.payday===localISO(t.pd)?S.ahead:null);
+    return {...t,month,want:want[me],got:early?Number(early[me])||0:0};
+  })();
 
   const bankPay=useMemo(()=>{
     if(!isOwner||!bank.txns.length)return null;
@@ -8401,6 +8487,7 @@ const calcTimesheetTotals = days => {
               </div>
             )}
             </>}
+            {myShare&&<ShareCard share={myShare} onOpen={()=>goTab("Overview")}/>}
             <FinanceCard pages={financeTabs.filter(t=>t!=="Overview")} sub="Your money, budget and pay" onOpen={()=>goTab("Overview")} onGo={goTab}/>
             <SectionTiles tiles={sectionTiles} onGo={goTab}/>
           </div>
@@ -11146,7 +11233,7 @@ const calcTimesheetTotals = days => {
       {toast&&(
         <div style={{position:"fixed",left:12,right:12,bottom:"calc(16px + env(safe-area-inset-bottom))",zIndex:220,display:"flex",alignItems:"center",justifyContent:"space-between",gap:10,background:"#1a1f2e",border:"1px solid #2a3050",borderRadius:10,padding:"12px 14px",boxShadow:"0 4px 20px #000a"}}>
           <span style={{fontSize:13.5,color:"#e8eaf0"}}>{toast.msg}</span>
-          <button onClick={()=>{haptic();if(toast.undo)toast.undo();if(toastTimer.current)clearTimeout(toastTimer.current);setToast(null);}} style={{background:"none",border:"none",color:"#4a9eff",fontSize:13.5,fontWeight:700,cursor:"pointer",padding:"4px 8px"}}>Undo</button>
+          <button onClick={()=>{haptic();if(toast.undo)toast.undo();if(toastTimer.current)clearTimeout(toastTimer.current);setToast(null);}} style={{background:"none",border:"none",color:"#4a9eff",fontSize:13.5,fontWeight:700,cursor:"pointer",padding:"4px 8px"}}>{toast.undo?"Undo":"OK"}</button>
         </div>
       )}
 
