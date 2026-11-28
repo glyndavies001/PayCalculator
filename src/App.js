@@ -939,7 +939,7 @@ function parseTierOverride(v) {
   if (typeof v === "object" && Number.isInteger(v.tierIdx)) return v.period === getCurrentPayPeriodKey() ? v.tierIdx : null;
   return null;
 }
-const APP_VERSION = "1.29.2";
+const APP_VERSION = "1.29.3";
 // What's new: after an update, a note of what's changed shows once on each phone (every version
 // since it was last opened; not on a new install), and again from Diag → App & Status.
 // Add an entry, newest first, with every update you'd notice. Each point is {b: bold start, t: the rest}.
@@ -948,6 +948,9 @@ const newsFor = (notes, isOwner) => notes
   .map(n => ({ ...n, items: n.items.filter(it => !it.owner || isOwner) }))
   .filter(n => n.items.length);
 const WHATS_NEW = [
+  { v: "1.29.3", date: "28 Nov 2026", items: [
+    { b: "Tidier Diag", t: " — on Hollie's phone, Diag no longer shows Payslips and Timesheets, as they're Glyn's." },
+  ] },
   { v: "1.29.2", date: "27 Nov 2026", items: [
     { b: "Tidier Diag", t: " — Payslips and Timesheets start closed like the rest of Diag. The \"Timesheet due\" alert and sharing a payslip into Vaulted still open the right one.", owner: true },
   ] },
@@ -10746,6 +10749,8 @@ const calcTimesheetTotals = days => {
               </div>)}
             </div>
 
+            {/* Payslips and Timesheets are Glyn's: not on Hollie's phone */}
+            {isOwner&&(<>
             {/* ── 2. PAYSLIPS ── */}
             <div style={{...card,marginBottom:multiResults.length>0?0:12,padding:0}}>
               <div onClick={()=>{haptic();setShowPayslipUpload(v=>!v);}} style={{padding:"14px",cursor:"pointer",display:"flex",alignItems:"center",justifyContent:"space-between"}}>
@@ -10957,6 +10962,7 @@ const calcTimesheetTotals = days => {
                 )}
               </div>)}
             </div>
+            </>)}
 
             {/* ── 4. ACCOUNT ── */}
             <div style={{...card,marginBottom:12,padding:0}}>
