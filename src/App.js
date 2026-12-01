@@ -968,7 +968,7 @@ function parseTierOverride(v) {
   if (typeof v === "object" && Number.isInteger(v.tierIdx)) return v.period === getCurrentPayPeriodKey() ? v.tierIdx : null;
   return null;
 }
-const APP_VERSION = "1.34.0";
+const APP_VERSION = "1.34.1";
 // What's new: after an update, a note of what's changed shows once on each phone (every version
 // since it was last opened; not on a new install), and again from Diag → App & Status.
 // Add an entry, newest first, with every update you'd notice. Each point is {b: bold start, t: the rest}.
@@ -977,6 +977,9 @@ const newsFor = (notes, isOwner) => notes
   .map(n => ({ ...n, items: n.items.filter(it => !it.owner || isOwner) }))
   .filter(n => n.items.length);
 const WHATS_NEW = [
+  { v: "1.34.1", date: "1 Dec 2026", items: [
+    { b: "Cards at £0", t: " — on Move → Application, your credit cards count as £0 a month and the overdraft isn't listed.", owner: true },
+  ] },
   { v: "1.34.0", date: "1 Dec 2026", items: [
     { b: "Mortgage application", t: " — Move has a new Application tab with the answers lenders ask for: income for you both, credit commitments, monthly household spending in their groups, your current mortgage and the new one. Type employers, balances and end dates in once; you both see the same page." },
     { b: "Payslips folded away", t: " — the list of payslips opens with a tap, so Pay over time and On Track are right below it.", owner: true },
@@ -1244,6 +1247,8 @@ const APP_CAT_RULES = [
   ["pets", /gaia|\bvet|medivet|\bdog\b|\bpets?\b/i],
   ["subs", /spotify|netflix|disney|prime|amazon|apple|google|youtube|claude|perks|\bgym\b|subscription|audible|xbox|playstation|nintendo|patreon/i],
 ];
+// Glyn's credit cards count as £0 a month on the Application, whatever the Budget says (v1.34.1).
+const APP_CARD_RE = /lloyds|\bocean\b|capital one|barclaycard|\bamex\b|american express|credit card/i;
 const appCatOf = name => { const t = String(name || ""); for (const [k, re] of APP_CAT_RULES) if (re.test(t)) return k; return "other"; };
 // The last 12 payslips' totals for a mortgage application, which Glyn's phone shares on the Move tab:
 // gross, overtime (weekday and weekend), bonus, take-home (and the last 3 months' average), student
@@ -10505,9 +10510,13 @@ const calcTimesheetTotals = days => {
             const setPick=(key,auto,k)=>setApp(a=>{const all={...(a.cat||{})};if(k===auto)delete all[key];else all[key]=k;return {...a,cat:all};});
             const setLender=v=>setApp(a=>{const t=tidy(v);if(t)a.lender=t;else delete a.lender;return a;});
             const catLabel=k=>{const c=APP_CATS.find(x=>x.k===k);return c?c.e+" "+c.l:k;};
-            // Every Budget bill (this month, shared ones in full) in its group.
-            const rows=mpRows.map(r=>{const auto=appCatOf(r.name);const pick=APP_CATS.some(c=>c.k===picks[r.key])?picks[r.key]:null;return {...r,auto,cat:pick||auto};})
-              .filter(r=>r.amt>0||r.cat==="credit");
+            // Every Budget bill (this month, shared ones in full) in its group. Glyn's credit cards count
+            // as £0 and the overdraft isn't listed (he asked, 1 Dec 2026).
+            const rows=mpRows.filter(r=>!/overdraft/i.test(r.name)).map(r=>{
+              const auto=appCatOf(r.name);const pick=APP_CATS.some(c=>c.k===picks[r.key])?picks[r.key]:null;
+              const card=r.who==="Glyn"&&APP_CARD_RE.test(r.name);
+              return {...r,auto,cat:pick||auto,card,amt:card?0:r.amt,v:card?false:r.v};
+            }).filter(r=>r.amt>0||r.cat==="credit");
             const whoTag=r=>r.who==="Shared"?"joint":r.who;
             const sub=t=><div style={{fontSize:12,color:SUBTEXT,marginTop:-3,marginBottom:3}}>{t}</div>;
             const signed=v=>(v<0?"−":"")+fmt0(Math.abs(v));
@@ -10589,10 +10598,10 @@ const calcTimesheetTotals = days => {
                       <span style={{color:"#e8eaf0",fontWeight:700,minWidth:0}}>{r.name} <span style={{color:SUBTEXT,fontWeight:500,fontSize:12.5}}>· {whoTag(r)}</span></span>
                       <span style={{color:"#e8eaf0",fontWeight:700,flexShrink:0}}>{fmt(r.amt)}<span style={{color:SUBTEXT,fontWeight:500,fontSize:12}}> {r.v?"this month":"a month"}</span></span>
                     </div>
-                    <div style={grid2}>
+                    {!r.card&&<div style={grid2}>
                       {isFlex?roBox("Owed (Monzo)",fmt(flexOwed)):fieldBox("Balance owed £",debt.bal,v=>setDebt(r.key,"bal",v),{ph:"0"})}
                       {fieldBox("Ends",debt.ends,v=>setDebt(r.key,"ends",v),{type:"month"})}
-                    </div>
+                    </div>}
                   </div>
                 );})}
                 {!credit.length&&<div style={note}>No credit bills in the Budget.</div>}
