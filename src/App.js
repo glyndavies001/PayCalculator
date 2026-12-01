@@ -967,7 +967,7 @@ function parseTierOverride(v) {
   if (typeof v === "object" && Number.isInteger(v.tierIdx)) return v.period === getCurrentPayPeriodKey() ? v.tierIdx : null;
   return null;
 }
-const APP_VERSION = "1.33.0";
+const APP_VERSION = "1.33.1";
 // What's new: after an update, a note of what's changed shows once on each phone (every version
 // since it was last opened; not on a new install), and again from Diag → App & Status.
 // Add an entry, newest first, with every update you'd notice. Each point is {b: bold start, t: the rest}.
@@ -976,6 +976,9 @@ const newsFor = (notes, isOwner) => notes
   .map(n => ({ ...n, items: n.items.filter(it => !it.owner || isOwner) }))
   .filter(n => n.items.length);
 const WHATS_NEW = [
+  { v: "1.33.1", date: "1 Dec 2026", items: [
+    { b: "Tidier Pay Info", t: " — the old bonus tiers table is gone, as the bonus no longer sets the allowance.", owner: true },
+  ] },
   { v: "1.33.0", date: "1 Dec 2026", items: [
     { b: "Bonus: £200 assumed", t: " — the bonus varies too much to predict, so each pay period assumes £200 until its payslip is in, then uses the payslip's figure. The payslip check always uses the bonus actually paid.", owner: true },
     { b: "Allowance from your payslip", t: " — next month's hourly allowance now comes from your payslip's messages (+£0.80/hr for December), not from the bonus. November's payslip is no longer flagged for it.", owner: true },
@@ -9389,25 +9392,6 @@ const calcTimesheetTotals = days => {
               ].map(([l,v],i,arr)=>(
                 <StatRow key={l} label={l} value={v} last={i===arr.length-1}/>
               ))}
-            </div>
-            <div style={card}>
-              <SectionLabel>Performance Bonus Tiers</SectionLabel>
-              <p style={{fontSize:13,color:SUBTEXT,marginBottom:14,marginTop:0}}>Based on team average performance % each month</p>
-              {PAY.bonusTiers.map((tier,i)=>{
-                const colors=[SUBTEXT,"#4a9eff","#7c6fff","#c84aff","#ffb84a","#00c88c"];
-                return(
-                  <div key={tier.label} style={{background:"#0d1117",borderRadius:8,padding:"10px 14px",borderLeft:"3px solid "+colors[i],marginBottom:6,display:"flex",justifyContent:"space-between",alignItems:"center"}}>
-                    <div>
-                      <div style={{fontSize:13.5,fontWeight:700,color:tier.bonus===0?SUBTEXT:colors[i]}}>{tier.label} - {tier.range}</div>
-                      <div style={{fontSize:12.5,color:SUBTEXT,marginTop:3}}>{tier.bonus===0?"No bonus":"Bonus: "+fmt(tier.bonus)}</div>
-                    </div>
-                    <div style={{textAlign:"right"}}>
-                      <div style={{fontSize:13.5,fontWeight:700,color:tier.allowance>0?colors[i]:SUBTEXT}}>+£{tier.allowance.toFixed(2)}/hr</div>
-                      <div style={{fontSize:12,color:SUBTEXT,marginTop:2}}>allowance</div>
-                    </div>
-                  </div>
-                );
-              })}
             </div>
             <div style={card}>
               <SectionLabel>Recent Bonus History</SectionLabel>
