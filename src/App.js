@@ -968,15 +968,18 @@ function parseTierOverride(v) {
   if (typeof v === "object" && Number.isInteger(v.tierIdx)) return v.period === getCurrentPayPeriodKey() ? v.tierIdx : null;
   return null;
 }
-const APP_VERSION = "1.34.3";
+const APP_VERSION = "1.35.0";
 // What's new: after an update, a note of what's changed shows once on each phone (every version
 // since it was last opened; not on a new install), and again from Diag → App & Status.
 // Add an entry, newest first, with every update you'd notice. Each point is {b: bold start, t: the rest}.
 // Points marked owner: true only show on Glyn's phone.
 const newsFor = (notes, isOwner) => notes
-  .map(n => ({ ...n, items: n.items.filter(it => !it.owner || isOwner) }))
+  .map(n => ({ ...n, items: n.items.filter(it => (!it.owner || isOwner) && (!it.partner || !isOwner)) }))
   .filter(n => n.items.length);
 const WHATS_NEW = [
+  { v: "1.35.0", date: "1 Dec 2026", items: [
+    { b: "Cards", t: " — Finance has a new Cards page for your credit cards and their limits, with the total credit available underneath. Add or remove cards any time, and tap a limit to change it. Only you can see it.", partner: true },
+  ] },
   { v: "1.34.3", date: "1 Dec 2026", items: [
     { b: "Balances count down", t: " — on Move → Application, the balance owed on each credit bill goes down as its payments go out: as Monzo sees them for the car finance and Glyn's phone, and on the 1st of each month for Hollie's Creation. Typing a new balance starts again from there." },
   ] },
@@ -1202,7 +1205,7 @@ function verCmp(a, b) {
 const FINANCE_TABS = ["Overview","Budget","Pay Calc","Settle Up","Timesheet","Payslips"];
 const SECTION_TABS = ["Policies","Energy","Gifts","Move"];
 // Hollie's Finance tabs and sections, and every page she can open.
-const PARTNER_FINANCE_TABS = ["Overview","Budget","Pay Calc","Settle Up"];
+const PARTNER_FINANCE_TABS = ["Overview","Budget","Pay Calc","Settle Up","Cards"];   // Cards: Hollie's only (v1.35.0)
 const PARTNER_SECTION_TABS = ["Energy","Gifts","Move"];
 const PARTNER_TABS = ["Home", ...PARTNER_FINANCE_TABS, ...PARTNER_SECTION_TABS, "Diag"];
 // Rarely used - in Finance's tabs only when "Show hidden tabs" is on in Diag. Code and data kept.
@@ -3049,6 +3052,7 @@ const ICON = {
   chat: "M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z",
   send: "M22 2L11 13 M22 2l-7 20-4-9-9-4 20-7z",
   close: "M18 6L6 18 M6 6l12 12",
+  card: "M3 5h18a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2z M1 10h22 M5 15h4",
 };
 function LineIcon({ d, size = 20, color = SUBTEXT, width = 1.9 }) {
   return (
@@ -3057,7 +3061,7 @@ function LineIcon({ d, size = 20, color = SUBTEXT, width = 1.9 }) {
     </svg>
   );
 }
-const FINANCE_ICON = { "Budget": ICON.budget, "Pay Calc": ICON.calc, "Settle Up": ICON.settle, "Timesheet": ICON.clock, "Payslips": ICON.file };
+const FINANCE_ICON = { "Budget": ICON.budget, "Pay Calc": ICON.calc, "Settle Up": ICON.settle, "Timesheet": ICON.clock, "Payslips": ICON.file, "Cards": ICON.card };
 // Each section's icon, its colour and the tint behind it.
 const SECTION_LOOK = {
   Policies: { icon: ICON.shield, color: "#9d93ff", tint: "rgba(124,111,255,0.16)" },
@@ -3080,6 +3084,72 @@ function FinanceTabs({ tabs, tab, onGo }) {
           }}>{t}</button>
         );
       })}
+    </div>
+  );
+}
+// Cards (Finance, Hollie's phone only; v1.35.0): her credit cards and their limits, which she adds and
+// removes herself (nothing is added for her), and the total credit available under them. Kept in her
+// own app_settings row (cards: [{id, name, limit}]), which only her login can read.
+const cardLimitOf = v => { const t = String(v == null ? "" : v).replace(/[£,\s]/g, ""); if (!t) return null; const n = Number(t); return Number.isFinite(n) && n >= 0 && n < 1e7 ? Math.round(n * 100) / 100 : null; };
+function CardsPage({ cards, onChange }) {
+  const [adding, setAdding] = useState(false);
+  const [name, setName] = useState("");
+  const [limit, setLimit] = useState("");
+  const [editing, setEditing] = useState(null);   // the card whose limit is being changed
+  const list = Array.isArray(cards) ? cards.filter(c => c && c.id != null) : [];
+  const total = list.reduce((t, c) => t + (Number(c.limit) || 0), 0);
+  const money = v => "£" + (Number(v) || 0).toLocaleString("en-GB", { minimumFractionDigits: 0, maximumFractionDigits: 2 });
+  const inp = { width: "100%", boxSizing: "border-box", background: "#1e2535", border: "1px solid #2a3050", borderRadius: 8, color: "#e8eaf0", fontSize: 15, padding: "10px 11px", fontFamily: "inherit" };
+  const ok = name.trim() && cardLimitOf(limit) != null;
+  const add = () => {
+    if (!ok) return;
+    haptic();
+    onChange([...list, { id: Date.now(), name: name.trim().slice(0, 40), limit: cardLimitOf(limit) }]);
+    setName(""); setLimit(""); setAdding(false);
+  };
+  const remove = c => { if (!window.confirm("Remove " + c.name + "?")) return; haptic(); onChange(list.filter(x => x.id !== c.id)); };
+  const setLimitOf = (c, v) => {
+    setEditing(null);
+    const n = cardLimitOf(v);
+    if (n == null || n === Number(c.limit)) return;
+    onChange(list.map(x => (x.id === c.id ? { ...x, limit: n } : x)));
+  };
+  const row = { display: "flex", alignItems: "center", gap: 10, padding: "11px 14px", borderBottom: "1px solid #1e2535" };
+  return (
+    <div style={{ background: "#141824", border: "1px solid #1e2535", borderRadius: 12, overflow: "hidden", marginTop: 12 }}>
+      <div style={{ ...row, fontSize: 14, fontWeight: 800, color: "#e8eaf0" }}>💳 Credit cards</div>
+      {list.map(c => (
+        <div key={c.id} style={row}>
+          <span style={{ flex: 1, minWidth: 0, fontSize: 14.5, fontWeight: 700, color: "#e8eaf0", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{c.name}</span>
+          {editing === c.id
+            ? <input autoFocus inputMode="decimal" defaultValue={c.limit} aria-label={"Credit limit for " + c.name}
+                onBlur={e => setLimitOf(c, e.target.value)} onKeyDown={e => { if (e.key === "Enter") e.target.blur(); }}
+                style={{ ...inp, width: 120, padding: "7px 9px", textAlign: "right" }}/>
+            : <button onClick={() => setEditing(c.id)} aria-label={"Change the limit for " + c.name}
+                style={{ background: "none", border: "none", padding: 0, cursor: "pointer", textAlign: "right", fontFamily: "inherit" }}>
+                <div style={{ fontSize: 15, fontWeight: 800, color: "#8ec5ff" }}>{money(c.limit)}</div>
+                <div style={{ fontSize: 12, color: SUBTEXT }}>limit</div>
+              </button>}
+          <button onClick={() => remove(c)} aria-label={"Remove " + c.name}
+            style={{ background: "none", border: "none", color: SUBTEXT, fontSize: 17, cursor: "pointer", padding: "4px 2px", fontFamily: "inherit" }}>✕</button>
+        </div>
+      ))}
+      {!list.length && !adding && <div style={{ ...row, fontSize: 13.5, color: SUBTEXT }}>No cards yet.</div>}
+      {adding
+        ? <div style={{ ...row, flexDirection: "column", alignItems: "stretch", gap: 8 }}>
+            <input autoFocus value={name} onChange={e => setName(e.target.value)} placeholder="Card name" maxLength={40} style={inp} aria-label="Card name"/>
+            <input value={limit} onChange={e => setLimit(e.target.value)} placeholder="Credit limit £" inputMode="decimal" style={inp} aria-label="Credit limit"
+              onKeyDown={e => { if (e.key === "Enter") add(); }}/>
+            <div style={{ display: "flex", gap: 8 }}>
+              <button onClick={add} disabled={!ok} style={{ flex: 1, background: "#4a9eff", border: "none", borderRadius: 8, color: "#fff", fontSize: 14, fontWeight: 700, padding: "10px", cursor: ok ? "pointer" : "default", opacity: ok ? 1 : 0.5, fontFamily: "inherit" }}>Add card</button>
+              <button onClick={() => { setAdding(false); setName(""); setLimit(""); }} style={{ flex: 1, background: "#1e2535", border: "none", borderRadius: 8, color: SUBTEXT, fontSize: 14, padding: "10px", cursor: "pointer", fontFamily: "inherit" }}>Cancel</button>
+            </div>
+          </div>
+        : <button onClick={() => { haptic(); setAdding(true); }} style={{ ...row, width: "100%", background: "none", border: "none", borderBottom: "1px solid #1e2535", color: "#4a9eff", fontSize: 14, fontWeight: 700, cursor: "pointer", fontFamily: "inherit" }}>+ Add card</button>}
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", gap: 10, padding: "13px 14px", background: "#10151f" }}>
+        <span style={{ fontSize: 13.5, fontWeight: 700, color: SUBTEXT }}>Total credit available</span>
+        <span style={{ fontSize: 18, fontWeight: 800, color: "#00c88c" }}>{money(total)}</span>
+      </div>
     </div>
   );
 }
@@ -6115,6 +6185,7 @@ export default function App() {
           if (rolled !== appSettings.calc_inputs) db.saveAppSettings(user.id, { calc_inputs: rolled });
         }
         setTierOverride(parseTierOverride(appSettings.tier_override));
+        if (Array.isArray(appSettings.cards)) setCards(appSettings.cards);
         if (appSettings.notes) setNotes(appSettings.notes);
         if (appSettings.dismissed_discrepancies) setDismissedDiscs(appSettings.dismissed_discrepancies);
         const cd = appSettings.cats_data || {};
@@ -6250,6 +6321,7 @@ export default function App() {
           if (!as) return;
           if (as.calc_inputs) setCi(applyPeriodRollover(as.calc_inputs));
           setTierOverride(parseTierOverride(as.tier_override));
+          if (Array.isArray(as.cards)) setCards(as.cards);
           if (as.notes) setNotes(as.notes);
           if (as.dismissed_discrepancies) setDismissedDiscs(as.dismissed_discrepancies);
           if (as.cats_data) {
@@ -6883,6 +6955,8 @@ export default function App() {
 
   // Tier override -- initial value loaded from Supabase via app_settings later
   const [tierOverride,setTierOverride]=useState(null); // null = auto (inferred from latest payslip)
+  const [cards,setCards]=useState([]);   // Cards page (Hollie's phone): her credit cards and limits (app_settings.cards)
+  const saveCards=list=>{setCards(list);if(user)trackSave(db.saveAppSettings(user.id,{cards:list}));};
   // Saved with the pay period it was chosen in; it drops back to auto next period.
   const saveTierOverride=(tierIdx)=>{
     setTierOverride(tierIdx);
@@ -11184,6 +11258,8 @@ const calcTimesheetTotals = days => {
         {tab==="Energy"&&(
           <EnergyPage user={user} mfa={mfa} isOwner={isOwner} onEnterCode={()=>setMfa(m=>({...m,need:true,skipped:false}))}/>
         )}
+
+        {tab==="Cards"&&!isOwner&&<CardsPage cards={cards} onChange={saveCards}/>}
 
         {tab==="Settle Up"&&(()=>{
           const me=isOwner?"glyn":"hollie";
