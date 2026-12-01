@@ -967,7 +967,7 @@ function parseTierOverride(v) {
   if (typeof v === "object" && Number.isInteger(v.tierIdx)) return v.period === getCurrentPayPeriodKey() ? v.tierIdx : null;
   return null;
 }
-const APP_VERSION = "1.33.1";
+const APP_VERSION = "1.33.2";
 // What's new: after an update, a note of what's changed shows once on each phone (every version
 // since it was last opened; not on a new install), and again from Diag → App & Status.
 // Add an entry, newest first, with every update you'd notice. Each point is {b: bold start, t: the rest}.
@@ -976,6 +976,9 @@ const newsFor = (notes, isOwner) => notes
   .map(n => ({ ...n, items: n.items.filter(it => !it.owner || isOwner) }))
   .filter(n => n.items.length);
 const WHATS_NEW = [
+  { v: "1.33.2", date: "1 Dec 2026", items: [
+    { b: "Headroom isn't a bill", t: " — the Bills pot's top-up is checked against the real bills only, so Bills Headroom no longer makes it look short." },
+  ] },
   { v: "1.33.1", date: "1 Dec 2026", items: [
     { b: "Tidier Pay Info", t: " — the old bonus tiers table is gone, as the bonus no longer sets the allowance.", owner: true },
   ] },
@@ -2251,7 +2254,9 @@ function potGroupTicks(bills, groups, hist, txns, mk, now = new Date()) {
     if (members.length < 2) continue;
     const pg = groups.get(potKey);
     const top = billStatus([potKey], groups, mk, null, now);
-    const total = members.reduce((s, x) => s + (x.month || 0), 0);
+    // A headroom line (Bills Headroom) is extra on top of the bills, not a bill: the top-up only has
+    // to cover the real ones (v1.33.2).
+    const total = members.filter(x => !isHeadroom(x.name)).reduce((s, x) => s + (x.month || 0), 0);
     const short = top && top.state === "paid" && total - top.amount > 50 ? total - top.amount : 0;
     const all = potSpends(hist, txns, pg.pot);
     const cards = members.filter(x => x.card && x.pence > 0 && !isHeadroom(x.name)).map(x => ({ ref: x.ref, pence: x.pence }));
