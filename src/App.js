@@ -811,26 +811,6 @@ function shouldResetTimesheet(tsLastUpload) {
   return payPeriodKeyForDate(tsLastUpload) !== getCurrentPayPeriodKey();
 }
 
-// Check if a Monday reminder should show
-// Timesheets come in every Monday evening (weekly) and the evening before payday (monthly).
-// One is due once 9pm has passed on that day with nothing received since that morning.
-// Returns "weekly", "monthly" or null.
-const TS_DUE_HOUR = 21;
-function timesheetDue(lastReceived, now = new Date()) {
-  const atDue = d => { const x = new Date(d); x.setHours(TS_DUE_HOUR, 0, 0, 0); return x; };
-  const morning = d => { const x = new Date(d); x.setHours(0, 0, 0, 0); return x; };
-  const mon = atDue(now);
-  mon.setDate(mon.getDate() - ((mon.getDay() + 6) % 7));   // this week's Monday
-  if (mon > now) mon.setDate(mon.getDate() - 7);
-  const eveOf = (y, m) => { const e = atDue(getPayday(y, m)); e.setDate(e.getDate() - 1); return e; };
-  let eve = eveOf(now.getFullYear(), now.getMonth());
-  if (eve > now) { const p = new Date(now.getFullYear(), now.getMonth() - 1, 1); eve = eveOf(p.getFullYear(), p.getMonth()); }
-  const last = lastReceived ? new Date(lastReceived) : null;
-  const weekly = !last || last < morning(mon);
-  const monthly = !last || last < morning(eve);
-  if (weekly && monthly) return mon >= eve ? "weekly" : "monthly";
-  return weekly ? "weekly" : monthly ? "monthly" : null;
-}
 
 const load = (key, fb) => { try { const v = localStorage.getItem(key); return v ? JSON.parse(v) : fb; } catch { return fb; } };
 const save = (key, val) => { try { localStorage.setItem(key, JSON.stringify(val)); } catch {} };
@@ -939,7 +919,7 @@ function parseTierOverride(v) {
   if (typeof v === "object" && Number.isInteger(v.tierIdx)) return v.period === getCurrentPayPeriodKey() ? v.tierIdx : null;
   return null;
 }
-const APP_VERSION = "1.30.0";
+const APP_VERSION = "1.31.0";
 // What's new: after an update, a note of what's changed shows once on each phone (every version
 // since it was last opened; not on a new install), and again from Diag → App & Status.
 // Add an entry, newest first, with every update you'd notice. Each point is {b: bold start, t: the rest}.
@@ -948,6 +928,11 @@ const newsFor = (notes, isOwner) => notes
   .map(n => ({ ...n, items: n.items.filter(it => !it.owner || isOwner) }))
   .filter(n => n.items.length);
 const WHATS_NEW = [
+  { v: "1.31.0", date: "1 Dec 2026", items: [
+    { b: "Payday payments", t: " — what you pay by hand on payday (Lloyds, Ocean, Flex) is due on payday and counts for the month that payday pays for, so it shows in what's still to go until it's paid.", owner: true },
+    { b: "Better matching", t: " — a bill that moves to a new date, or starts being paid a new way (Disney, now straight from the joint account), is ticked in the right month. A new Direct Debit is expected every month from its first payment." },
+    { b: "No timesheet reminders", t: " — the Timesheet due alert and notification are gone.", owner: true },
+  ] },
   { v: "1.30.0", date: "28 Nov 2026", items: [
     { b: "Your share on Home", t: " — Home shows your share of the joint bills for the next payday. If last payday's isn't in yet, it shows that one until it is." },
     { b: "Joint account, a week ahead", t: " — from a week before payday, the joint account card shows what's due in on the coming payday." },
@@ -1715,6 +1700,7 @@ const isWorkingDay = d => d.getDay() !== 0 && d.getDay() !== 6 && !bankHolidays(
 // in a shorter month), "d8" the same but moved on to the next working day (a Direct Debit), "w3"
 // the 3rd working day of the month. A month before January or after December rolls the year.
 function ruleDate(rule, y, m) {
+  if (rule === "p") return getPayday(y, m - 2);   // paid on payday: the payday that pays for month m (v1.31.0)
   const n = parseInt(String(rule || "").slice(1), 10), kind = String(rule || "")[0];
   if (!(n > 0)) return null;
   const first = new Date(y, m - 1, 1), yy = first.getFullYear(), mo = first.getMonth();
@@ -1793,7 +1779,7 @@ function budgetLeft({ accounts, bills, sched = [], match, txns = [], myId = null
       // Its day that month: a Direct Debit's working day; for a bill paid from a pot, the day the pot is topped up.
       const [y, mo] = mk.split("-").map(Number);
       const day = s && s.date && (s.state === "due" || s.state === "late") ? s.date.getDate() : g.day;
-      const due = g.isDD && g.rule ? ruleDate(g.rule, y, mo) : new Date(y, mo - 1, Math.min(day, new Date(y, mo, 0).getDate()));
+      const due = (g.isDD || g.payday) && g.rule ? ruleDate(g.rule, y, mo) : new Date(y, mo - 1, Math.min(day, new Date(y, mo, 0).getDate()));
       if (due < start || due >= next) continue;
       add(acc, { key: x.ref + "@" + mk, name: x.b.name, amount, due, late: !!(s && s.state === "late"), pot: (s && s.pot) || null });
     }
@@ -1892,13 +1878,37 @@ function nameHits(billWords, g) {
   return { strong, weak };
 }
 // Where a payment counts: the month whose usual day it's within a week of, otherwise its own month.
-function billMonthOf(d, dom) {
+// It only counts for the month before or after when it's within `slip` days of that month's day:
+// card payments are taken on the day, so 2 for them, and a card payment that's moved to a new day
+// (Claude, the 27th to the 1st) counts in its own month (v1.31.0).
+function billMonthOf(d, dom, slip = 7) {
   if (dom) for (const k of [-1, 0, 1]) {
     const y = d.getFullYear(), m = d.getMonth() + k;
     const e = new Date(y, m, Math.min(dom, new Date(y, m + 1, 0).getDate()));
-    if (Math.abs(d.getTime() - e.getTime()) <= 7 * DAY_MS) return monthKeyOf(e.getFullYear(), e.getMonth() + 1);
+    if (Math.abs(d.getTime() - e.getTime()) <= (k ? slip : 7) * DAY_MS) return monthKeyOf(e.getFullYear(), e.getMonth() + 1);
   }
   return monthKeyOf(d.getFullYear(), d.getMonth() + 1);
+}
+// The payday a payment was made on: that day, up to two days after, or the day before (v1.31.0).
+function paydayNear(d) {
+  const day = new Date(d.getFullYear(), d.getMonth(), d.getDate());
+  for (const k of [0, -1, 1]) {
+    const p = getPayday(day.getFullYear(), day.getMonth() + k);
+    const diff = Math.round((day - p) / DAY_MS);
+    if (diff >= -1 && diff <= 2) return p;
+  }
+  return null;
+}
+// The Budget month a payment made on payday counts for: the month that payday pays for (paid on
+// 1 Dec after the 30 Nov payday: December). One made between paydays: the payday before it.
+function paydayMonthOf(d) {
+  return fundMonthKey(paydayNear(d) || payCycle(d).start);
+}
+// A payee you pay by hand on payday (Lloyds, Ocean and Flex): not a Direct Debit, a card payment or
+// a pot, with every one of its main payments around a payday, in two months or more (v1.31.0).
+function paidOnPayday(g) {
+  if (g.isDD || g.pot || g.card || g.months < 2 || g.main.length < 2) return false;
+  return g.main.every(t => !!paydayNear(txWhen(t)));
 }
 // Everyone paid from the linked accounts this month and the three before, one group per payee
 // per account; "pot:" groups are the money put into each pot. A group knows its usual day,
@@ -1934,6 +1944,7 @@ function payeeGroups(txns, pots, now = new Date()) {
     for (const t of g.txs) { const mi = ago(txWhen(t)); maxBy[mi] = Math.max(maxBy[mi], -Number(t.amount)); }
     const floor = medianOf(maxBy.filter(Boolean)) / 2;
     g.main = g.txs.filter(t => -Number(t.amount) >= floor);
+    g.card = g.main.every(t => t.scheme === "mastercard");   // taken by card, on the company's day
     const per = [0, 0, 0, 0];
     for (const t of g.main) per[ago(txWhen(t))]++;
     g.months = per.filter(Boolean).length;
@@ -1990,6 +2001,29 @@ function autoLinks(bills, groups) {
   }
   return out;
 }
+// A bill's own payee paying it straight from the account now (v1.31.0): Disney left the Bills pot
+// for a card payment from the joint account. Its name (a strong word), paid in the last 40 days,
+// monthly (a Direct Debit from its first payment), steady and about the bill's amount (within 30%;
+// any amount for a bill that varies), on an account the bill is paid from, not a pot and not paid
+// from one, and no other bill's. bill: {name, pence, home}. The one paid most months, then latest.
+function directPayee(bill, groups, now = new Date(), skip = new Set()) {
+  const bw = matchWords(bill.name);
+  if (!bw.length) return null;
+  const lastAt = g => txWhen(g.main[g.main.length - 1]).getTime();
+  let best = null;
+  for (const g of groups.values()) {
+    if (g.pot || g.fromPot || skip.has(g.key) || !bill.home.includes(g.accountId) || !g.main.length) continue;
+    if (now.getTime() - lastAt(g) > 40 * DAY_MS) continue;
+    if (!(g.regular || g.isDD)) continue;
+    if (!nameHits(bw, g).strong) continue;
+    if (bill.pence != null) {
+      const amts = g.main.map(t => -Number(t.amount));
+      if (Math.abs(g.latest - bill.pence) > bill.pence * 0.3 || Math.max(...amts) > Math.min(...amts) * 1.25) continue;
+    }
+    if (!best || g.months > best.months || (g.months === best.months && lastAt(g) > lastAt(best))) best = g;
+  }
+  return best;
+}
 // The payees a bill you've linked covers. Linked to a company's card payments ("m:" + Monzo's id
 // for the company), it also takes that company's Direct Debits from the same account: Monzo files
 // a Direct Debit under its mandate, not the company (Direct Line moved from card to Direct Debit
@@ -2022,7 +2056,7 @@ function billStatus(keys, groups, mk, pence, now = new Date()) {
       const p = -Number(t.amount);
       if (pence > 0 && !g.isDD && (p < pence * 0.4 || p > pence * 2.5)) continue;
       if (p < small) continue;
-      if (billMonthOf(txWhen(t), g.day) === mk) pays.push(t);
+      if ((g.payday ? paydayMonthOf(txWhen(t)) : billMonthOf(txWhen(t), g.day, g.card ? 2 : 7)) === mk) pays.push(t);
     }
   }
   const g0 = gs[0];
@@ -2034,7 +2068,9 @@ function billStatus(keys, groups, mk, pence, now = new Date()) {
   const [y, m] = mk.split("-").map(Number);
   const e = (g0.rule && ruleDate(g0.rule, y, m)) || new Date(y, m - 1, Math.min(g0.day, new Date(y, m, 0).getDate()));
   const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-  if (gs.some(g => g.months >= 2)) return { state: today.getTime() <= e.getTime() + 3 * DAY_MS ? "due" : "late", date: e, pot };
+  // Monthly: paid in two months or more, or a Direct Debit for a bill with an amount (Car Insurance's
+  // new one, from its first payment; v1.31.0).
+  if (gs.some(g => g.months >= 2 || (g.isDD && pence > 0))) return { state: today.getTime() <= e.getTime() + 3 * DAY_MS ? "due" : "late", date: e, pot };
   return { state: "none", last: gs.reduce((a, g) => (g.last > a ? g.last : a), g0.last), pot };
 }
 // Money that left a pot without Monzo listing it: a card payment taken straight from the pot.
@@ -6648,18 +6684,6 @@ export default function App() {
     }
   }, [user]);
 
-  // Timesheet reminder: once a session, when one is due. Waits for the data to load and a
-  // little longer, so a timesheet already waiting in the queue gets processed first.
-  const tsNotifRef = React.useRef({ fired: false, last: null });
-  React.useEffect(() => {
-    if (!user || dataLoading || tsNotifRef.current.fired || typeof Notification === "undefined" || Notification.permission !== "granted") return;
-    tsNotifRef.current.fired = true;
-    setTimeout(() => {
-      const due = timesheetDue(tsNotifRef.current.last);
-      if (due) sendNotification("📋 Timesheet due", due === "monthly" ? "Your monthly timesheet should be in by now -- upload it in Vaulted." : "Your weekly timesheet should be in by now -- upload it in Vaulted.", "timesheet");
-    }, 15000);
-  }, [user, dataLoading]);
-
   // Onboarding handled by Supabase auth -- no separate state needed
 
   // -- Named Scenarios ------------------------------------------------------
@@ -6742,11 +6766,6 @@ export default function App() {
     runBackup();
     return () => { cancelled = true; };
   }, [user, dataLoading]);
-  // When the last timesheet came in: a new pay period clears the weekly record, so the monthly one counts too
-  const tsLastReceived=[tsLastUpload,...monthlyTs.map(m=>m.savedAt)].filter(Boolean).reduce((a,t)=>(!a||new Date(t)>new Date(a)?t:a),null);
-  tsNotifRef.current.last=tsLastReceived;
-  const tsDue=timesheetDue(tsLastReceived);
-  const showTsReminder=!!tsDue;
 
   const latest=useMemo(()=>sortH(history).slice(-1)[0],[history]);
   const prevMonth=useMemo(()=>sortH(history).slice(-2)[0],[history]);
@@ -7792,6 +7811,8 @@ const calcTimesheetTotals = days => {
     const pIds=personal.map(a=>a.account_id);
     const jIds=bank.accounts.filter(a=>a.type==="uk_retail_joint").map(a=>a.account_id);
     const groups=payeeGroups(bank.txns,bank.pots,now);
+    // Payees you pay by hand on payday from your own account (Lloyds, Ocean, Flex) go by payday (v1.31.0).
+    for(const g of groups.values())if(pIds.includes(g.accountId)&&paidOnPayday(g)){g.payday=true;g.rule="p";}
     const links=bankPrefs.links||{};
     const mk=monthKeyOf(now.getFullYear(),now.getMonth()+1);
     const all=[...sharedBills.map(b=>({ref:"s:"+b.id,b,shared:true})),...glynBills.map(b=>({ref:"g:"+b.id,b,shared:false}))];
@@ -7816,6 +7837,20 @@ const calcTimesheetTotals = days => {
       else if((man&&man.k==="od")||(!man&&isOd(x))){kind="od";isAuto=!man;}
       else if(man&&man.k){kind="tx";keys=linkKeys(man.k,groups,used);keys.forEach(k=>used.add(k));}
       else{const a=auto.get(x.ref);if(a){kind="tx";keys=a.keys;isAuto=true;}}
+      // Linked to a pot, or to a payee that's gone quiet, while its own payee now pays it straight from
+      // the account (Disney, off the Bills pot): it follows that payee (v1.31.0).
+      let moved=null;
+      if(kind==="tx"){
+        const gs=keys.map(k=>groups.get(k)).filter(Boolean);
+        const quiet=gs.every(g=>!g.main.length||now.getTime()-txWhen(g.main[g.main.length-1]).getTime()>45*DAY_MS);
+        if(gs.some(g=>g.pot)||quiet){
+          const d=directPayee({name:x.b.name,pence:penceOf(x.b),home:x.shared&&jIds.length?jIds:pIds},groups,now,used);
+          if(d&&!keys.includes(d.key)){
+            moved=gs.length?(gs[0].pot?gs[0].name+" pot":gs[0].name):(man&&man.n)||"the old payee";
+            keys=[d.key];isAuto=true;used.add(d.key);
+          }
+        }
+      }
       let status=null,odFills=null;
       if(kind==="tx")status=billStatus(keys,groups,mk,penceOf(x.b),now);
       else if(kind==="od"&&personal[0]){
@@ -7824,7 +7859,7 @@ const calcTimesheetTotals = days => {
       }
       const g=keys.length?groups.get(keys[0]):null;
       const name=kind==="od"?"How far overdrawn":g?(g.pot?"Into "+g.name+" pot":g.name):man&&man.n?man.n:null;
-      byRef[x.ref]={kind,keys,auto:isAuto,status,name,accountId:g?g.accountId:null,joint:!!(g&&jIds.includes(g.accountId)),odFills};
+      byRef[x.ref]={kind,keys,auto:isAuto,status,name,accountId:g?g.accountId:null,joint:!!(g&&jIds.includes(g.accountId)),odFills,moved};
     }
     // Bills paid into the same pot (the Bills pot, say) tick together when it's topped up, then
     // each as it leaves the pot.
@@ -8426,15 +8461,6 @@ const calcTimesheetTotals = days => {
                   <div style={{fontSize:12.5,color:SUBTEXT,marginTop:2}}>Install for quick access -- works offline</div>
                 </div>
                 <span style={{fontSize:12.5,color:"#4a9eff",fontWeight:700}}>Install →</span>
-              </div>
-            )}
-            {showTsReminder&&(
-              <div onClick={()=>{setShowDiagTimesheets(true);setTab("Diag");}} style={{background:"#1a1500",border:"1px solid #ffb84a",borderRadius:12,padding:"13px 14px",marginBottom:12,display:"flex",alignItems:"center",gap:10,cursor:"pointer"}}>
-                <span style={{fontSize:20}}>⚠️</span>
-                <div>
-                  <div style={{fontSize:13.5,fontWeight:700,color:"#ffb84a"}}>Timesheet due</div>
-                  <div style={{fontSize:13,color:SUBTEXT,marginTop:2}}>{tsDue==="monthly"?"Monthly - ":"Weekly - "}{tsLastReceived?`Last uploaded ${Math.floor((new Date()-new Date(tsLastReceived))/(1000*60*60*24))} days ago`:"No timesheet uploaded yet"} - Tap to upload</div>
-                </div>
               </div>
             )}
             {/* Claude credit (Glyn only): low, about to expire, or run out */}
@@ -10918,7 +10944,7 @@ const calcTimesheetTotals = days => {
                 {!tsLastEmail&&<div style={{marginBottom:12}}/>}
 
                 <div style={{fontSize:11.5,color:SUBTEXT,fontWeight:700,letterSpacing:1,textTransform:"uppercase",marginBottom:8}}>Manual Upload <span style={{color:SUBTEXT,fontWeight:400,fontSize:11,textTransform:"none"}}>· backup option</span></div>
-                <label style={{display:"block",background:"#0d1117",border:"2px dashed "+(showTsReminder?"#ffb84a":"#2a3050"),borderRadius:10,padding:"20px 16px",cursor:tsUploading?"not-allowed":"pointer",marginBottom:tsPending?12:0}}>
+                <label style={{display:"block",background:"#0d1117",border:"2px dashed #2a3050",borderRadius:10,padding:"20px 16px",cursor:tsUploading?"not-allowed":"pointer",marginBottom:tsPending?12:0}}>
                   <input type="file" accept="image/*,application/pdf" multiple onChange={handleTimesheetUpload} style={{display:"none"}} disabled={tsUploading}/>
                   {tsUploading
                     ?<div style={{textAlign:"center"}}><div style={{fontSize:20,marginBottom:6}}>⏳</div><div style={{color:"#ffb84a",fontSize:13.5}}>{tsProgress||"Processing..."}</div></div>
@@ -11489,7 +11515,7 @@ const calcTimesheetTotals = days => {
                         <div style={{fontSize:13.5,fontWeight:600,color:SUBTEXT,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>
                           {m.kind==="none"?"Not tracked":on?(m.name||"Linked"):"Not matched yet"}
                         </div>
-                        {on&&<div style={{fontSize:12.5,color:SUBTEXT,marginTop:2}}>{m.auto?"Matched automatically":"You picked this"}{m.accountId?" · "+(BANK_LABEL[(bank.accounts.find(a=>a.account_id===m.accountId)||{}).type]||""):""}</div>}
+                        {on&&<div style={{fontSize:12.5,color:SUBTEXT,marginTop:2}}>{m.moved?"Moved from "+m.moved+" · matched automatically":m.auto?"Matched automatically":"You picked this"}{m.accountId?" · "+(BANK_LABEL[(bank.accounts.find(a=>a.account_id===m.accountId)||{}).type]||""):""}</div>}
                         {tk&&<div style={{fontSize:12.5,color:tk.color,marginTop:3,fontWeight:600}}>{tk.text}</div>}
                       </div>
                       <button onClick={()=>{haptic();setLinkQuery("");setLinkPick({ref,name:bill.name,shared:!isG,pence:isVariable(bill)?null:Math.round(amountOf(bill,nowMk)*100)});}} style={miniBtn}>{on?"Change":"Link"}</button>
