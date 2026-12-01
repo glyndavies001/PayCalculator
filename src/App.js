@@ -919,7 +919,7 @@ function parseTierOverride(v) {
   if (typeof v === "object" && Number.isInteger(v.tierIdx)) return v.period === getCurrentPayPeriodKey() ? v.tierIdx : null;
   return null;
 }
-const APP_VERSION = "1.31.0";
+const APP_VERSION = "1.32.0";
 // What's new: after an update, a note of what's changed shows once on each phone (every version
 // since it was last opened; not on a new install), and again from Diag → App & Status.
 // Add an entry, newest first, with every update you'd notice. Each point is {b: bold start, t: the rest}.
@@ -928,6 +928,9 @@ const newsFor = (notes, isOwner) => notes
   .map(n => ({ ...n, items: n.items.filter(it => !it.owner || isOwner) }))
   .filter(n => n.items.length);
 const WHATS_NEW = [
+  { v: "1.32.0", date: "1 Dec 2026", items: [
+    { b: "Flex in your Budget", t: " — Flex's coming months now fill in from Monzo and keep up to date as you spend: purchases over £100 over 3 months, smaller ones in full.", owner: true },
+  ] },
   { v: "1.31.0", date: "1 Dec 2026", items: [
     { b: "Payday payments", t: " — what you pay by hand on payday (Lloyds, Ocean, Flex) is due on payday and counts for the month that payday pays for, so it shows in what's still to go until it's paid.", owner: true },
     { b: "Better matching", t: " — a bill that moves to a new date, or starts being paid a new way (Disney, now straight from the joint account), is ticked in the right month. A new Direct Debit is expected every month from its first payment." },
@@ -1828,6 +1831,57 @@ function budgetLeft({ accounts, bills, sched = [], match, txns = [], myId = null
       left: balance + comeTotal - dueTotal, shortAt, unlisted, taken };
   });
 }
+// ── Monzo Flex (v1.32.0) ──────────────────────────────────────────────────────
+// What each coming Flex payment will be. Monzo doesn't say how purchases are split, so this follows
+// Glyn's rule and Monzo's rounding, and it's only used when it adds up to Monzo's Flex balance:
+// - a purchase goes in the cycle that ends on the next 18th (one made on the 18th, the cycle after),
+//   and that cycle's payment is collected on the 1st of the month after, counting for that month;
+// - over £100 it's paid over 3 months, each rounded up to whole pounds and the rest in the last;
+//   anything else is paid in full;
+// - one paid off at once ("Early payment towards Amazon", the same amount within 3 days) is done.
+// A payment collected on the 1st to the 4th, or paid early from the 25th, is that month's.
+// txns: Flex's own transactions (amount in pence, − = spent; scheme, notes, ftype); balance: the Flex
+// account's (pence, − = owed). → {from: first month still to pay, months: {"YYYY-MM": pence}, owed, ok}
+const FLEX_CYCLE_DAY = 18, FLEX_SPLIT_OVER = 10000;
+function flexForecast(txns, balance, now = new Date()) {
+  const mkOf = d => monthKeyOf(d.getFullYear(), d.getMonth() + 1);
+  const next = k => { const [y, m] = k.split("-").map(Number); return mkOf(new Date(y, m, 1)); };
+  const list = (txns || []).map(t => ({ ...t, at: new Date(t.created), amount: Number(t.amount) || 0 })).sort((a, b) => a.at - b.at);
+  const buys = list.filter(t => t.amount < 0 && t.scheme !== "monzo_flex");
+  const pays = list.filter(t => t.amount > 0 && (t.scheme === "monzo_flex" || t.ftype === "repayment"));
+  const done = new Set(), payoffs = new Set();
+  for (const p of pays) {
+    const m = /^early payment towards (.+)$/i.exec(String(p.notes || "").trim());
+    if (!m) continue;
+    const said = m[1].toLowerCase();
+    const b = buys.find(x => !done.has(x) && -x.amount === p.amount && p.at - x.at >= 0 && p.at - x.at <= 3 * DAY_MS
+      && said.includes(String(x.merchant || x.description || "").toLowerCase().trim().slice(0, 12)));
+    if (b) { done.add(b); payoffs.add(p); }
+  }
+  let covered = null;
+  for (const p of pays) {
+    if (payoffs.has(p)) continue;
+    const day = p.at.getDate();
+    const k = day <= 4 ? mkOf(p.at) : day >= 25 ? next(mkOf(p.at)) : null;
+    if (k && (!covered || k > covered)) covered = k;
+  }
+  const soonest = now.getDate() <= 4 ? mkOf(now) : next(mkOf(now));
+  const from = covered && next(covered) > soonest ? next(covered) : soonest;
+  const months = {};
+  for (const b of buys) {
+    if (done.has(b)) continue;
+    const d = b.at;
+    const end = new Date(d.getFullYear(), d.getMonth() + (d.getDate() < FLEX_CYCLE_DAY ? 0 : 1), FLEX_CYCLE_DAY);
+    const total = -b.amount;
+    const each = Math.ceil(total / 300) * 100;
+    const parts = total > FLEX_SPLIT_OVER ? [each, each, total - 2 * each] : [total];
+    let k = next(mkOf(end));
+    for (const part of parts) { if (k >= from) months[k] = (months[k] || 0) + part; k = next(k); }
+  }
+  const owed = Object.values(months).reduce((t, v) => t + v, 0);
+  return { from, months, owed, ok: balance != null && Math.abs(owed + Number(balance)) <= 1 };
+}
+
 // Who's still to pay into the joint account, in words: "once Hollie's paid in".
 function onceIn(come) {
   const you = come.some(c => c.who === "you"), other = come.find(c => c.who !== "you");
@@ -5613,6 +5667,7 @@ export default function App() {
   const [paySeen,setPaySeen]=useState(()=>loadText(SK.paySeen));
   // Which payment pays each bill, the house-savings pots, and what Vaulted filled in (bank_prefs).
   const [bankPrefs,setBankPrefs]=useState(null);
+  const [flex,setFlex]=useState(null);   // Monzo Flex (v1.32.0): {balance, txns}, from the bank function's copy
   const bankPrefsRef=useRef(null);
   bankPrefsRef.current=bankPrefs;
   const prefsChangedAt=useRef(0);                   // last change made on this phone
@@ -5633,16 +5688,22 @@ export default function App() {
     if(!user)return;
     let aal=null;
     try{aal=(await supabase.auth.mfa.getAuthenticatorAssuranceLevel()).data;}catch(e){}
-    if(!aal||aal.nextLevel!=="aal2"){setBank({accounts:[],pots:[],txns:[],potHist:[],link:null});setBankPrefs(null);return;}   // no two-step, no bank
+    if(!aal||aal.nextLevel!=="aal2"){setBank({accounts:[],pots:[],txns:[],potHist:[],link:null});setBankPrefs(null);setFlex(null);return;}   // no two-step, no bank
     const st=await bankCall("status");
     if(st&&st.error){   // couldn't check: keep what's showing
       if(aal.currentLevel!=="aal2")return;
     }
     const link=st&&!st.error?st:null;
-    if(aal.currentLevel!=="aal2"||(link&&!link.linked)){setBank({accounts:[],pots:[],txns:[],potHist:[],link});setBankPrefs(null);return;}
+    if(aal.currentLevel!=="aal2"||(link&&!link.linked)){setBank({accounts:[],pots:[],txns:[],potHist:[],link});setBankPrefs(null);setFlex(null);return;}
     const since=new Date(Date.now()-130*DAY_MS).toISOString();
     const asked=Date.now();
     const prefsRead=db.getBankPrefs(user.id);   // (shown when it comes; the rest doesn't wait for it)
+    // Flex (v1.32.0): its balance and transactions; on its own, so nothing else waits on it or fails with it.
+    const flexRead=Promise.all([
+      supabase.from("bank_flex").select("balance,updated_at").eq("user_id",user.id).maybeSingle(),
+      supabase.from("bank_flex_tx").select("tx_id,created,amount,merchant,description,scheme,notes,ftype:metadata->>flex_transaction_type")
+        .eq("user_id",user.id).gte("created",new Date(Date.now()-200*DAY_MS).toISOString()).order("created",{ascending:true}),
+    ]).then(([a,t])=>(a.error||t.error?undefined:a.data?{balance:a.data.balance,at:a.data.updated_at,txns:t.data||[]}:null)).catch(()=>undefined);
     const [acc,pots,txns,hist]=await Promise.all([
       supabase.from("bank_accounts").select("account_id,type,balance,total_balance,closed,updated_at,gap_offset,gap_base").eq("user_id",user.id),
       supabase.from("bank_pots").select("pot_id,account_id,name,balance,goal_amount,deleted,updated_at").eq("user_id",user.id),
@@ -5658,6 +5719,8 @@ export default function App() {
     }
     const prefs=await prefsRead;
     if(prefs&&prefsChangedAt.current<asked&&!prefsPending.current){bankPrefsRef.current=prefs;setBankPrefs(prefs);}   // not over a change made meanwhile
+    const fx=await flexRead;
+    if(fx!==undefined)setFlex(fx);   // undefined = couldn't read: keep what's there
     // A read that failed (usually the phone waking before its signal is back): look again shortly.
     const failed=bad||!prefs;
     if(failed&&bankRetry.current.n<2&&!bankRetry.current.timer){
@@ -5710,13 +5773,13 @@ export default function App() {
   // on this phone at once so nothing is shared again before it reloads.
   const clearBankSummary=()=>{
     setBank({accounts:[],pots:[],txns:[],potHist:[],link:{linked:false}});
-    bankPrefsRef.current=null;setBankPrefs(null);
+    bankPrefsRef.current=null;setBankPrefs(null);setFlex(null);
     const cur=bankSummaryRef.current;
     if(!user||!cur||(cur.by&&cur.by!==user.id))return;
     sendSummary(null,"cleared",null);
   };
   React.useEffect(()=>{
-    if(!user){setMfa({checked:false,level:null,hasFactor:false,factorId:null,need:false,skipped:false});setBank({accounts:[],pots:[],txns:[],potHist:[],link:null});setBankPrefs(null);setLinkSheet(null);return;}
+    if(!user){setMfa({checked:false,level:null,hasFactor:false,factorId:null,need:false,skipped:false});setBank({accounts:[],pots:[],txns:[],potHist:[],link:null});setBankPrefs(null);setFlex(null);setLinkSheet(null);return;}
     checkMfa();
   },[user,checkMfa]);
   React.useEffect(()=>{
@@ -7919,11 +7982,17 @@ const calcTimesheetTotals = days => {
 
   // Bills that vary (Lloyds, Ocean, Flex, Overdraft…) take this month's actual payment when their
   // amount is blank or £0, and keep up with it while it's still the figure Vaulted put in.
+  // Flex (v1.32.0): its coming months come from Monzo Flex (flexForecast) and replace what's typed,
+  // while the sums add up to Monzo's Flex balance; noted as Vaulted's, so each month's actual payment
+  // takes over when it's collected.
   useEffect(()=>{
     if(!bankMatch||!bankPrefs||dataLoading)return;
     const mk=bankMatch.mk;
     const fills=bankPrefs.fills||{};
     const noted={};
+    const fx=isOwner&&flex?flexForecast(flex.txns,flex.balance,new Date(nowTick)):null;
+    const nextMk=k=>{const [y,m]=k.split("-").map(Number);const d=new Date(y,m,1);return monthKeyOf(d.getFullYear(),d.getMonth()+1);};
+    const [fy0,fm0]=mk.split("-").map(Number),kd=new Date(fy0,fm0-2,1),keepFrom=monthKeyOf(kd.getFullYear(),kd.getMonth()+1);
     const fill=(list,prefix,shared)=>{
       let changed=false;
       const next=list.map(b=>{
@@ -7945,8 +8014,15 @@ const calcTimesheetTotals = days => {
           amounts={...amounts,[k]:val};
           mine={...(mine||fills[ref]||{}),[k]:val};
         }
+        if(fx&&fx.ok&&!shared&&(m.keys||[]).some(x=>x.endsWith("|flex"))){
+          for(let i=0,k=fx.from;i<4;i++,k=nextMk(k)){
+            const val=(fx.months[k]||0)/100,differs=Number(amounts[k]??NaN)!==val;
+            if(differs)amounts={...amounts,[k]:val};
+            if(differs||(mine||fills[ref]||{})[k]!==val)mine={...(mine||fills[ref]||{}),[k]:val};
+          }
+        }
         if(!mine)return b;
-        Object.keys(mine).sort().slice(0,-3).forEach(k=>{delete mine[k];});   // the last few months will do
+        Object.keys(mine).filter(k=>k<keepFrom).forEach(k=>{delete mine[k];});   // last month on will do
         noted[ref]=mine;changed=true;
         return {...b,amounts};
       });
@@ -11520,7 +11596,7 @@ const calcTimesheetTotals = days => {
                       </div>
                       <button onClick={()=>{haptic();setLinkQuery("");setLinkPick({ref,name:bill.name,shared:!isG,pence:isVariable(bill)?null:Math.round(amountOf(bill,nowMk)*100)});}} style={miniBtn}>{on?"Change":"Link"}</button>
                     </div>
-                    <div style={{fontSize:12.5,color:SUBTEXT,padding:"0 4px 14px",lineHeight:1.5}}>Ticks the bill off on the Budget tab once the payment goes out{isVariable(bill)?", and fills in a blank month's amount from it":""}.</div>
+                    <div style={{fontSize:12.5,color:SUBTEXT,padding:"0 4px 14px",lineHeight:1.5}}>Ticks the bill off on the Budget tab once the payment goes out{isVariable(bill)?", and fills in a blank month's amount from it":""}.{isG&&(m.keys||[]).some(k=>k.endsWith("|flex"))?" Its coming months come from Monzo Flex.":""}</div>
                   </>
                 );
               })()}
