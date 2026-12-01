@@ -968,7 +968,7 @@ function parseTierOverride(v) {
   if (typeof v === "object" && Number.isInteger(v.tierIdx)) return v.period === getCurrentPayPeriodKey() ? v.tierIdx : null;
   return null;
 }
-const APP_VERSION = "1.34.2";
+const APP_VERSION = "1.34.3";
 // What's new: after an update, a note of what's changed shows once on each phone (every version
 // since it was last opened; not on a new install), and again from Diag → App & Status.
 // Add an entry, newest first, with every update you'd notice. Each point is {b: bold start, t: the rest}.
@@ -977,6 +977,9 @@ const newsFor = (notes, isOwner) => notes
   .map(n => ({ ...n, items: n.items.filter(it => !it.owner || isOwner) }))
   .filter(n => n.items.length);
 const WHATS_NEW = [
+  { v: "1.34.3", date: "1 Dec 2026", items: [
+    { b: "Balances count down", t: " — on Move → Application, the balance owed on each credit bill goes down as its payments go out: as Monzo sees them for the car finance and Glyn's phone, and on the 1st of each month for Hollie's Creation. Typing a new balance starts again from there." },
+  ] },
   { v: "1.34.2", date: "1 Dec 2026", items: [
     { b: "Flex at £0", t: " — Flex counts as a credit card on Move → Application, so it's £0 a month too.", owner: true },
   ] },
@@ -1253,6 +1256,18 @@ const APP_CAT_RULES = [
 // Glyn's credit cards count as £0 a month on the Application, whatever the Budget says (v1.34.1);
 // Flex is one of them (v1.34.2).
 const APP_CARD_RE = /lloyds|\bocean\b|\bflex\b|capital one|barclaycard|\bamex\b|american express|credit card/i;
+// Application balances count down as payments go out (v1.34.3). For a bill Monzo can't see, one
+// payment comes off at the start of each month after the balance was typed (up to its end month).
+function monthStartsSince(fromIso, now, endKey) {
+  const from = new Date(fromIso);
+  if (isNaN(from.getTime())) return 0;
+  let n = 0;
+  for (let d = new Date(from.getFullYear(), from.getMonth() + 1, 1); d <= now && n < 600; d = new Date(d.getFullYear(), d.getMonth() + 1, 1)) {
+    if (endKey && monthKeyOf(d.getFullYear(), d.getMonth() + 1) > endKey) break;
+    n++;
+  }
+  return n;
+}
 const appCatOf = name => { const t = String(name || ""); for (const [k, re] of APP_CAT_RULES) if (re.test(t)) return k; return "other"; };
 // The last 12 payslips' totals for a mortgage application, which Glyn's phone shares on the Move tab:
 // gross, overtime (weekday and weekend), bonus, take-home (and the last 3 months' average), student
@@ -8089,6 +8104,34 @@ const calcTimesheetTotals = days => {
     for(const d of [cyc.start,lastDay]){const k=monthKeyOf(d.getFullYear(),d.getMonth()+1);if(!st[k])st[k]=statusIn(k);}
     return {byRef,groups,mk,potUnmatched:pots.unmatched,cyc:{start:cyc.start,next:cyc.next,st}};
   },[bank,bankPrefs,sharedBills,glynBills,nowTick]);
+  // Application balances count down as payments go out (v1.34.3): for each balance typed on a bill
+  // Monzo sees (a joint bill, or one of Glyn's own), his phone adds up the payments to its payee since
+  // then and shares the running total (move_plan.app.paid: {at, sum, n, last}), so Hollie's phone shows
+  // the same. Payments after "last" are added, so ones that leave the four months held still count.
+  useEffect(()=>{
+    if(!isOwner||!myId||!movePlan||moveMissing||dataLoading||!bankMatch)return;
+    const a=movePlan.app||{}, debts=a.debts||{}, paid=a.paid||{}, mine="p:"+myId+":";
+    const next={};let changed=false;
+    for(const [key,d] of Object.entries(debts)){
+      if(!d||d.bal==null||!d.at)continue;
+      const was=paid[key]&&paid[key].at===d.at?paid[key]:null;
+      const ref=key.startsWith("s:")?key:key.startsWith(mine)?"g:"+key.slice(mine.length):null;
+      const m=ref?bankMatch.byRef[ref]:null;
+      const keys=m&&m.kind==="tx"&&Array.isArray(m.keys)?m.keys:[];
+      if(!keys.length){if(was)next[key]=was;continue;}   // not one Monzo sees now: keep what's counted
+      const base=was||{at:d.at,sum:0,n:0,last:d.at};
+      const since=Date.parse(base.last);
+      const txs=[...new Map(keys.flatMap(k=>{const g=bankMatch.groups.get(k);return g&&!g.pot?g.txs:[];})
+        .filter(t=>txWhen(t).getTime()>since).map(t=>[t.tx_id,t])).values()];
+      if(!txs.length){next[key]=base;if(!was)changed=true;continue;}
+      next[key]={at:d.at,sum:Math.round((base.sum+txs.reduce((t,x)=>t-Number(x.amount),0)/100)*100)/100,n:base.n+txs.length,
+        last:new Date(Math.max(...txs.map(t=>txWhen(t).getTime()))).toISOString()};
+      changed=true;
+    }
+    if(Object.keys(paid).some(k=>!next[k]))changed=true;   // balances cleared or typed again
+    if(!changed)return;
+    savePlan(p=>({...p,app:{...(p.app||{}),paid:next}}));
+  });
   const nowMkBank=(()=>{const d=new Date(nowTick);return monthKeyOf(d.getFullYear(),d.getMonth()+1);})();
   // How a bill stands this month: live on the phone with the Monzo link, or, for shared bills,
   // what Glyn's phone last shared.
@@ -10503,7 +10546,7 @@ const calcTimesheetTotals = days => {
             const setPerson=(who,k,v)=>setApp(a=>{const all={...(a.people||{})},x={...(all[who]||{})},t=tidy(v);if(t)x[k]=t;else delete x[k];all[who]=x;return {...a,people:all};});
             const setDebt=(key,k,v)=>setApp(a=>{
               const all={...(a.debts||{})},x={...(all[key]||{})};
-              if(k==="bal"){const nv=numOrNull(v);if(nv==null)delete x.bal;else x.bal=Math.round(nv*100)/100;}
+              if(k==="bal"){const nv=numOrNull(v);if(nv==null){delete x.bal;delete x.at;}else{x.bal=Math.round(nv*100)/100;x.at=new Date().toISOString();}}
               else{const t=tidy(v);if(t)x[k]=t;else delete x[k];}
               if(Object.keys(x).length)all[key]=x;else delete all[key];
               return {...a,debts:all};
@@ -10548,6 +10591,16 @@ const calcTimesheetTotals = days => {
             // Credit commitments: the Budget's credit bills (balance and end typed once; Glyn's cards
             // and Flex at £0) and student loans taken from pay.
             const credit=rows.filter(r=>r.cat==="credit");
+            // What's left on a typed balance now: less the payments Monzo saw (Glyn's phone shares them), or
+            // for a bill it can't see, a payment at the start of each month since it was typed.
+            const paidLog=app.paid||{};
+            const leftOn=(r,debt)=>{
+              if(debt.bal==null||!debt.at)return null;
+              const p=paidLog[r.key], seen=!!(p&&p.at===debt.at);
+              const off=seen?Number(p.sum)||0:monthStartsSince(debt.at,new Date(),debt.ends||null)*r.amt;
+              return {now:Math.max(0,Math.round((Number(debt.bal)-off)*100)/100),off:Math.round(off*100)/100,seen};
+            };
+            const dayMonth=iso=>new Date(iso).toLocaleDateString("en-GB",{day:"numeric",month:"short"});
             const slGlyn=gp&&gp.months?Math.round(gp.sl/gp.months*100)/100:0;
             const slHollie=Math.round((Number(hp.sl)||0)*100)/100;
             const creditTotal=credit.reduce((t,r)=>t+r.amt,0)+slGlyn+slHollie;
@@ -10592,16 +10645,17 @@ const calcTimesheetTotals = days => {
               </>)}
 
               {mvCard("ap_credit","💳 Credit commitments",fmt(creditTotal)+" a month",<>
-                {credit.map(r=>{const debt=debts[r.key]||{};return(
+                {credit.map(r=>{const debt=debts[r.key]||{};const left=leftOn(r,debt);return(
                   <div key={r.key} style={{display:"flex",flexDirection:"column",gap:6,paddingBottom:10,borderBottom:"1px solid #1e2535"}}>
                     <div style={{display:"flex",justifyContent:"space-between",gap:8,fontSize:13.5}}>
                       <span style={{color:"#e8eaf0",fontWeight:700,minWidth:0}}>{r.name} <span style={{color:SUBTEXT,fontWeight:500,fontSize:12.5}}>· {whoTag(r)}</span></span>
                       <span style={{color:"#e8eaf0",fontWeight:700,flexShrink:0}}>{fmt(r.amt)}<span style={{color:SUBTEXT,fontWeight:500,fontSize:12}}> {r.v?"this month":"a month"}</span></span>
                     </div>
                     {!r.card&&<div style={grid2}>
-                      {fieldBox("Balance owed £",debt.bal,v=>setDebt(r.key,"bal",v),{ph:"0"})}
+                      {fieldBox("Balance owed £",left?left.now:debt.bal,v=>setDebt(r.key,"bal",v),{ph:"0"})}
                       {fieldBox("Ends",debt.ends,v=>setDebt(r.key,"ends",v),{type:"month"})}
                     </div>}
+                    {!r.card&&left&&left.off>0&&sub(fmt(left.off)+" paid off since "+dayMonth(debt.at)+(left.seen?"":" (taken off on the 1st of each month)"))}
                   </div>
                 );})}
                 {!credit.length&&<div style={note}>No credit bills in the Budget.</div>}
