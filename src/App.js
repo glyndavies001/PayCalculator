@@ -125,20 +125,27 @@ function getCurrentPayPeriodKey() {
   return payPeriodKeyForDate(new Date());
 }
 
+// The bonus no longer follows a pattern, so each pay period assumes a slightly low £200 until that
+// period's own payslip is in, which then gives the real figure (v1.33.0).
+const BONUS_ASSUMED = 200;
+const BONUS_RULE = 2;   // calc inputs saved before v1.33.0 carried the last payslip's bonus
+
 // When a saved set of Pay Calculator inputs belongs to a previous pay period,
-// reset the variable fields (OT, weekend OT, holiday) to 0 and recompute the
-// standard hours for the new period. Tier settings (bonus, allowance) carry
-// forward. Returns the original object unchanged if it is already current.
+// reset the variable fields (OT, weekend OT, holiday) to 0, recompute the standard
+// hours and go back to the assumed bonus. Returns the original object unchanged if
+// it is already current.
 function applyPeriodRollover(saved) {
   if (!saved) return saved;
   const currentKey = getCurrentPayPeriodKey();
-  if (saved.period === currentKey) return saved;
+  if (saved.period === currentKey) return saved.bonusRule === BONUS_RULE ? saved : { ...saved, bonus: BONUS_ASSUMED, bonusRule: BONUS_RULE };
   return {
     ...saved,
     stdHrs: getCurrentMonthHours(),
     otHrs: 0,
     weekendOtHrs: 0,
     holidayHrs: 0,
+    bonus: BONUS_ASSUMED,
+    bonusRule: BONUS_RULE,
     period: currentKey,
   };
 }
@@ -194,6 +201,46 @@ function getAllowanceForBonus(bonus) {
   const tier = PAY.bonusTiers.slice().reverse().find(t => bonus >= t.bonus && t.bonus > 0);
   return tier ? tier.allowance : 0;
 }
+
+// Performance allowance (v1.33.0). Each payslip's Messages say next month's extra hourly allowance
+// ("Your additional hourly allowance for December will be £0.80."), saved as nextAllowance; the
+// bonus no longer decides it. readAllowance tidies what the payslip reader returns: null if absent.
+function readAllowance(v) {
+  if (v == null || v === "") return null;
+  const n = parseFloat(String(v).replace(/[^0-9.]/g, ""));
+  return Number.isFinite(n) && n >= 0 && n <= 5 ? Math.round(n * 100) / 100 : null;
+}
+const saidAllowance = slip => slip && slip.nextAllowance != null && Number.isFinite(Number(slip.nextAllowance)) ? Number(slip.nextAllowance) : null;
+// What a payslip actually paid per hour: its Hourly Allowance lines over the hours paid at base rate
+// (regular and holiday), to the nearest 5p as the lines can be a few pence out. Null when the
+// payslip doesn't break it down (payslips before May 2026).
+function paidAllowanceRate(slip) {
+  if (!slip || !slip.month) return null;
+  const hrs = ((Number(slip.regularPay) || 0) + (Number(slip.holidayPay) || 0)) / getRateFor(slip.month).baseRate;
+  const paid = Number(slip.hourlyAllowance) || 0;
+  if (!(hrs >= 1) || !(paid > 0)) return null;
+  const r = Math.round(paid / hrs * 20) / 20;
+  return r <= 5 ? Math.round(r * 100) / 100 : null;
+}
+// The allowance for the month after a payslip: what its Messages said; if they didn't say, what
+// it paid; for payslips from before either was read, the tier its bonus used to set.
+function allowanceAfter(slip) {
+  if (!slip) return null;
+  const said = saidAllowance(slip);
+  if (said != null) return said;
+  const paid = paidAllowanceRate(slip);
+  return paid != null ? paid : getAllowanceForBonus(Number(slip.bonus) || 0);
+}
+// The allowance a payslip should have paid, for the payslip check: what the payslip before it said.
+// When that one didn't say, what this one paid, so the allowance alone is never flagged.
+function allowanceDue(slip, prevSlip) {
+  const said = saidAllowance(prevSlip);
+  if (said != null) return said;
+  const paid = paidAllowanceRate(slip);
+  return paid != null ? paid : getAllowanceForBonus(Number((prevSlip || slip).bonus) || 0);
+}
+// "2026-12" -> "Dec 2026": the payslip month for a pay period.
+const periodMonthLabel = key => { const [y, m] = String(key).split("-").map(Number); return MONTHS[m - 1] + " " + y; };
 
 function calcPay({ stdHrs, otHrs, weekendOtHrs, holidayHrs, bonus, perfAllowance, _allowanceOverride, _rateOverride, _slThreshold }) {
   const allowance = _allowanceOverride !== undefined
@@ -378,16 +425,16 @@ const db = {
     const { data, error } = await jwtRetry(() => supabase.from("payslips").select("*").eq("user_id", userId).order("date", { ascending: false }));
     reportDbError("getPayslips", error);
     if (error) return null; // null = fetch failed; [] = genuinely empty
-    return (data || []).map(r => ({ month: r.month, date: r.date, gross: r.gross, net: r.net, tax: r.tax, ni: r.ni, nest: r.nest, sl: r.sl, bonus: r.bonus, ot: r.ot, weekendOt: r.weekend_ot, holidayPay: r.holiday_pay, hourlyAllowance: r.hourly_allowance, regularPay: r.regular_pay, note: r.note }));
+    return (data || []).map(r => ({ month: r.month, date: r.date, gross: r.gross, net: r.net, tax: r.tax, ni: r.ni, nest: r.nest, sl: r.sl, bonus: r.bonus, ot: r.ot, weekendOt: r.weekend_ot, holidayPay: r.holiday_pay, hourlyAllowance: r.hourly_allowance, regularPay: r.regular_pay, note: r.note, nextAllowance: r.next_allowance == null ? null : Number(r.next_allowance) }));
   },
   async upsertPayslip(userId, p) {
-    const { error } = await supabase.from("payslips").upsert({ user_id: userId, month: p.month, date: p.date, gross: p.gross, net: p.net, tax: p.tax, ni: p.ni, nest: p.nest, sl: p.sl, bonus: p.bonus, ot: p.ot, weekend_ot: p.weekendOt || 0, holiday_pay: p.holidayPay || 0, hourly_allowance: p.hourlyAllowance || 0, regular_pay: p.regularPay || 0, note: p.note || null }, { onConflict: "user_id,month" });
+    const { error } = await supabase.from("payslips").upsert({ user_id: userId, month: p.month, date: p.date, gross: p.gross, net: p.net, tax: p.tax, ni: p.ni, nest: p.nest, sl: p.sl, bonus: p.bonus, ot: p.ot, weekend_ot: p.weekendOt || 0, holiday_pay: p.holidayPay || 0, hourly_allowance: p.hourlyAllowance || 0, regular_pay: p.regularPay || 0, note: p.note || null, next_allowance: p.nextAllowance ?? null }, { onConflict: "user_id,month" });
     reportDbError("upsertPayslip", error);
   },
   // Many payslips in one request (used by restore).
   async upsertPayslips(userId, list) {
     if (!list.length) return;
-    const rows = list.map(p => ({ user_id: userId, month: p.month, date: p.date, gross: p.gross, net: p.net, tax: p.tax, ni: p.ni, nest: p.nest, sl: p.sl, bonus: p.bonus, ot: p.ot, weekend_ot: p.weekendOt || 0, holiday_pay: p.holidayPay || 0, hourly_allowance: p.hourlyAllowance || 0, regular_pay: p.regularPay || 0, note: p.note || null }));
+    const rows = list.map(p => ({ user_id: userId, month: p.month, date: p.date, gross: p.gross, net: p.net, tax: p.tax, ni: p.ni, nest: p.nest, sl: p.sl, bonus: p.bonus, ot: p.ot, weekend_ot: p.weekendOt || 0, holiday_pay: p.holidayPay || 0, hourly_allowance: p.hourlyAllowance || 0, regular_pay: p.regularPay || 0, note: p.note || null, next_allowance: p.nextAllowance ?? null }));
     const { error } = await supabase.from("payslips").upsert(rows, { onConflict: "user_id,month" });
     reportDbError("upsertPayslips", error);
   },
@@ -835,6 +882,7 @@ function addPayslip(main, extra) {
   for (const k of SLIP_SUMS) out[k] = (slipPence(main[k]) + slipPence(extra[k])) / 100;
   const line = "Extra payrun" + (extra.date ? " paid " + extra.date : "") + ": " + fmtS(extra.gross) + " gross, " + fmtS(extra.net) + " net";
   out.note = main.note ? main.note + "\n" + line : line;
+  if (saidAllowance(out) == null && saidAllowance(extra) != null) out.nextAllowance = saidAllowance(extra);
   return out;
 }
 // Category colours. Stored on the category object itself (cats/glynCats are JSON,
@@ -919,7 +967,7 @@ function parseTierOverride(v) {
   if (typeof v === "object" && Number.isInteger(v.tierIdx)) return v.period === getCurrentPayPeriodKey() ? v.tierIdx : null;
   return null;
 }
-const APP_VERSION = "1.32.0";
+const APP_VERSION = "1.33.0";
 // What's new: after an update, a note of what's changed shows once on each phone (every version
 // since it was last opened; not on a new install), and again from Diag → App & Status.
 // Add an entry, newest first, with every update you'd notice. Each point is {b: bold start, t: the rest}.
@@ -928,6 +976,10 @@ const newsFor = (notes, isOwner) => notes
   .map(n => ({ ...n, items: n.items.filter(it => !it.owner || isOwner) }))
   .filter(n => n.items.length);
 const WHATS_NEW = [
+  { v: "1.33.0", date: "1 Dec 2026", items: [
+    { b: "Bonus: £200 assumed", t: " — the bonus varies too much to predict, so each pay period assumes £200 until its payslip is in, then uses the payslip's figure. The payslip check always uses the bonus actually paid.", owner: true },
+    { b: "Allowance from your payslip", t: " — next month's hourly allowance now comes from your payslip's messages (+£0.80/hr for December), not from the bonus. November's payslip is no longer flagged for it.", owner: true },
+  ] },
   { v: "1.32.0", date: "1 Dec 2026", items: [
     { b: "Flex in your Budget", t: " — Flex's coming months now fill in from Monzo and keep up to date as you spend: purchases over £100 over 3 months, smaller ones in full.", owner: true },
   ] },
@@ -1265,13 +1317,6 @@ function StatRow({label,value,color,last}) {
       <span style={{fontSize:13.5,fontWeight:700,color:color||"#e8eaf0"}}>{value}</span>
     </div>
   );
-}
-
-// The allowance is entirely determined by the tier bonus -- they're linked.
-// So inferring perfAllowance just means checking if a bonus was paid.
-function inferPerfAllowance(r) {
-  if (typeof r.perfAllowance === "boolean") return r.perfAllowance;
-  return (r.bonus || 0) > 0;
 }
 
 // Chart month labels: "Apr 25" rather than "Apr 2025", about five along the bottom, so they don't run into each other.
@@ -5517,7 +5562,7 @@ export default function App() {
   const [glynBillTags,setGlynBillTags]=useState({}); // {billId:[tag,...]} personal bills
   const [glynCats,setGlynCats]=useState(()=>load(SK.glynCats,[]));
   const [glynBillCats,setGlynBillCats]=useState(()=>load(SK.glynBillCats,{}));
-  const defCalc={stdHrs:getCurrentMonthHours(),otHrs:0,weekendOtHrs:0,holidayHrs:0,bonus:240,perfAllowance:true,period:getCurrentPayPeriodKey()};
+  const defCalc={stdHrs:getCurrentMonthHours(),otHrs:0,weekendOtHrs:0,holidayHrs:0,bonus:BONUS_ASSUMED,bonusRule:BONUS_RULE,perfAllowance:true,period:getCurrentPayPeriodKey()};
   const [ci,setCi]=useState(defCalc);
   const [editSh,setEditSh]=useState(null);
   const [editGl,setEditGl]=useState(null);
@@ -6530,23 +6575,17 @@ export default function App() {
     return { stdHrs, otHrs, weekendOtHrs, holidayHrs: hol, complete: seen.size >= periodDays };
   };
 
-  const CHECK_VERSION = 2;   // checks saved before this are re-run once with the corrected model
+  const CHECK_VERSION = 3;   // checks saved before this are re-run once with the current model (3: allowance from payslip messages)
   const checkDiscrepancy = async (tsEntry, hist, allTs, opts = {}) => {
     if (!tsEntry || !tsEntry.month) return;
     const payslip = hist.find(h => h.month === tsEntry.month);
     if (!payslip) return; // payslip not yet uploaded -- will recheck when payslip arrives
 
-    // The hourly allowance is paid at last month's tier (the previous payslip's bonus)
-    const tierFor = bonus => {
-      for (let i = PAY.bonusTiers.length - 1; i >= 0; i--) {
-        if ((bonus || 0) >= PAY.bonusTiers[i].bonus && PAY.bonusTiers[i].bonus > 0) return i;
-      }
-      return 0;
-    };
+    // The hourly allowance this payslip should pay: what the payslip before it said it would be.
     const [pmo, pyr] = tsEntry.month.split(" ");
     const prevDate = new Date(Number(pyr), MONTHS.indexOf(pmo) - 1, 1);
     const prevSlip = hist.find(h => h.month === MONTHS[prevDate.getMonth()] + " " + prevDate.getFullYear());
-    const allowance = PAY.bonusTiers[tierFor(prevSlip ? prevSlip.bonus : payslip.bonus)].allowance;
+    const allowance = allowanceDue(payslip, prevSlip);
     // Use historical rates for retroactive accuracy
     const rateConfig = (typeof getRateFor === "function") ? getRateFor(tsEntry.month) : null;
     const days = [...(tsEntry.days || []), ...((allTs || []).filter(t => t !== tsEntry).flatMap(t => t.days || []))];
@@ -6851,17 +6890,22 @@ export default function App() {
   const incomeNow=scheduledBills.filter(b=>b.scope==="income"&&b.owner===myId&&schedActive(b)).reduce((s,b)=>s+(Number(b.total)||0),0);
   const totalOut=shGlyn+glOnly;
 
-  // Effective tier: must be computed before cr
-  const effectiveTierIdx=useMemo(()=>{
-    if(tierOverride!==null) return tierOverride;
-    if(!latest) return 0;
-    const bonus=latest.bonus||0;
-    for(let i=PAY.bonusTiers.length-1;i>=0;i--){
-      if(bonus>=PAY.bonusTiers[i].bonus&&PAY.bonusTiers[i].bonus>0) return i;
-    }
-    return 0;
-  },[tierOverride,latest]);
-  const effectiveAllowance=PAY.bonusTiers[effectiveTierIdx].allowance;
+  // This pay period's own payslip, once it's in (it can come a few days before the period ends).
+  const payKeyNow=getCurrentPayPeriodKey();
+  const slipNow=useMemo(()=>history.find(h=>h.month===periodMonthLabel(payKeyNow))||null,[history,payKeyNow]);
+  // The Pay Calc's bonus without a figure of your own: that payslip's, or the £200 assumed until it's in.
+  const bonusAuto=slipNow?Number(slipNow.bonus)||0:BONUS_ASSUMED;
+  // This pay period's hourly allowance (must be computed before cr): what its payslip paid once
+  // that's in, otherwise what the last payslip said it would be (v1.33.0).
+  const autoAllowance=useMemo(()=>{
+    const paid=slipNow?paidAllowanceRate(slipNow):null;
+    if(paid!=null)return {value:paid,note:"Paid on your "+slipNow.month+" payslip"};
+    const last=sortH(history.filter(h=>h!==slipNow)).slice(-1)[0];
+    if(!last)return {value:null,note:""};
+    return {value:allowanceAfter(last),note:(saidAllowance(last)!=null?"From":"Going by")+" your "+last.month+" payslip"};
+  },[history,slipNow]);
+  const overrideTier=tierOverride!==null?PAY.bonusTiers[tierOverride]:null;
+  const effectiveAllowance=overrideTier?overrideTier.allowance:autoAllowance.value!=null?autoAllowance.value:0;
 
   // Shortfall absorption: if actual weekday hours in the period are below contracted
   // (working days × 8.25), absorb the deficit from weekday OT first, then weekend OT,
@@ -7017,7 +7061,7 @@ export default function App() {
   // Whoever is signed in: their own net, and their surplus for the month in view.
   const viewerNet=isOwner?cr.net:hollieCalc.net;
   // A pay period's pay without overtime (yr, m = the month its period ends): contracted
-  // hours at the current bonus tier. Hollie's base pay is flat, so hers is constant.
+  // hours at the current allowance and bonus. Hollie's base pay is flat, so hers is constant.
   const baselineNetFor=(yr,m)=>isOwner
     ? calcPay({stdHrs:monthHoursFor(yr,m),otHrs:0,weekendOtHrs:0,holidayHrs:0,
         bonus:ci.bonus,perfAllowance:ci.perfAllowance,_allowanceOverride:effectiveAllowance}).net
@@ -7243,7 +7287,7 @@ export default function App() {
           const b64=await new Promise((res,rej)=>{const r=new FileReader();r.onload=()=>res(r.result.split(",")[1]);r.onerror=rej;r.readAsDataURL(file);});
           const {data}=await askClaude({...AI_READ,max_tokens:2000,messages:[{role:"user",content:[
               {type:"document",source:{type:"base64",media_type:"application/pdf",data:b64}},
-              {type:"text",text:'Extract payslip data. Return ONLY valid JSON with this exact shape:\n{"month":"Mon YYYY","date":"DD/MM/YYYY","gross":0.00,"net":0.00,"tax":0.00,"ni":0.00,"nest":0.00,"sl":0.00,"bonus":0.00,"ot":0.00,"weekendOt":0.00,"holidayPay":0.00,"hourlyAllowance":0.00,"regularPay":0.00}\n\nField definitions:\n- month: payment month/year (e.g. "May 2026")\n- date: payment date as DD/MM/YYYY\n- gross: TOTAL gross pay (sum of all earnings)\n- net: net pay (gross minus all deductions)\n- tax: PAYE total\n- ni: Employee National Insurance Contribution\n- nest: NEST pension contribution\n- sl: Student Loan deduction\n- bonus: Performance Bonus line only\n- ot: Overtime line ONLY (not weekend hours, not holiday pay)\n- weekendOt: Weekend Hours line (£ amount)\n- holidayPay: SUM of all "Holiday" earning lines (could be multiple, may include "Holiday (Contracted Staff YYYY)")\n- hourlyAllowance: SUM of all "Hourly Allowance" lines including any with brackets like "Hourly Allowance (Hols)"\n- regularPay: Regular Hours line (£ amount only)\nAmounts printed as negative (reversals or adjustments) stay negative.\nIf a field is not present, use 0.00. Return JSON only, no markdown, no explanation.'}
+              {type:"text",text:'Extract payslip data. Return ONLY valid JSON with this exact shape:\n{"month":"Mon YYYY","date":"DD/MM/YYYY","gross":0.00,"net":0.00,"tax":0.00,"ni":0.00,"nest":0.00,"sl":0.00,"bonus":0.00,"ot":0.00,"weekendOt":0.00,"holidayPay":0.00,"hourlyAllowance":0.00,"regularPay":0.00,"nextAllowance":null}\n\nField definitions:\n- month: payment month/year (e.g. "May 2026")\n- date: payment date as DD/MM/YYYY\n- gross: TOTAL gross pay (sum of all earnings)\n- net: net pay (gross minus all deductions)\n- tax: PAYE total\n- ni: Employee National Insurance Contribution\n- nest: NEST pension contribution\n- sl: Student Loan deduction\n- bonus: Performance Bonus line only\n- ot: Overtime line ONLY (not weekend hours, not holiday pay)\n- weekendOt: Weekend Hours line (£ amount)\n- holidayPay: SUM of all "Holiday" earning lines (could be multiple, may include "Holiday (Contracted Staff YYYY)")\n- hourlyAllowance: SUM of all "Hourly Allowance" lines including any with brackets like "Hourly Allowance (Hols)"\n- regularPay: Regular Hours line (£ amount only)\n- nextAllowance: from the MESSAGES section, the £ amount in "Your additional hourly allowance for <month> will be £X" (e.g. 0.80), as a number. null if there is no such message.\nAmounts printed as negative (reversals or adjustments) stay negative.\nIf a field is not present, use 0.00 (nextAllowance: null). Return JSON only, no markdown, no explanation.'}
             ]}]},"payslip");
           const rawText = aiText(data);
           let parsed;
@@ -7253,13 +7297,23 @@ export default function App() {
           if(!month) throw new Error("Couldn't read the payslip month ("+String(parsed.month||"blank")+")");
           parsed.month=month;
           ["gross","net","tax","ni","nest","sl","bonus","ot","weekendOt","holidayPay","hourlyAllowance","regularPay"].forEach(k=>{parsed[k]=Number(parsed[k])||0;});
-          // Allowance is active whenever a performance bonus was paid (they're the same tier)
-          parsed.perfAllowance = (parsed.bonus || 0) > 0;
+          // Next month's hourly allowance, from the payslip's Messages (null when it doesn't say).
+          parsed.nextAllowance = readAllowance(parsed.nextAllowance);
           // A month that already has a payslip: an extra payrun goes on top, a corrected one replaces it.
           let slip=parsed, extra=false;
           const saved=have.get(month);
           if (saved) {
-            if (samePayslip(saved, parsed)) { results.push({ok:true,parsed:saved,same:true}); continue; }
+            if (samePayslip(saved, parsed)) {
+              // The same payslip again: keep next month's allowance if it's only now been read.
+              if (saidAllowance(saved) == null && parsed.nextAllowance != null) {
+                const upd = { ...saved, nextAllowance: parsed.nextAllowance };
+                if (user) { try { await trackSave(db.upsertPayslip(user.id, upd)); } catch(dbErr) { console.error("Supabase save failed:", dbErr); } }
+                have.set(month, upd);
+                successful.push(upd);
+                results.push({ok:true,parsed:upd,same:true,allowance:true});
+              } else results.push({ok:true,parsed:saved,same:true});
+              continue;
+            }
             setUploadProgress(`${month} already has a payslip`);
             const choice=await askSlip(saved, parsed);
             if (choice==="add") { slip=addPayslip(saved, parsed); extra=true; }
@@ -7289,9 +7343,10 @@ export default function App() {
             successful.forEach(p=>{const exists=h.find(x=>x.month===p.month);h=exists?h.map(x=>x.month===p.month?p:x):[...h,p];});
             return sortH(h);
           });
-          // The Pay Calc's bonus comes from the latest payslip, never from an extra payrun.
-          const last=mains[mains.length-1];
-          if (last) setCMany({ bonus: last.bonus, perfAllowance: last.perfAllowance });
+          // The Pay Calc's bonus is assumed (£200) until this pay period's own payslip is in; then it's
+          // that payslip's (never an extra payrun's). Payslips for earlier periods leave it alone.
+          const own=mains.find(p=>p.month===periodMonthLabel(getCurrentPayPeriodKey()));
+          if (own) setCMany({ bonus: Number(own.bonus)||0 });
           // A payslip means a pay period has closed. If the accumulator still holds a
           // previous period's hours, reset it and clear the calculator now.
           if (shouldResetTimesheet(accumulatedRef.current.lastUpload)) {
@@ -7716,7 +7771,7 @@ export default function App() {
     if(d.gifts)await restoreGifts(d.gifts);
     if(d.scheduledBills)await restoreScheduledBills(d.scheduledBills);
     restoreCats(d);
-    if(d.calcInputs){setCi(d.calcInputs);if(user)trackSave(db.saveAppSettings(user.id,{calc_inputs:d.calcInputs}));}
+    if(d.calcInputs){const c=applyPeriodRollover(d.calcInputs);setCi(c);if(user)trackSave(db.saveAppSettings(user.id,{calc_inputs:c}));}
     if(d.notes)updNotes(d.notes);
     if(d.leaveLogs)await restoreLeaveLogs(d.leaveLogs);
     if(d.leaveSettings&&user){setLeaveSettings(d.leaveSettings);trackSave(db.saveLeaveSettings(user.id,d.leaveSettings));}
@@ -8220,14 +8275,14 @@ const calcTimesheetTotals = days => {
     let est=null;
     try{
       // The same model as the payslip check: that month's paid hours from the timesheets, the
-      // allowance at the previous payslip's tier, and the Pay Calc's bonus.
+      // allowance the previous payslip said, and the Pay Calc's bonus (£200 until the payslip's in).
       const y=p.payday.getFullYear(),mi=p.payday.getMonth();
       const hrs=payrollHours([...monthlyTs.flatMap(t=>t.days||[]),...(accumulated.days||[])],payMonth);
       const prev=new Date(y,mi-1,1);
       const prevSlip=history.find(h=>h.month===MONTHS[prev.getMonth()]+" "+prev.getFullYear());
       const rate=getRateFor(payMonth);
       const e=calcPay({...hrs,bonus:Number(ci.bonus)||0,
-        _allowanceOverride:prevSlip?getAllowanceForBonus(prevSlip.bonus||0):effectiveAllowance,
+        _allowanceOverride:prevSlip?allowanceAfter(prevSlip):effectiveAllowance,
         _rateOverride:{baseRate:rate.baseRate,otRate:rate.otRate,weekendOtRate:rate.weekendOtRate},
         _slThreshold:slThresholdFor(new Date(y,mi,28))});
       est={net:Math.round(e.net*100)/100,complete:hrs.complete};
@@ -9190,33 +9245,38 @@ const calcTimesheetTotals = days => {
                 </div>
               </div>
               <div style={{marginBottom:10}}>
-                <label style={{fontSize:12.5,color:SUBTEXT,display:"block",marginBottom:5}}>Performance Bonus</label>
-                <div style={{display:"flex",gap:6,flexWrap:"wrap",marginBottom:6}}>
-                  {PAY.bonusTiers.map(t=>(
-                    <button key={t.bonus} onClick={()=>setC("bonus",t.bonus)} style={{
-                      background:ci.bonus===t.bonus?"#4a9eff":"#1e2535",color:ci.bonus===t.bonus?"#fff":SUBTEXT,
-                      border:"1px solid "+(ci.bonus===t.bonus?"#4a9eff":"#2a3050"),borderRadius:6,padding:"5px 10px",fontSize:12.5,fontWeight:600,cursor:"pointer"
-                    }}>{t.bonus===0?"None":fmt(t.bonus)}</button>
-                  ))}
-                </div>
+                <label style={{fontSize:12.5,color:SUBTEXT,display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:5}}>
+                  <span>Performance Bonus</span>
+                  {Number(ci.bonus)!==bonusAuto&&(
+                    <button onClick={()=>setC("bonus",bonusAuto)} style={{background:"none",border:"none",color:SUBTEXT,fontSize:12.5,cursor:"pointer",textDecoration:"underline",padding:0}}>
+                      Reset to £{bonusAuto}
+                    </button>
+                  )}
+                </label>
                 <input type="number" value={ci.bonus} onChange={e=>setC("bonus",parseFloat(e.target.value)||0)} style={numI}/>
+                <div style={{fontSize:12,color:SUBTEXT,marginTop:5,lineHeight:1.5}}>
+                  {Number(ci.bonus)!==bonusAuto
+                    ?"Your own figure, for this pay period."
+                    :slipNow
+                      ?"From your "+slipNow.month+" payslip."
+                      :"Assumed: a slight low-ball, as the bonus varies. This pay period's payslip gives the real figure."}
+                </div>
               </div>
               <div style={{marginTop:4}}>
-                <label style={{fontSize:13.5,color:SUBTEXT,display:"block",marginBottom:8}}>Performance Tier</label>
+                <label style={{fontSize:13.5,color:SUBTEXT,display:"block",marginBottom:8}}>Hourly Allowance</label>
                 <div style={{display:"grid",gridTemplateColumns:"repeat(3,1fr)",gap:6,marginBottom:8}}>
                   {PAY.bonusTiers.map((tier,i)=>{
-                    const isActive=effectiveTierIdx===i;
-                    const isAuto=tierOverride===null&&isActive;
+                    const isActive=Math.abs(tier.allowance-effectiveAllowance)<0.005;
+                    const isAuto=autoAllowance.value!=null&&Math.abs(tier.allowance-autoAllowance.value)<0.005;
                     const colors=[SUBTEXT,"#4a9eff","#7c6fff","#c84aff","#ffb84a","#00c88c"];
                     return(
-                      <button key={i} onClick={()=>saveTierOverride(tierOverride===i&&i===effectiveTierIdx?null:i)} style={{
+                      <button key={i} onClick={()=>saveTierOverride(isAuto||tierOverride===i?null:i)} style={{
                         background:isActive?colors[i]+"22":"#1e2535",
                         border:"1px solid "+(isActive?colors[i]:"#2a3050"),
                         borderRadius:8,padding:"8px 4px",cursor:"pointer",textAlign:"center"
                       }}>
-                        <div style={{fontSize:12.5,fontWeight:700,color:isActive?colors[i]:SUBTEXT}}>{tier.label}</div>
-                        <div style={{fontSize:12,color:isActive?colors[i]:SUBTEXT,marginTop:2}}>+£{tier.allowance.toFixed(2)}/hr</div>
-                        {isAuto&&<div style={{fontSize:11.5,color:colors[i],marginTop:2,opacity:0.8}}>auto</div>}
+                        <div style={{fontSize:13,fontWeight:700,color:isActive?colors[i]:SUBTEXT}}>+£{tier.allowance.toFixed(2)}/hr</div>
+                        {isAuto&&<div style={{fontSize:11.5,color:isActive?colors[i]:SUBTEXT,marginTop:2,opacity:0.8}}>payslip</div>}
                       </button>
                     );
                   })}
@@ -9229,9 +9289,9 @@ const calcTimesheetTotals = days => {
                     </button>
                   )}
                 </div>
-                {tierOverride!==null&&(
-                  <div style={{fontSize:12.5,color:"#ffb84a",marginTop:6}}>⚠ Manual override active -- resets next month</div>
-                )}
+                {tierOverride!==null
+                  ?<div style={{fontSize:12.5,color:"#ffb84a",marginTop:6}}>⚠ Manual override active -- resets next month</div>
+                  :autoAllowance.note&&<div style={{fontSize:12,color:SUBTEXT,marginTop:6}}>{autoAllowance.note}.</div>}
               </div>
             </div>
             <div style={card}>
@@ -9303,7 +9363,7 @@ const calcTimesheetTotals = days => {
               <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:8,marginBottom:10}}>
                 {[
                   {label:"Base Rate",  value:"£"+PAY.baseRate+"/hr",      sub:"Standard hours",    accent:"#4a9eff"},
-                  {label:"OTE Rate",   value:"£"+(PAY.baseRate+effectiveAllowance).toFixed(2)+"/hr", sub:"base + tier allowance", accent:"#00c88c"},
+                  {label:"OTE Rate",   value:"£"+(PAY.baseRate+effectiveAllowance).toFixed(2)+"/hr", sub:"base + allowance", accent:"#00c88c"},
                   {label:"Overtime",   value:"£"+PAY.otRate+"/hr",         sub:"Weekday OT",        accent:"#4affd4"},
                   {label:"Weekend OT", value:"£"+PAY.weekendOtRate+"/hr",  sub:"Weekend OT",        accent:"#ffb84a"},
                 ].map(k=>(
@@ -9454,13 +9514,13 @@ const calcTimesheetTotals = days => {
             <p style={{fontSize:12,color:SUBTEXT,textAlign:"center",marginTop:4,marginBottom:12}}>Tap a row to expand full detail - add notes or delete</p>
 
             {latest&&(()=>{
-              const active = inferPerfAllowance(latest);
-              const allowanceRate = getAllowanceForBonus(latest.bonus||0);
+              const allowanceRate = allowanceAfter(latest);
+              const said = saidAllowance(latest)!=null;
+              const active = allowanceRate>0;
               const [mo,yr] = latest.month.split(" ");
               const moIdx = MONTHS.indexOf(mo);
               const nextMo = MONTHS[(moIdx+1)%12];
               const nextYr = moIdx===11 ? parseInt(yr)+1 : parseInt(yr);
-              const tier = PAY.bonusTiers.slice().reverse().find(t=>(latest.bonus||0)>=t.bonus&&t.bonus>0)||PAY.bonusTiers[0];
               return(
                 <div style={{marginTop:12,background:active?"#0a1a10":"#1a0f0a",border:"1px solid "+(active?"#00c88c":"#ff8c4a"),borderRadius:12,padding:"14px 16px"}}>
                   <div style={{display:"flex",alignItems:"center",gap:8,marginBottom:6}}>
@@ -9470,17 +9530,11 @@ const calcTimesheetTotals = days => {
                     </span>
                   </div>
                   <div style={{fontSize:13,color:SUBTEXT,lineHeight:1.7}}>
-                    Your <span style={{color:"#e8eaf0",fontWeight:600}}>{latest.month}</span> payslip shows a <span style={{color:"#c84aff",fontWeight:700}}>{fmt(latest.bonus||0)}</span> bonus
-                    {" "}(<span style={{color:"#e8eaf0"}}>{tier.label} - {tier.range}</span>).
-                    {active
-                      ? <> The <span style={{color:"#00c88c",fontWeight:700}}>+£{allowanceRate.toFixed(2)}/hr</span> allowance will apply to every hour worked in <span style={{color:"#e8eaf0",fontWeight:600}}>{nextMo} {nextYr}</span>. Pay Calc updated.</>
-                      : <> No performance allowance applies for <span style={{color:"#e8eaf0",fontWeight:600}}>{nextMo} {nextYr}</span> -- a bonus is needed to unlock the hourly allowance.</>
+                    {said
+                      ? <>Your <span style={{color:"#e8eaf0",fontWeight:600}}>{latest.month}</span> payslip says the allowance for <span style={{color:"#e8eaf0",fontWeight:600}}>{nextMo} {nextYr}</span> will be <span style={{color:active?"#00c88c":"#ff8c4a",fontWeight:700}}>+£{allowanceRate.toFixed(2)}/hr</span> on every hour. Pay Calc uses it.</>
+                      : <>Your <span style={{color:"#e8eaf0",fontWeight:600}}>{latest.month}</span> payslip doesn't say next month's allowance, so Pay Calc assumes <span style={{color:active?"#00c88c":"#ff8c4a",fontWeight:700}}>+£{allowanceRate.toFixed(2)}/hr</span> for <span style={{color:"#e8eaf0",fontWeight:600}}>{nextMo} {nextYr}</span>. Upload the payslip again to read its messages.</>
                     }
                   </div>
-                  <button onClick={()=>setC("perfAllowance",!ci.perfAllowance)}
-                    style={{marginTop:10,background:"#1e2535",border:"1px solid #2a3050",borderRadius:8,color:SUBTEXT,fontSize:13,padding:"7px 14px",cursor:"pointer"}}>
-                    Override in Pay Calc: mark as {ci.perfAllowance?"inactive":"active"}
-                  </button>
                 </div>
               );
             })()}
@@ -10985,7 +11039,7 @@ const calcTimesheetTotals = days => {
                 {multiResults.map((r,i)=>(
                   <div key={i} style={{padding:"8px 10px",borderRadius:6,marginBottom:6,background:r.ok?"#0a1a10":"#2a0f15",border:"1px solid "+(r.ok?"#1a4030":"#5a1a2a"),fontSize:13}}>
                     {r.ok
-                      ?<div style={{display:"flex",justifyContent:"space-between",gap:8}}><span style={{color:"#00c88c",fontWeight:600}}>{r.parsed.month}{r.extra?" · extra payrun":""}</span><span style={{color:SUBTEXT,textAlign:"right"}}>{r.same?"Already saved":r.extra?`${fmtPlus(r.extra.gross)} gross · ${fmtPlus(r.extra.net)} net added`:`Gross ${fmt(r.parsed.gross)} · Net ${fmt(r.parsed.net)}`}</span></div>
+                      ?<div style={{display:"flex",justifyContent:"space-between",gap:8}}><span style={{color:"#00c88c",fontWeight:600}}>{r.parsed.month}{r.extra?" · extra payrun":""}</span><span style={{color:SUBTEXT,textAlign:"right"}}>{r.same?(r.allowance?"Already saved · allowance read":"Already saved"):r.extra?`${fmtPlus(r.extra.gross)} gross · ${fmtPlus(r.extra.net)} net added`:`Gross ${fmt(r.parsed.gross)} · Net ${fmt(r.parsed.net)}`}</span></div>
                       :<div style={{color:"#ff6b8a"}}>⚠ {r.name} — {r.err}</div>
                     }
                   </div>
