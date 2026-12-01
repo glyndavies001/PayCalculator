@@ -374,6 +374,7 @@ const SK = {
   seenVersion:  "vaulted_seen_version",  // the version whose What's new this phone has seen
   aiNotice:     "vaulted_ai_notice",     // the Claude credit reminder hidden on this phone, and until when
   energyTab:    "vaulted_energy_tab",    // Energy: the Electricity or Gas tab last used on this phone
+  moveTab:      "vaulted_move_tab",      // Move: the Plan or Application tab last used on this phone
   energyRates:  "vaulted_energy_rates",  // Home's Energy tile: the unit rates from the energy function, for a day
   shortSeen:    "vaulted_short_seen",    // Home: the joint account short alert hidden till payday {id, payday, amount}
   policySeen:   "vaulted_policy_seen",   // Home: policies to sort already dismissed ("id:end_date")
@@ -967,7 +968,7 @@ function parseTierOverride(v) {
   if (typeof v === "object" && Number.isInteger(v.tierIdx)) return v.period === getCurrentPayPeriodKey() ? v.tierIdx : null;
   return null;
 }
-const APP_VERSION = "1.33.2";
+const APP_VERSION = "1.34.0";
 // What's new: after an update, a note of what's changed shows once on each phone (every version
 // since it was last opened; not on a new install), and again from Diag → App & Status.
 // Add an entry, newest first, with every update you'd notice. Each point is {b: bold start, t: the rest}.
@@ -976,6 +977,10 @@ const newsFor = (notes, isOwner) => notes
   .map(n => ({ ...n, items: n.items.filter(it => !it.owner || isOwner) }))
   .filter(n => n.items.length);
 const WHATS_NEW = [
+  { v: "1.34.0", date: "1 Dec 2026", items: [
+    { b: "Mortgage application", t: " — Move has a new Application tab with the answers lenders ask for: income for you both, credit commitments, monthly household spending in their groups, your current mortgage and the new one. Type employers, balances and end dates in once; you both see the same page." },
+    { b: "Payslips folded away", t: " — the list of payslips opens with a tap, so Pay over time and On Track are right below it.", owner: true },
+  ] },
   { v: "1.33.2", date: "1 Dec 2026", items: [
     { b: "Headroom isn't a bill", t: " — the Bills pot's top-up is checked against the real bills only, so Bills Headroom no longer makes it look short." },
   ] },
@@ -1206,6 +1211,54 @@ const MOVE_BUCKETS = [
 // Average net over the payslips from the last 12 months. "noOt" strips overtime and
 // weekend pay back out at the marginal rate (4% pension, then 20% tax, 8% NI and 9%
 // student loan when it applied that month) - an estimate, since OT is upside.
+// Mortgage application (Move → Application, v1.34.0): the groups lenders ask about, and which one a
+// bill goes in by its name until it's moved by hand. "credit" lists under Credit commitments, "home"
+// is the current mortgage, "none" isn't spending (savings, headroom). The first that matches wins.
+const APP_CATS = [
+  { k: "council",   l: "Council tax",             e: "🏛️" },
+  { k: "energy",    l: "Gas & electricity",       e: "⚡" },
+  { k: "water",     l: "Water",                   e: "💧" },
+  { k: "comms",     l: "Phone, broadband & TV",   e: "📱" },
+  { k: "insurance", l: "Insurance",               e: "🛡️" },
+  { k: "food",      l: "Food & household",        e: "🛒" },
+  { k: "car",       l: "Car running & travel",    e: "⛽" },
+  { k: "pets",      l: "Pets",                    e: "🐾" },
+  { k: "subs",      l: "Subscriptions & leisure", e: "🎬" },
+  { k: "other",     l: "Other",                   e: "📦" },
+  { k: "credit",    l: "Credit commitments",      e: "💳" },
+  { k: "home",      l: "Current mortgage",        e: "🏠" },
+  { k: "none",      l: "Not spending",            e: "➖" },
+];
+const APP_SPEND = APP_CATS.filter(c => !["credit", "home", "none"].includes(c.k)).map(c => c.k);
+const APP_CAT_RULES = [
+  ["none", /head\s*room|buffer|saving|\bisa\b|invest|seccl|pension/i],
+  ["home", /mortgage|\brent\b/i],
+  ["credit", /financ|loan|\bflex\b|lloyds|ocean|capital one|\bcreation\b|barclaycard|credit card|overdraft|klarna|paypal|\bamex\b|american express|clearpay|barclays phone/i],
+  ["council", /council/i],
+  ["water", /water|\bdwr\b|cymru|severn|hafren/i],
+  ["energy", /\buw\b|utility warehouse|octopus|british gas|\bedf\b|\be\.?on\b|\bovo\b|electric|\bgas\b|energy/i],
+  ["insurance", /insurance|insure|direct line|aviva|admiral|\bl&g\b|legal ?& ?general|animal friends|petplan|life cover/i],
+  ["comms", /\bsky\b|virgin|\bbt\b|broadband|\bo2\b|vodafone|\bee\b|\bthree\b|tesco mobile|giffgaff|\bphone\b|mobile|\bnow\b|talk ?talk|plusnet|voxi|smarty|lebara/i],
+  ["food", /food|grocer|tesco|asda|aldi|lidl|sainsbury|morrisons|waitrose|co-?op|iceland|ocado/i],
+  ["car", /\bcar\b|fuel|petrol|diesel|\bmot\b|parking|train|\bbus\b|travel|road tax|commut/i],
+  ["pets", /gaia|\bvet|medivet|\bdog\b|\bpets?\b/i],
+  ["subs", /spotify|netflix|disney|prime|amazon|apple|google|youtube|claude|perks|\bgym\b|subscription|audible|xbox|playstation|nintendo|patreon/i],
+];
+const appCatOf = name => { const t = String(name || ""); for (const [k, re] of APP_CAT_RULES) if (re.test(t)) return k; return "other"; };
+// The last 12 payslips' totals for a mortgage application, which Glyn's phone shares on the Move tab:
+// gross, overtime (weekday and weekend), bonus, take-home (and the last 3 months' average), student
+// loan; rate and hrs give the basic salary (base rate × standard week × 52).
+const PAY_YEAR_KEYS = ["from", "to", "months", "gross", "ot", "bonus", "net", "net3", "sl", "rate", "hrs"];
+function payYear(history) {
+  const rows = sortH(history || []).slice(-12);
+  if (!rows.length) return null;
+  const r2 = n => Math.round(n * 100) / 100;
+  const sum = (list, ...ks) => r2(list.reduce((t, r) => t + ks.reduce((u, k) => u + (Number(r[k]) || 0), 0), 0));
+  const last3 = rows.slice(-3), latest = rows[rows.length - 1];
+  return { from: rows[0].month, to: latest.month, months: rows.length, gross: sum(rows, "gross"), ot: sum(rows, "ot", "weekendOt"),
+    bonus: sum(rows, "bonus"), net: sum(rows, "net"), net3: r2(sum(last3, "net") / last3.length), sl: sum(rows, "sl"),
+    rate: getRateFor(latest.month).baseRate, hrs: STD_DAY_HRS * 5 };
+}
 function avgNet12(history) {
   const now = new Date();
   const cutoff = new Date(now.getFullYear(), now.getMonth() - 12, 1);
@@ -5604,6 +5657,9 @@ export default function App() {
   const [giftOpen,setGiftOpen]=useState(false);            // add/edit sheet
   const [giftForm,setGiftForm]=useState({id:null,name:"",dob:"",bWhat:"",bCost:"",cWhat:"",cCost:""});
   const [movePlan,setMovePlan]=useState(null);             // shared Move Plan (null = not loaded)
+  const [moveView,setMoveView]=useState(()=>{try{return localStorage.getItem(SK.moveTab)==="app"?"app":"plan";}catch(e){return "plan";}});
+  const pickMoveView=v=>{haptic();setMoveView(v);try{localStorage.setItem(SK.moveTab,v);}catch(e){}};
+  const [moveAppEdit,setMoveAppEdit]=useState(false);   // Application: moving bills between groups
   const [moveMissing,setMoveMissing]=useState(false);      // move_plan column not migrated yet
   const [moveCatsOpen,setMoveCatsOpen]=useState(false);    // assign categories to buckets sheet
   const [showHiddenTabs,setShowHiddenTabs]=useState(()=>{try{return localStorage.getItem("vaulted_show_hidden_tabs")==="1";}catch(e){return false;}});
@@ -7163,6 +7219,19 @@ export default function App() {
     if(cur.withOt===myGlynAvg.withOt&&cur.noOt===myGlynAvg.noOt&&cur.months===myGlynAvg.months&&cur.to===myGlynAvg.to)return;
     const avg=myGlynAvg;
     savePlan(p=>({...p,glynAvg:avg}));
+  });
+  // It also shares his last 12 payslips' totals and what's owed on Flex, for the Application tab on
+  // both phones (v1.34.0).
+  const myPayYear=isOwner?payYear(history):null;
+  const myFlexOwed=isOwner&&flex&&Number.isFinite(Number(flex.balance))?Math.round(Math.max(0,-Number(flex.balance)))/100:null;
+  useEffect(()=>{
+    if(!isOwner||!movePlan||moveMissing||dataLoading)return;
+    const a=movePlan.app||{}, was=a.glynPay||null, pay=myPayYear;
+    const samePay=pay?!!was&&PAY_YEAR_KEYS.every(k=>was[k]===pay[k]):!was;
+    const sameFlex=myFlexOwed==null||(!!a.flex&&Number(a.flex.owed)===myFlexOwed);
+    if(samePay&&sameFlex)return;
+    const flexNow=sameFlex?null:{owed:myFlexOwed,at:new Date().toISOString()};
+    savePlan(p=>{const x={...(p.app||{})};if(!samePay){if(pay)x.glynPay=pay;else delete x.glynPay;}if(flexNow)x.flex=flexNow;return {...p,app:x};});
   });
   // Each phone publishes its own personal bills (names and amounts) for the Move tab.
   useEffect(()=>{
@@ -10407,8 +10476,185 @@ const calcTimesheetTotals = days => {
           const good=t=><div style={{fontSize:13,color:"#00c88c",lineHeight:1.5}}>{t}</div>;
           const pcCols="1fr 1fr .8fr 1fr 1fr";
 
+          // ── Plan | Application ──
+          const tabBtn=(v,label)=>(
+            <button key={v} onClick={()=>pickMoveView(v)} style={{flex:1,background:moveView===v?"#1a3a5a":"transparent",border:"none",borderRadius:8,
+              color:moveView===v?"#8ec5ff":SUBTEXT,fontSize:14.5,fontWeight:700,padding:"10px 8px",cursor:"pointer"}}>{label}</button>
+          );
+          const moveTabs=(
+            <div style={{display:"flex",gap:4,background:"#141824",border:"1px solid #1e2535",borderRadius:11,padding:4}}>
+              {tabBtn("plan","🏡 Plan")}{tabBtn("app","📝 Application")}
+            </div>
+          );
+
+          // ── Application (v1.34.0): the answers a mortgage application asks for, from Glyn's payslips,
+          // Hollie's Pay Calc, this month's Budget and this Plan. Both phones; anything typed is shared. ──
+          if(moveView==="app"){
+            const app=mp.app||{};
+            const people=app.people||{}, debts=app.debts||{}, picks=app.cat||{};
+            const setApp=fn=>savePlan(p=>({...p,app:fn({...(p.app||{})})}));
+            const tidy=v=>String(v==null?"":v).trim().slice(0,80);
+            const setPerson=(who,k,v)=>setApp(a=>{const all={...(a.people||{})},x={...(all[who]||{})},t=tidy(v);if(t)x[k]=t;else delete x[k];all[who]=x;return {...a,people:all};});
+            const setDebt=(key,k,v)=>setApp(a=>{
+              const all={...(a.debts||{})},x={...(all[key]||{})};
+              if(k==="bal"){const nv=numOrNull(v);if(nv==null)delete x.bal;else x.bal=Math.round(nv*100)/100;}
+              else{const t=tidy(v);if(t)x[k]=t;else delete x[k];}
+              if(Object.keys(x).length)all[key]=x;else delete all[key];
+              return {...a,debts:all};
+            });
+            const setPick=(key,auto,k)=>setApp(a=>{const all={...(a.cat||{})};if(k===auto)delete all[key];else all[key]=k;return {...a,cat:all};});
+            const setLender=v=>setApp(a=>{const t=tidy(v);if(t)a.lender=t;else delete a.lender;return a;});
+            const catLabel=k=>{const c=APP_CATS.find(x=>x.k===k);return c?c.e+" "+c.l:k;};
+            // Every Budget bill (this month, shared ones in full) in its group.
+            const rows=mpRows.map(r=>{const auto=appCatOf(r.name);const pick=APP_CATS.some(c=>c.k===picks[r.key])?picks[r.key]:null;return {...r,auto,cat:pick||auto};})
+              .filter(r=>r.amt>0||r.cat==="credit");
+            const whoTag=r=>r.who==="Shared"?"joint":r.who;
+            const sub=t=><div style={{fontSize:12,color:SUBTEXT,marginTop:-3,marginBottom:3}}>{t}</div>;
+            const signed=v=>(v<0?"−":"")+fmt0(Math.abs(v));
+
+            // Income: Glyn's from his last 12 payslips (his phone shares them), Hollie's from her Pay Calc.
+            const gp=isOwner?myPayYear:(app.glynPay||null);
+            const gRate=gp?Number(gp.rate)||0:0, gHrs=gp?Number(gp.hrs)||0:0;
+            const glynBasic=gRate*gHrs*52;
+            const glynNet=mpGlyn?mpGlyn.withOt:gp?gp.net/gp.months:0;
+            const hp=calcHolliePay(0);
+            const hollieBasic=HOLLIE_FLAT_GROSS*12;
+            const hollieHrs=Math.round(hollieBasic/52/HOLLIE_RATE*100)/100;
+            const job=(who,name,body)=>{const x=people[who]||{};return(
+              <div style={{display:"flex",flexDirection:"column",gap:8}}>
+                <div style={{fontSize:13.5,fontWeight:800,color:"#e8eaf0"}}>{name}</div>
+                <div style={grid2}>
+                  {fieldBox("Employer",x.employer,v=>setPerson(who,"employer",v),{type:"text",ph:"Employer"})}
+                  {fieldBox("Job title",x.role,v=>setPerson(who,"role",v),{type:"text",ph:"Job title"})}
+                </div>
+                <div style={grid2}>
+                  {fieldBox("Started",x.started,v=>setPerson(who,"started",v),{type:"month"})}
+                  {fieldBox("Contract",x.contract,v=>setPerson(who,"contract",v),{type:"text",ph:"Permanent, full-time"})}
+                </div>
+                <div>{body}</div>
+              </div>
+            );};
+
+            // Credit commitments: the Budget's credit bills (balance and end typed once; Flex's from
+            // Monzo) and student loans taken from pay.
+            const credit=rows.filter(r=>r.cat==="credit");
+            const flexOwed=isOwner?myFlexOwed:(app.flex&&Number.isFinite(Number(app.flex.owed))?Number(app.flex.owed):null);
+            const slGlyn=gp&&gp.months?Math.round(gp.sl/gp.months*100)/100:0;
+            const slHollie=Math.round((Number(hp.sl)||0)*100)/100;
+            const creditTotal=credit.reduce((t,r)=>t+r.amt,0)+slGlyn+slHollie;
+
+            // Household spending, by the lenders' groups. "Change groups" shows every group, to move bills.
+            const groups=(moveAppEdit?APP_CATS.map(c=>c.k):APP_SPEND).map(k=>({k,items:rows.filter(r=>r.cat===k)})).filter(g=>g.items.length);
+            const spendTotal=rows.filter(r=>APP_SPEND.includes(r.cat)).reduce((t,r)=>t+r.amt,0);
+            const catSelect=r=>(
+              <select value={r.cat} onChange={e=>{haptic();setPick(r.key,r.auto,e.target.value);}} aria-label={"Group for "+r.name}
+                style={{...inp,width:"auto",maxWidth:170,padding:"5px 6px",fontSize:12.5,flexShrink:0}}>
+                {APP_CATS.map(c=><option key={c.k} value={c.k}>{c.l}</option>)}
+              </select>
+            );
+            const fixLabel=fixEnd?new Date(fixEnd+"T12:00:00").toLocaleDateString("en-GB",{day:"numeric",month:"short",year:"numeric"}):null;
+
+            return (
+            <div style={{display:"flex",flexDirection:"column",gap:12}}>
+              {moveTabs}
+
+              {mvCard("ap_income","💷 Income",gp?fmt(glynNet+mpHollieNet)+" a month":null,<>
+                {job("glyn","Glyn",gp?<>
+                  {kv("Basic salary",fmt0(glynBasic)+" a year")}
+                  {sub("£"+gRate.toFixed(2)+"/h × "+gHrs+" h a week × 52")}
+                  {kv("Gross, last "+gp.months+" payslips",fmt0(gp.gross))}
+                  {kv("of which overtime",fmt0(gp.ot))}
+                  {kv("of which bonus",fmt0(gp.bonus))}
+                  {sub(gp.from+" – "+gp.to)}
+                  {kv("Take-home a month",fmt(glynNet))}
+                  {sub("12-month average · last 3 months "+fmt(gp.net3))}
+                </>:<div style={note}>Waiting for Glyn's phone to share his payslips.</div>)}
+                <div style={{borderTop:"1px solid #1e2535"}}/>
+                {job("hollie","Hollie",<>
+                  {kv("Basic salary",fmt0(hollieBasic)+" a year")}
+                  {sub("£"+HOLLIE_RATE.toFixed(2)+"/h × "+hollieHrs+" h a week × 52")}
+                  {kv("Take-home a month",fmt(mpHollieNet))}
+                  {sub("Estimated from her Pay Calc, without overtime")}
+                </>)}
+                {gp&&<div>
+                  {kv("Basic salaries together",fmt0(glynBasic+hollieBasic)+" a year",null,true)}
+                  {kv("Take-home together",fmt(glynNet+mpHollieNet)+" a month")}
+                </div>}
+              </>)}
+
+              {mvCard("ap_credit","💳 Credit commitments",fmt(creditTotal)+" a month",<>
+                {credit.map(r=>{const debt=debts[r.key]||{};const isFlex=/\bflex\b/i.test(r.name)&&flexOwed!=null;return(
+                  <div key={r.key} style={{display:"flex",flexDirection:"column",gap:6,paddingBottom:10,borderBottom:"1px solid #1e2535"}}>
+                    <div style={{display:"flex",justifyContent:"space-between",gap:8,fontSize:13.5}}>
+                      <span style={{color:"#e8eaf0",fontWeight:700,minWidth:0}}>{r.name} <span style={{color:SUBTEXT,fontWeight:500,fontSize:12.5}}>· {whoTag(r)}</span></span>
+                      <span style={{color:"#e8eaf0",fontWeight:700,flexShrink:0}}>{fmt(r.amt)}<span style={{color:SUBTEXT,fontWeight:500,fontSize:12}}> {r.v?"this month":"a month"}</span></span>
+                    </div>
+                    <div style={grid2}>
+                      {isFlex?roBox("Owed (Monzo)",fmt(flexOwed)):fieldBox("Balance owed £",debt.bal,v=>setDebt(r.key,"bal",v),{ph:"0"})}
+                      {fieldBox("Ends",debt.ends,v=>setDebt(r.key,"ends",v),{type:"month"})}
+                    </div>
+                  </div>
+                );})}
+                {!credit.length&&<div style={note}>No credit bills in the Budget.</div>}
+                {(slGlyn>0||slHollie>0)&&<div>
+                  {slGlyn>0&&kv("Student loan · Glyn",fmt(slGlyn)+" a month")}
+                  {slHollie>0&&kv("Student loan · Hollie",fmt(slHollie)+" a month")}
+                  {sub("Taken from pay")}
+                </div>}
+                {kv("Credit payments a month",fmt(creditTotal),null,true)}
+              </>)}
+
+              {mvCard("ap_spend","🧾 Household spending",fmt(spendTotal)+" a month",<>
+                {groups.map(g=>(
+                  <div key={g.k}>
+                    {kv(catLabel(g.k),fmt(g.items.reduce((t,r)=>t+r.amt,0)))}
+                    {g.items.map(r=>(
+                      <div key={r.key} style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:8,fontSize:12.5,color:SUBTEXT,padding:"2px 0 2px 24px"}}>
+                        <span style={{minWidth:0,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>{r.name} · {whoTag(r)}</span>
+                        {moveAppEdit?catSelect(r):<span style={{flexShrink:0}}>{fmt(r.amt)}</span>}
+                      </div>
+                    ))}
+                  </div>
+                ))}
+                {kv("Household spending a month",fmt(spendTotal),null,true)}
+                {kv("With credit payments",fmt(spendTotal+creditTotal))}
+                <button onClick={()=>{haptic();setMoveAppEdit(e=>!e);}}
+                  style={{alignSelf:"flex-start",background:moveAppEdit?"#4a9eff":"#1e2535",color:moveAppEdit?"#fff":"#8ec5ff",border:"1px solid "+(moveAppEdit?"#4a9eff":"#2a3050"),
+                    borderRadius:8,padding:"7px 12px",fontSize:13,fontWeight:700,cursor:"pointer"}}>{moveAppEdit?"Done":"Change groups"}</button>
+                <div style={note}>From this month's Budget: joint bills in full, and both of your own. Savings, headroom and the current mortgage aren't counted.</div>
+              </>)}
+
+              {mvCard("ap_home","🏠 Current home",curOn?fmt0(owedNow)+" owed":null,curOn?<>
+                {fieldBox("Lender",app.lender,setLender,{type:"text",ph:"Lender"})}
+                {kv(cn("hpi")?"Value (HPI estimate)":"Value (sale price)",fmt0(cn("hpi")||sale))}
+                {kv("Mortgage owed now",fmt0(owedNow))}
+                {kv("Monthly payment",fmt(cn("pay")))}
+                {kv("Rate",cn("rate")+"%"+(fixLabel?" fixed until "+fixLabel:""))}
+                {moveEarly&&ercAmt>0&&kv("Early repayment charge",fmt0(ercAmt),"amber")}
+              </>:<div style={note}>Add your current mortgage on the Plan tab.</div>)}
+
+              {mvCard("ap_new","🔑 New mortgage",price>0?fmt0(sd.loan)+" loan":null,price>0?<>
+                {kv("Price",fmt0(price))}
+                {kv("Deposit",fmt0(sd.deposit))}
+                {sub("From the sale "+signed(Math.max(0,equity))+" and savings "+signed(sd.cashLeft)+", after buying costs")}
+                {kv("Loan",fmt0(sd.loan))}
+                {kv("Loan to value",(sd.loan/price*100).toFixed(1)+"%")}
+                {kv("Term",sd.term+" years")}
+                {kv("Deal "+letter(sel),sd.rate+"%"+(sd.fix?" fixed "+sd.fix+" yrs":"")+" · fee "+fmt0(sd.fee))}
+                {kv("Monthly payment",fmt(sd.monthly))}
+                {house&&kv("Saved in house pots",fmt(pounds(house.total)))}
+              </>:<div style={note}>Set the price and a deal on the Plan tab.</div>)}
+
+              <div style={{...note,padding:"0 4px"}}>
+                Pay is from Glyn's payslips and Hollie's Pay Calc, bills from this month's Budget, and the mortgages from the Plan tab. Anything typed here is shared between your phones. Check it against your payslips and statements before you send it.
+              </div>
+            </div>
+            );
+          }
+
           return (
           <div style={{display:"flex",flexDirection:"column",gap:12}}>
+            {moveTabs}
 
             {/* ── header: combined take-home ── */}
             <div style={{...card,borderRadius:12,padding:"12px 12px 13px",display:"flex",flexDirection:"column",gap:11}}>
