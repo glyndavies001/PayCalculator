@@ -968,7 +968,7 @@ function parseTierOverride(v) {
   if (typeof v === "object" && Number.isInteger(v.tierIdx)) return v.period === getCurrentPayPeriodKey() ? v.tierIdx : null;
   return null;
 }
-const APP_VERSION = "1.34.1";
+const APP_VERSION = "1.34.2";
 // What's new: after an update, a note of what's changed shows once on each phone (every version
 // since it was last opened; not on a new install), and again from Diag → App & Status.
 // Add an entry, newest first, with every update you'd notice. Each point is {b: bold start, t: the rest}.
@@ -977,6 +977,9 @@ const newsFor = (notes, isOwner) => notes
   .map(n => ({ ...n, items: n.items.filter(it => !it.owner || isOwner) }))
   .filter(n => n.items.length);
 const WHATS_NEW = [
+  { v: "1.34.2", date: "1 Dec 2026", items: [
+    { b: "Flex at £0", t: " — Flex counts as a credit card on Move → Application, so it's £0 a month too.", owner: true },
+  ] },
   { v: "1.34.1", date: "1 Dec 2026", items: [
     { b: "Cards at £0", t: " — on Move → Application, your credit cards count as £0 a month and the overdraft isn't listed.", owner: true },
   ] },
@@ -1247,8 +1250,9 @@ const APP_CAT_RULES = [
   ["pets", /gaia|\bvet|medivet|\bdog\b|\bpets?\b/i],
   ["subs", /spotify|netflix|disney|prime|amazon|apple|google|youtube|claude|perks|\bgym\b|subscription|audible|xbox|playstation|nintendo|patreon/i],
 ];
-// Glyn's credit cards count as £0 a month on the Application, whatever the Budget says (v1.34.1).
-const APP_CARD_RE = /lloyds|\bocean\b|capital one|barclaycard|\bamex\b|american express|credit card/i;
+// Glyn's credit cards count as £0 a month on the Application, whatever the Budget says (v1.34.1);
+// Flex is one of them (v1.34.2).
+const APP_CARD_RE = /lloyds|\bocean\b|\bflex\b|capital one|barclaycard|\bamex\b|american express|credit card/i;
 const appCatOf = name => { const t = String(name || ""); for (const [k, re] of APP_CAT_RULES) if (re.test(t)) return k; return "other"; };
 // The last 12 payslips' totals for a mortgage application, which Glyn's phone shares on the Move tab:
 // gross, overtime (weekday and weekend), bonus, take-home (and the last 3 months' average), student
@@ -7225,18 +7229,15 @@ export default function App() {
     const avg=myGlynAvg;
     savePlan(p=>({...p,glynAvg:avg}));
   });
-  // It also shares his last 12 payslips' totals and what's owed on Flex, for the Application tab on
-  // both phones (v1.34.0).
+  // It also shares his last 12 payslips' totals, for the Application tab on both phones (v1.34.0).
+  // (v1.34.0 shared what's owed on Flex too; Flex counts as a card at £0 now, so that goes.)
   const myPayYear=isOwner?payYear(history):null;
-  const myFlexOwed=isOwner&&flex&&Number.isFinite(Number(flex.balance))?Math.round(Math.max(0,-Number(flex.balance)))/100:null;
   useEffect(()=>{
     if(!isOwner||!movePlan||moveMissing||dataLoading)return;
     const a=movePlan.app||{}, was=a.glynPay||null, pay=myPayYear;
     const samePay=pay?!!was&&PAY_YEAR_KEYS.every(k=>was[k]===pay[k]):!was;
-    const sameFlex=myFlexOwed==null||(!!a.flex&&Number(a.flex.owed)===myFlexOwed);
-    if(samePay&&sameFlex)return;
-    const flexNow=sameFlex?null:{owed:myFlexOwed,at:new Date().toISOString()};
-    savePlan(p=>{const x={...(p.app||{})};if(!samePay){if(pay)x.glynPay=pay;else delete x.glynPay;}if(flexNow)x.flex=flexNow;return {...p,app:x};});
+    if(samePay&&!a.flex)return;
+    savePlan(p=>{const x={...(p.app||{})};if(!samePay){if(pay)x.glynPay=pay;else delete x.glynPay;}delete x.flex;return {...p,app:x};});
   });
   // Each phone publishes its own personal bills (names and amounts) for the Move tab.
   useEffect(()=>{
@@ -10544,10 +10545,9 @@ const calcTimesheetTotals = days => {
               </div>
             );};
 
-            // Credit commitments: the Budget's credit bills (balance and end typed once; Flex's from
-            // Monzo) and student loans taken from pay.
+            // Credit commitments: the Budget's credit bills (balance and end typed once; Glyn's cards
+            // and Flex at £0) and student loans taken from pay.
             const credit=rows.filter(r=>r.cat==="credit");
-            const flexOwed=isOwner?myFlexOwed:(app.flex&&Number.isFinite(Number(app.flex.owed))?Number(app.flex.owed):null);
             const slGlyn=gp&&gp.months?Math.round(gp.sl/gp.months*100)/100:0;
             const slHollie=Math.round((Number(hp.sl)||0)*100)/100;
             const creditTotal=credit.reduce((t,r)=>t+r.amt,0)+slGlyn+slHollie;
@@ -10592,14 +10592,14 @@ const calcTimesheetTotals = days => {
               </>)}
 
               {mvCard("ap_credit","💳 Credit commitments",fmt(creditTotal)+" a month",<>
-                {credit.map(r=>{const debt=debts[r.key]||{};const isFlex=/\bflex\b/i.test(r.name)&&flexOwed!=null;return(
+                {credit.map(r=>{const debt=debts[r.key]||{};return(
                   <div key={r.key} style={{display:"flex",flexDirection:"column",gap:6,paddingBottom:10,borderBottom:"1px solid #1e2535"}}>
                     <div style={{display:"flex",justifyContent:"space-between",gap:8,fontSize:13.5}}>
                       <span style={{color:"#e8eaf0",fontWeight:700,minWidth:0}}>{r.name} <span style={{color:SUBTEXT,fontWeight:500,fontSize:12.5}}>· {whoTag(r)}</span></span>
                       <span style={{color:"#e8eaf0",fontWeight:700,flexShrink:0}}>{fmt(r.amt)}<span style={{color:SUBTEXT,fontWeight:500,fontSize:12}}> {r.v?"this month":"a month"}</span></span>
                     </div>
                     {!r.card&&<div style={grid2}>
-                      {isFlex?roBox("Owed (Monzo)",fmt(flexOwed)):fieldBox("Balance owed £",debt.bal,v=>setDebt(r.key,"bal",v),{ph:"0"})}
+                      {fieldBox("Balance owed £",debt.bal,v=>setDebt(r.key,"bal",v),{ph:"0"})}
                       {fieldBox("Ends",debt.ends,v=>setDebt(r.key,"ends",v),{type:"month"})}
                     </div>}
                   </div>
