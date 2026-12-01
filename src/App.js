@@ -5660,6 +5660,7 @@ export default function App() {
   const [expandedPayslip,setExpandedPayslip]=useState(null);
   const [deleteConfirm,setDeleteConfirm]=useState(null);
   const [payslipSearch,setPayslipSearch]=useState("");
+  const [payslipsOpen,setPayslipsOpen]=useState(false);   // the Payslips list starts folded away
   const [showAllTimeTotals,setShowAllTimeTotals]=useState(false);
 
   // -- Supabase Auth --------------------------------------------------------
@@ -9407,13 +9408,11 @@ const calcTimesheetTotals = days => {
           </div>
         )}
 
-        {tab==="Payslips"&&(
+        {tab==="Payslips"&&(()=>{
+          // The list of payslips folds away so Pay over time is close by (it shows anyway when there are none).
+          const listOpen=payslipsOpen||history.length===0;
+          return(
           <div>
-            <div style={{marginBottom:12,position:"relative"}}>
-              <input placeholder="Search e.g. Jan 2025..." value={payslipSearch} onChange={e=>setPayslipSearch(e.target.value)}
-                style={{...inp,paddingLeft:36,background:"#141824"}}/>
-              <span style={{position:"absolute",top:"50%",left:12,transform:"translateY(-50%)",fontSize:14,pointerEvents:"none"}}>🔍</span>
-            </div>
               <div style={{background:"#2a0f15",border:"1px solid #ff4a6a",borderRadius:10,padding:"16px 14px",marginBottom:14,display:deleteConfirm?"block":"none"}}>
                 <div style={{fontSize:13.5,fontWeight:700,color:"#ff4a6a",marginBottom:8}}>Delete {deleteConfirm}?</div>
                 <div style={{fontSize:12.5,color:SUBTEXT,marginBottom:14}}>This will permanently remove this payslip from your history.</div>
@@ -9423,6 +9422,19 @@ const calcTimesheetTotals = days => {
                 </div>
               </div>
             <div style={{...card,padding:0,overflow:"hidden",marginBottom:10}}>
+              <button onClick={()=>{haptic();setPayslipsOpen(o=>!o);}} aria-expanded={listOpen}
+                style={{width:"100%",display:"flex",justifyContent:"space-between",alignItems:"center",background:"none",border:"none",padding:"13px 14px",cursor:"pointer",textAlign:"left"}}>
+                <span style={{fontSize:14,fontWeight:700,color:"#e8eaf0"}}>All payslips <span style={{color:SUBTEXT,fontWeight:600}}>· {history.length}</span></span>
+                <span style={{fontSize:13,color:SUBTEXT}}>{listOpen?"▾":"▸"}</span>
+              </button>
+              {listOpen&&(<>
+              <div style={{padding:"0 10px 10px"}}>
+                <div style={{position:"relative"}}>
+                  <input placeholder="Search e.g. Jan 2025..." value={payslipSearch} onChange={e=>setPayslipSearch(e.target.value)}
+                    style={{...inp,paddingLeft:36,background:"#141824"}}/>
+                  <span style={{position:"absolute",top:"50%",left:12,transform:"translateY(-50%)",fontSize:14,pointerEvents:"none"}}>🔍</span>
+                </div>
+              </div>
               <div style={{display:"grid",gridTemplateColumns:"68px 1fr 1fr 26px",padding:"9px 10px",background:"#0d1117",fontSize:11.5,fontWeight:700,color:SUBTEXT,letterSpacing:0.5,textTransform:"uppercase"}}>
                 <span>Month</span>
                 <span style={{textAlign:"right"}}>Gross / Net</span>
@@ -9499,8 +9511,9 @@ const calcTimesheetTotals = days => {
                   <span></span>
                 </div>
               </div>
+              </>)}
             </div>
-            <p style={{fontSize:12,color:SUBTEXT,textAlign:"center",marginTop:4,marginBottom:12}}>Tap a row to expand full detail - add notes or delete</p>
+            {listOpen&&<p style={{fontSize:12,color:SUBTEXT,textAlign:"center",marginTop:4,marginBottom:12}}>Tap a row to expand full detail - add notes or delete</p>}
 
             {latest&&(()=>{
               const allowanceRate = allowanceAfter(latest);
@@ -9668,7 +9681,8 @@ const calcTimesheetTotals = days => {
               <CollapsibleChart key={c.key} title={c.title} data={allSorted} dataKey={c.key} color={c.color}/>
             ))}
           </div>
-        )}
+          );
+        })()}
 
         {tab==="Tax Year"&&(
           <div>
