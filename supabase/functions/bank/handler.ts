@@ -10,7 +10,8 @@
 // POST …/bank {action:"status"}            what the app's Bank section shows (no bank data, no secrets)
 // POST …/bank {action:"config", clientId, clientSecret}   save the Monzo keys (the owner, two-step)
 // POST …/bank {action:"link"}              the Monzo sign-in address for the caller (two-step)
-// POST …/bank {action:"sync"}              accounts, balances, pots and transactions (two-step)
+// POST …/bank {action:"sync"}              accounts, balances, pots and transactions (two-step), and
+//                                          Monzo Flex: its balance and transactions (bank_flex, v1.32.0)
 // POST …/bank {action:"unlink"}            forget the caller's link and bank data (two-step)
 // POST …/bank {action:"cron"|"cron_pending"} + x-cron-key   from the database scheduler
 // POST …/bank {action:"trip_pot", stage:"start"|"finish", trip_id}   Trolley: a shop's cost from
@@ -26,6 +27,7 @@ const MONZO_AUTH = "https://auth.monzo.com/";
 const MONZO_API = "https://api.monzo.com";
 const STATE_MINUTES = 20;                       // a sign-in must finish within this
 const RETAIL = ["uk_retail", "uk_retail_joint"];  // personal and joint current accounts
+const FLEX = "uk_monzo_flex";                      // Monzo Flex (not in Monzo's API docs)
 const RECENT_DAYS = 89;                         // after the first five minutes Monzo serves 90 days
 const OVERLAP_DAYS = 7;                         // re-read the last week (pending payments settle)
 const PAGE = 100;                               // Monzo's largest page
@@ -70,7 +72,7 @@ const upsert = (table, rows, onConflict) => db("POST", `${table}?on_conflict=${o
 async function getLink(userId) { const rows = await db("GET", `bank_links?user_id=eq.${userId}&select=*`); return rows && rows[0]; }
 const patchLink = (userId, patch) => db("PATCH", `bank_links?user_id=eq.${userId}`, patch, "return=minimal");
 async function forgetData(userId) {
-  for (const t of ["bank_pot_history", "bank_transactions", "bank_pots", "bank_accounts"]) await db("DELETE", `${t}?user_id=eq.${userId}`, null, "return=minimal");
+  for (const t of ["bank_pot_history", "bank_transactions", "bank_pots", "bank_accounts", "bank_flex_tx", "bank_flex"]) await db("DELETE", `${t}?user_id=eq.${userId}`, null, "return=minimal");
   // Notifications kept unplaced: this person's, and any nobody could be matched to yet.
   await db("DELETE", `bank_hook_inbox?or=(user_id.eq.${userId},user_id.is.null)`, null, "return=minimal");
 }
@@ -263,6 +265,46 @@ async function pullTx(link, cfg, accountId, since, before) {
   return { list, refused: false };
 }
 
+// Monzo Flex (v1.32.0). Monzo lists it as an account of its own but doesn't document it, so nothing
+// here ever stops a sync: what Monzo won't give is noted in bank_flex.info and skipped. Kept: the Flex
+// account's balance, the account types Monzo listed, the backing-loan accounts with their balances
+// (when Monzo gives them), and Flex's transactions from the last 89 days.
+const flexAccount = a => ({ id: a.id, type: a.type, description: cut(a.description, 80), created: a.created || null,
+  closed: !!a.closed, product_type: a.product_type || null, is_flex: !!a.is_flex });
+async function syncFlex(link, cfg, all, stamp) {
+  const flex = all.find(a => a && a.id && a.type === FLEX && !a.closed);
+  if (!flex) return null;
+  const info = { account: flexAccount(flex), types: [...new Set(all.map(a => a && a.type).filter(Boolean))], loans: [] };
+  const b = await call(link, cfg, "GET", "/balance", [["account_id", flex.id]]);
+  info.balance = b.ok ? b.data : { error: `${b.status} ${b.code}`.trim() };
+  for (const l of all.filter(a => a && a.id && a.type === FLEX + "_backing_loan" && !a.closed).slice(0, 20)) {
+    const r = await call(link, cfg, "GET", "/balance", [["account_id", l.id]]);
+    info.loans.push({ ...flexAccount(l), balance: r.ok ? r.data : { error: `${r.status} ${r.code}`.trim() } });
+  }
+  const rows = [];
+  let cursor = iso(Date.now() - RECENT_DAYS * DAY);
+  for (let page = 0; page < 20; page++) {
+    const r = await call(link, cfg, "GET", "/transactions", [["account_id", flex.id], ["limit", String(PAGE)], ["since", cursor], ["expand[]", "merchant"]]);
+    if (!r.ok) { info.transactions = { error: `${r.status} ${r.code}`.trim() }; break; }
+    const got = ((r.data && r.data.transactions) || []).filter(t => t && t.id && t.created && !t.decline_reason);
+    for (const t of got) {
+      const m = t.merchant && typeof t.merchant === "object" ? t.merchant : null;
+      rows.push({ user_id: link.user_id, tx_id: String(t.id), account_id: flex.id, created: t.created, settled: t.settled || null,
+        amount: pence(t.amount) || 0, description: cut(t.description), merchant: m ? cut(m.name) : null,
+        category: cut(t.category, 40), scheme: cut(t.scheme, 40), notes: cut(t.notes, 200),
+        metadata: t.metadata && typeof t.metadata === "object" ? t.metadata : null,
+        raw: { ...t, merchant: m ? { id: m.id || null, group_id: m.group_id || null, name: m.name || null, category: m.category || null } : (t.merchant || null) },
+        updated_at: stamp });
+    }
+    if (got.length < PAGE) break;
+    cursor = got.reduce((a, t) => (!a || String(t.created) > String(a.created) ? t : a), null).id;
+  }
+  if (!info.transactions) info.transactions = { count: rows.length };
+  for (let i = 0; i < rows.length; i += 500) await upsert("bank_flex_tx", rows.slice(i, i + 500), "user_id,tx_id");
+  await upsert("bank_flex", [{ user_id: link.user_id, account_id: flex.id, balance: b.ok ? pence(b.data.balance) : null, info, updated_at: stamp }], "user_id");
+  return info;
+}
+
 // One webhook per account, pointing here; stale ones of ours (an old address) are removed.
 async function ensureHooks(link, cfg, accountIds, check) {
   const have = { ...(link.webhook_ids || {}) };
@@ -337,6 +379,8 @@ export async function syncUser(userId, cfg, opts = {}) {
         await save(a, (await pullTx(link, cfg, a.id, iso(Math.max(floor, last ? last - OVERLAP_DAYS * DAY : floor)))).list, seen);
       }
     }
+    try { await syncFlex(link, cfg, (acc.data && acc.data.accounts) || [], stamp); }
+    catch (e) { if (e instanceof Dead) throw e; console.error("flex", String((e && e.message) || e)); }
     const hooks = await ensureHooks(link, cfg, accounts.map(a => a.id), full || !!opts.checkHooks);
     const open = new Set(accounts.map(a => a.id));
     const known = await db("GET", `bank_accounts?user_id=eq.${userId}&select=account_id,closed`) || [];
