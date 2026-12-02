@@ -378,6 +378,9 @@ const SK = {
   energyRates:  "vaulted_energy_rates",  // Home's Energy tile: the unit rates from the energy function, for a day
   shortSeen:    "vaulted_short_seen",    // Home: the joint account short alert hidden till payday {id, payday, amount}
   policySeen:   "vaulted_policy_seen",   // Home: policies to sort already dismissed ("id:end_date")
+  spotifyTop:   "vaulted_spotify_top",   // Spotify: the last top lists for each period, shown while fresh ones load
+  spotifyPeriod:"vaulted_spotify_period",// Spotify: the period last picked (4 weeks, 6 months, year, all time)
+  spotifyNotice:"vaulted_spotify_notice",// Home: the "sign in to Spotify again soon" reminder hidden for this sign-in
   // Below kept for backward compat - falls back to defaults if missing
   collapsed:    "vaulted_cat_collapsed", // which category cards are folded (device-local)
   billSort:     "vaulted_bill_sort",      // how bills are ordered inside a category
@@ -968,7 +971,7 @@ function parseTierOverride(v) {
   if (typeof v === "object" && Number.isInteger(v.tierIdx)) return v.period === getCurrentPayPeriodKey() ? v.tierIdx : null;
   return null;
 }
-const APP_VERSION = "1.35.0";
+const APP_VERSION = "1.36.0";
 // What's new: after an update, a note of what's changed shows once on each phone (every version
 // since it was last opened; not on a new install), and again from Diag → App & Status.
 // Add an entry, newest first, with every update you'd notice. Each point is {b: bold start, t: the rest}.
@@ -977,6 +980,9 @@ const newsFor = (notes, isOwner) => notes
   .map(n => ({ ...n, items: n.items.filter(it => (!it.owner || isOwner) && (!it.partner || !isOwner)) }))
   .filter(n => n.items.length);
 const WHATS_NEW = [
+  { v: "1.36.0", date: "2 Dec 2026", items: [
+    { b: "Spotify", t: " — a new section on Home with your listening stats: top artists, songs and genres over 4 weeks, 6 months, a year or all time, how long you listen each day, and what you've played lately. Open it to connect your Spotify. Only you can see it.", owner: true },
+  ] },
   { v: "1.35.0", date: "1 Dec 2026", items: [
     { b: "Cards", t: " — Finance has a new Cards page for your credit cards and their limits, with the total credit available underneath. Add or remove cards any time, and tap a limit to change it. Only you can see it.", partner: true },
   ] },
@@ -1202,8 +1208,9 @@ function verCmp(a, b) {
 }
 // Home has the sections: Finance (its pages are tabs inside it; it opens on Overview), then Policies,
 // Energy, Gifts and Move, which open straight to their page. Diag is the ⚙️ at the top of every page.
+// Spotify (v1.36.0) is Glyn's only: never in Hollie's lists, and only shown once his role has loaded.
 const FINANCE_TABS = ["Overview","Budget","Pay Calc","Settle Up","Timesheet","Payslips"];
-const SECTION_TABS = ["Policies","Energy","Gifts","Move"];
+const SECTION_TABS = ["Policies","Energy","Gifts","Move","Spotify"];
 // Hollie's Finance tabs and sections, and every page she can open.
 const PARTNER_FINANCE_TABS = ["Overview","Budget","Pay Calc","Settle Up","Cards"];   // Cards: Hollie's only (v1.35.0)
 const PARTNER_SECTION_TABS = ["Energy","Gifts","Move"];
@@ -3053,6 +3060,7 @@ const ICON = {
   send: "M22 2L11 13 M22 2l-7 20-4-9-9-4 20-7z",
   close: "M18 6L6 18 M6 6l12 12",
   card: "M3 5h18a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2z M1 10h22 M5 15h4",
+  music: "M9 18V5l12-2v13 M3 18a3 3 0 1 0 6 0a3 3 0 1 0-6 0z M15 16a3 3 0 1 0 6 0a3 3 0 1 0-6 0z",
 };
 function LineIcon({ d, size = 20, color = SUBTEXT, width = 1.9 }) {
   return (
@@ -3068,6 +3076,7 @@ const SECTION_LOOK = {
   Energy:   { icon: ICON.zap,    color: "#ffb84a", tint: "rgba(255,184,74,0.14)" },
   Gifts:    { icon: ICON.gift,   color: "#ff8aa3", tint: "rgba(255,107,138,0.14)" },
   Move:     { icon: ICON.home,   color: "#00c88c", tint: "rgba(0,200,140,0.14)" },
+  Spotify:  { icon: ICON.music,  color: "#1ed760", tint: "rgba(30,215,96,0.14)" },
 };
 // Finance's pages, as tabs under the top bar (two rows when the hidden ones are shown).
 function FinanceTabs({ tabs, tab, onGo }) {
@@ -5694,6 +5703,687 @@ function EnergyPage({ user, mfa, onEnterCode, isOwner }) {
   );
 }
 
+// ── Spotify (v1.36.0, Glyn only) ──────────────────────────────────────────────────────────────
+// Glyn's listening stats. The spotify edge function holds the sign-in, saves his plays every 30 minutes
+// (Spotify only ever gives the last 50) and fetches his top artists and tracks for Spotify's three periods
+// (about 4 weeks, 6 months and a year). All time comes from his "Extended streaming history" download,
+// added on this page through spotify_import. Everything is read through owner-only database functions, so
+// nothing reaches Hollie's phone; the Home tile and the page only show on his.
+const SPOTIFY_GREEN = "#1ed760";
+const SPOTIFY_ID_RE = /^[A-Za-z0-9]{22}$/;
+const SPOTIFY_PERIODS = [
+  { k: "short_term", l: "4 weeks" },
+  { k: "medium_term", l: "6 months" },
+  { k: "long_term", l: "Year" },
+  { k: "all", l: "All time" },
+];
+const SPOTIFY_TOP_FRESH_MS = 6 * 3600000;   // Spotify's top lists change about once a day
+const SPOTIFY_ERR = {
+  network: "No connection. Try again when you're back online.",
+  two_step: "Enter your two-step code first.",
+  owner_only: "Only Glyn can use Spotify here.",
+  bad_client_id: "That Client ID doesn't look right. Copy it again from your Spotify app's Settings.",
+  bad_secret: "That Client secret doesn't look right. Tap View client secret in Settings and copy it again.",
+  same_keys: "The Client ID and Client secret are the same. Copy the secret again.",
+  keys_refused: "Spotify didn't accept that Client ID and secret. Copy them again from your Spotify app's Settings.",
+  not_configured: "Add your Spotify app's keys first.",
+  refused: "Spotify said no. Check your email is under User Management in your Spotify app.",
+  busy: "Spotify asked Vaulted to slow down. Try again in a minute.",
+  spotify: "Couldn't reach Spotify. Try again in a minute.",
+  signin: "Please sign in again.",
+  server: "Something went wrong on the server. Try again in a minute.",
+};
+const spotifyErrText = e => SPOTIFY_ERR[e] || SPOTIFY_ERR.server;
+// Back from Spotify's sign-in (?spotify=…).
+const SPOTIFY_RETURN = {
+  expired: "That Spotify sign-in took too long or was already used. Tap Connect Spotify to try again.",
+  cancelled: "Spotify sign-in was cancelled.",
+  not_allowed: "Spotify says your account can't use your Spotify app yet. In the Spotify developer dashboard, open the app → User Management, add your name and Spotify email, then connect again.",
+  error: "Spotify sign-in didn't work. Please try again.",
+};
+// Calls the spotify function. Always resolves; failures come back as {error}.
+async function spotifyCall(action, extra = {}) {
+  try {
+    const { data, error } = await supabase.functions.invoke("spotify", { body: { action, ...extra } });
+    if (error) {
+      let body = null;
+      try { if (error.context && typeof error.context.json === "function") body = await error.context.json(); } catch (e) {}
+      return { error: (body && body.error) || "network" };
+    }
+    return data || {};
+  } catch (e) { return { error: "network" }; }
+}
+// "38m", "4h 12m"; whole hours from 100.
+const listenText = ms => {
+  const m = Math.round((Number(ms) || 0) / 60000);
+  if (m < 60) return m + "m";
+  const h = Math.floor(m / 60);
+  return h >= 100 ? h.toLocaleString("en-GB") + "h" : h + "h " + (m % 60) + "m";
+};
+const monthYear = iso => (iso ? new Date(iso).toLocaleDateString("en-GB", { month: "short", year: "numeric" }) : "");
+// Spotify wants a fresh sign-in 6 months after the last one: the day it's due, and the days left (negative once past).
+function spotifyReauth(consentedAt, now = Date.now()) {
+  const t = Date.parse(consentedAt || "");
+  if (!Number.isFinite(t)) return null;
+  const due = new Date(t); due.setMonth(due.getMonth() + 6);
+  const day = new Date(now); day.setHours(0, 0, 0, 0);
+  const dueDay = new Date(due); dueDay.setHours(0, 0, 0, 0);
+  return { due, days: Math.round((dueDay - day) / DAY_MS) };
+}
+const SPOTIFY_REMIND_DAYS = 14;
+// When a play was, for the Recently played list.
+function playedWhen(iso, now = new Date()) {
+  const d = new Date(iso);
+  const t = d.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
+  if (d.toDateString() === now.toDateString()) return t;
+  const y = new Date(now); y.setDate(now.getDate() - 1);
+  if (d.toDateString() === y.toDateString()) return "Yesterday " + t;
+  return d.toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short" });
+}
+// Genres from the top artists: each artist's weight (its place, or its listening time for all time) shared
+// across its genres. The top six, each with its share.
+function spotifyGenres(artists, weightOf) {
+  const w = new Map();
+  let total = 0;
+  (artists || []).forEach((a, i) => {
+    const gs = [...new Set((a.genres || []).filter(Boolean))];
+    if (!gs.length) return;
+    const x = Number(weightOf(a, i)) || 0;
+    if (!(x > 0)) return;
+    gs.forEach(g => w.set(g, (w.get(g) || 0) + x / gs.length));
+    total += x;
+  });
+  return [...w.entries()].map(([g, v]) => ({ g, share: total ? v / total : 0 })).sort((a, b) => b.share - a.share).slice(0, 6);
+}
+// A track's key in the history: its Spotify id, or "l:" and a short hash of the artist and name (local files).
+function spotifyTrackKey(uri, artist, name) {
+  const m = /^spotify:track:([A-Za-z0-9]{22})$/.exec(String(uri || ""));
+  if (m) return m[1];
+  const s = (String(artist || "") + "|" + String(name || "")).toLowerCase();
+  let h = 0x811c9dc5;
+  for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 0x01000193) >>> 0; }
+  return "l:" + h.toString(36) + s.length.toString(36);
+}
+// Plays from Spotify's history files (already parsed JSON lists). Extended history: ts (when it stopped,
+// UTC), ms_played, master_metadata_* names and spotify_track_uri. Podcasts, audiobooks, videos and plays
+// under 30 seconds are left out. Spotify's one-year download (endTime/trackName) is only counted.
+function spotifyHistoryRows(lists) {
+  const tracks = new Map(), plays = [];
+  let basic = 0, from = null, to = null;
+  for (const list of lists) {
+    if (!Array.isArray(list)) continue;
+    for (const p of list) {
+      if (!p || typeof p !== "object") continue;
+      if (p.endTime && p.trackName && p.ts == null) { basic++; continue; }
+      const name = p.master_metadata_track_name;
+      if (!name || p.episode_name || p.spotify_episode_uri || p.audiobook_title || !p.ts) continue;
+      const ms = Math.round(Number(p.ms_played) || 0);
+      const t = Date.parse(p.ts);
+      if (ms < 30000 || !Number.isFinite(t)) continue;
+      const artist = p.master_metadata_album_artist_name || "";
+      const key = spotifyTrackKey(p.spotify_track_uri, artist, name);
+      if (!tracks.has(key)) tracks.set(key, { k: key, t: String(name).slice(0, 300), a: String(artist).slice(0, 300) || null, al: p.master_metadata_album_album_name ? String(p.master_metadata_album_album_name).slice(0, 300) : null });
+      const at = new Date(t).toISOString();
+      plays.push([at, key, ms]);
+      if (!from || at < from) from = at;
+      if (!to || at > to) to = at;
+    }
+  }
+  plays.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
+  return { tracks, plays, basic, from, to };
+}
+// The files picked: Spotify's zip (only its audio history files are opened, one at a time, as they can be
+// large) or the JSON files themselves.
+async function readSpotifyHistory(files, onStep) {
+  const lists = [];
+  let other = 0;
+  for (const f of files) {
+    const name = String(f.name || "").toLowerCase();
+    if (/\.zip$/.test(name) || /zip/.test(f.type || "")) {
+      const { unzipSync, strFromU8 } = await import("fflate");
+      const buf = new Uint8Array(await f.arrayBuffer());
+      const names = [];
+      unzipSync(buf, { filter: e => { if (/\.json$/i.test(e.name)) names.push(e.name); return false; } });
+      for (const n of names) {
+        const base = n.split("/").pop();
+        if (!/^(Streaming_History_Audio|endsong|StreamingHistory)/i.test(base)) { other++; continue; }
+        if (onStep) onStep("Reading " + base + "…");
+        const one = unzipSync(buf, { filter: e => e.name === n });
+        try { lists.push(JSON.parse(strFromU8(one[n]))); } catch (e) { other++; }
+        await new Promise(r => setTimeout(r, 0));   // let the page show progress
+      }
+    } else if (/\.json$/.test(name) || /json/.test(f.type || "")) {
+      if (onStep) onStep("Reading " + f.name + "…");
+      try { lists.push(JSON.parse(await f.text())); } catch (e) { other++; }
+    } else other++;
+  }
+  return { ...spotifyHistoryRows(lists), other };
+}
+// Into the database in batches (each track's names go once, with its first batch). Plays already there are
+// skipped, so adding the same file twice changes nothing. Returns how many plays were new.
+async function saveSpotifyHistory(got, onStep) {
+  const BATCH = 3000;
+  const sent = new Set();
+  let added = 0;
+  for (let i = 0; i < got.plays.length; i += BATCH) {
+    const chunk = got.plays.slice(i, i + BATCH);
+    const tr = [];
+    for (const p of chunk) if (!sent.has(p[1])) { sent.add(p[1]); tr.push(got.tracks.get(p[1])); }
+    const { data, error } = await jwtRetry(() => supabase.rpc("spotify_import", { p_tracks: tr, p_plays: chunk }));
+    if (error) throw error;
+    added += (data && Number(data.added)) || 0;
+    if (onStep) onStep("Saving " + Math.min(i + BATCH, got.plays.length).toLocaleString("en-GB") + " of " + got.plays.length.toLocaleString("en-GB") + " plays…");
+  }
+  return added;
+}
+// Home's Spotify tile and reminder (Glyn only): this week's listening and when Spotify wants a fresh sign-in.
+function useSpotifyHome(user, on, tick) {
+  const [data, setData] = useState(null);
+  useEffect(() => {
+    if (!user || !on) { setData(null); return; }
+    let gone = false;
+    Promise.resolve(supabase.rpc("spotify_home")).then(({ data, error }) => { if (!gone && !error && data) setData(data); }).catch(() => {});
+    return () => { gone = true; };
+  }, [user, on, tick]);
+  return data;
+}
+function spotifyTileLine(h) {
+  if (!h) return "Your listening stats";
+  if (h.linked && h.status === "reauth") return "Sign in to Spotify again";
+  if (Number(h.week_ms) > 0) return listenText(h.week_ms) + " this week";
+  return h.linked ? "Your listening stats" : "Connect your Spotify";
+}
+
+function SpotifyPage({ user, mfa, onEnterCode, reloadTick, returned, onReturnTaken }) {
+  const twoStep = mfa.level === "aal2";
+  const [state, setState] = useState("loading");     // loading | ready | error
+  const [status, setStatus] = useState(null);        // from the spotify function: keys, sign-in, history
+  const [period, setPeriod] = useState(() => { const v = load(SK.spotifyPeriod, "short_term"); return SPOTIFY_PERIODS.some(p => p.k === v) ? v : "short_term"; });
+  const [tops, setTops] = useState(() => { const v = load(SK.spotifyTop, {}); return v && typeof v === "object" && !Array.isArray(v) ? v : {}; });
+  const [topErr, setTopErr] = useState(null);
+  const [all, setAll] = useState(null);              // spotify_alltime
+  const [allMeta, setAllMeta] = useState({ tracks: {}, artists: {} });
+  const [days, setDays] = useState(null);            // [{day, ms, plays}]
+  const [recent, setRecent] = useState(null);        // [{at, id, name, artists, image}]
+  const [recentErr, setRecentErr] = useState(null);
+  const [more, setMore] = useState({ artists: false, tracks: false, recent: false });
+  const [keys, setKeys] = useState({ id: "", secret: "", open: false });
+  const [busy, setBusy] = useState(null);
+  const [note, setNote] = useState(null);            // {ok, text, where}
+  const [signingIn, setSigningIn] = useState(false);
+  const [sure, setSure] = useState(null);            // "unlink" / "forget": tapped once
+  const [importing, setImporting] = useState(null);  // progress while reading and saving the history
+  const [copied, setCopied] = useState(false);
+  const fileInput = useRef(null);
+  const tapAt = useRef(0), gotAt = useRef(0), lastSig = useRef(null);
+  const topsRef = useRef(tops); topsRef.current = tops;
+  const periodRef = useRef(period); periodRef.current = period;
+  const signRef = useRef("");
+  const asked = useRef(new Set());                   // all-time pictures already asked for on this visit
+  const today = localISO();
+  const monthStart = today.slice(0, 8) + "01";
+  const daysFrom = [monthStart, isoDayShift(today, -29)].sort()[0];
+  const say = (ok, text, where) => setNote({ ok, text, where });
+
+  const loadStatus = useCallback(async () => { const st = await spotifyCall("status"); if (!st.error) setStatus(st); return st; }, []);
+  const loadDays = useCallback(async () => {
+    const { data, error } = await jwtRetry(() => supabase.rpc("spotify_days", { p_from: daysFrom, p_to: today }));
+    if (!error) setDays(Array.isArray(data) ? data : []);
+  }, [daysFrom, today]);
+  const loadAll = useCallback(async () => {
+    const { data, error } = await jwtRetry(() => supabase.rpc("spotify_alltime"));
+    if (!error && data) setAll(data);
+  }, []);
+  const loadTop = useCallback(async (range, force) => {
+    const have = topsRef.current[range];
+    if (!force && have && Date.now() - (Date.parse(have.at) || 0) < SPOTIFY_TOP_FRESH_MS) return;
+    const r = await spotifyCall("top", { range });
+    if (r.error) { setTopErr(r.problem || spotifyErrText(r.error)); return; }
+    if (r.status !== "ok") return;
+    setTopErr(null);
+    setTops(t => { const next = { ...t, [range]: { at: r.at, artists: r.artists || [], tracks: r.tracks || [] } }; save(SK.spotifyTop, next); return next; });
+  }, []);
+  const loadRecent = useCallback(async () => {
+    const r = await spotifyCall("recent");
+    if (r.error) { setRecentErr(r.problem || spotifyErrText(r.error)); return; }
+    setRecentErr(null);
+    if (Array.isArray(r.items)) setRecent(r.items);
+  }, []);
+  const loadPage = useCallback(async force => {
+    const st = await loadStatus();
+    if (st.error) { setState(s => (s === "ready" ? "ready" : "error")); return; }
+    setState("ready");
+    const ok = st.linked && st.status === "ok";
+    if (ok) await loadRecent();        // saves the latest plays first, so the days include them
+    await loadDays();
+    const p = periodRef.current;
+    if (p === "all" || !ok) loadAll();
+    if (ok && p !== "all") loadTop(p, force);
+  }, [loadStatus, loadRecent, loadDays, loadAll, loadTop]);
+  useEffect(() => { loadPage(false); }, [loadPage]);
+  // Pull to refresh: everything again, the top lists too.
+  const firstTick = useRef(reloadTick);
+  useEffect(() => { if (reloadTick !== firstTick.current) loadPage(true); }, [reloadTick, loadPage]);
+
+  // Back from Spotify's sign-in in this window (pop-ups blocked).
+  useEffect(() => {
+    if (!returned) return;
+    onReturnTaken();
+    if (returned === "linked") { say(true, "Spotify's connected.", "top"); loadPage(true); }
+    else say(false, SPOTIFY_RETURN[returned] || SPOTIFY_RETURN.error, "connect");
+  }, [returned, onReturnTaken, loadPage]);
+  // Spotify's sign-in is open in another tab: watch for it to finish (the sign-in time on the server changes).
+  useEffect(() => {
+    if (!signingIn) return;
+    let stop = false, running = false, timer = null, tries = 0;
+    const tick = async () => {
+      if (stop || running) return;
+      running = true; clearTimeout(timer);
+      let st;
+      try { st = await spotifyCall("status"); } finally { running = false; }
+      if (stop) return;
+      tries++;
+      if (st && !st.error && st.linked && st.status === "ok" && (st.consentedAt || "") !== signRef.current) {
+        setSigningIn(false); setStatus(st); haptic("success"); say(true, "Spotify's connected.", "top"); loadPage(true);
+        return;
+      }
+      if (tries >= 200) { setSigningIn(false); say(false, "The Spotify sign-in didn't finish. Tap Connect Spotify to try again.", "connect"); return; }
+      timer = setTimeout(tick, 3000);
+    };
+    tick();
+    const onVis = () => { if (!document.hidden) tick(); };
+    document.addEventListener("visibilitychange", onVis);
+    return () => { stop = true; clearTimeout(timer); document.removeEventListener("visibilitychange", onVis); };
+  }, [signingIn, loadPage]);
+
+  // All time: pictures (and genres) for the artists and tracks on show that don't have one yet.
+  const linkedOk = !!(status && status.linked && status.status === "ok");
+  useEffect(() => {
+    if (!all || !linkedOk || period !== "all") return;
+    const tn = more.tracks ? 50 : 10, an = more.artists ? 50 : 10;
+    const tracks = (all.top_tracks || []).slice(0, tn).filter(t => !t.image && SPOTIFY_ID_RE.test(t.key) && !asked.current.has("t:" + t.key)).map(t => t.key).slice(0, 20);
+    const artists = (all.top_artists || []).slice(0, an).filter(a => !a.image && !asked.current.has("a:" + a.name)).map(a => a.name).slice(0, 20);
+    if (!tracks.length && !artists.length) return;
+    tracks.forEach(k => asked.current.add("t:" + k)); artists.forEach(n => asked.current.add("a:" + n));
+    spotifyCall("meta", { tracks, artists }).then(r => {
+      if (r && !r.error) setAllMeta(m => ({ tracks: { ...m.tracks, ...(r.tracks || {}) }, artists: { ...m.artists, ...(r.artists || {}) } }));
+    });
+  }, [all, linkedOk, period, more.tracks, more.artists]);
+
+  // ── Actions ──
+  const pickPeriod = k => {
+    if (k === period) return;
+    haptic(); setPeriod(k); save(SK.spotifyPeriod, k);
+    setMore(m => ({ ...m, artists: false, tracks: false }));
+    if (k === "all") loadAll(); else if (linkedOk) loadTop(k, false);
+  };
+  const saveKeys = async () => {
+    if (busy) return;
+    haptic(); setNote(null); setBusy("keys");
+    const r = await spotifyCall("config", { clientId: keys.id.trim(), clientSecret: keys.secret.trim() });
+    setBusy(null);
+    if (r.error) { say(false, spotifyErrText(r.error), "connect"); return; }
+    haptic("success");
+    setKeys({ id: "", secret: "", open: false });
+    say(true, "Keys saved. Now tap Connect Spotify.", "connect");
+    await loadStatus();
+  };
+  const connect = async () => {
+    if (busy) return;
+    haptic(); setNote(null); setBusy("link");
+    const r = await spotifyCall("link");
+    setBusy(null);
+    if (!r.url) { say(false, spotifyErrText(r.error), "connect"); return; }
+    signRef.current = (status && status.consentedAt) || "";
+    const w = window.open(r.url, "_blank");
+    if (w) { try { w.opener = null; } catch (e) {} setSigningIn(true); return; }
+    window.location.href = r.url;   // pop-ups blocked: sign in in this window instead
+  };
+  const disconnect = async () => {
+    if (sure !== "unlink") { haptic(); setSure("unlink"); return; }
+    haptic(); setSure(null); setBusy("unlink");
+    const r = await spotifyCall("unlink");
+    setBusy(null);
+    if (r.error) { say(false, spotifyErrText(r.error), "connection"); return; }
+    say(true, "Disconnected. The plays already saved are kept.", "connect");
+    await loadStatus();
+  };
+  const removeHistory = async () => {
+    if (sure !== "forget") { haptic(); setSure("forget"); return; }
+    haptic(); setSure(null); setBusy("forget");
+    const { error } = await supabase.rpc("spotify_forget_history");
+    setBusy(null);
+    if (error) { say(false, spotifyErrText(/two_step/.test(error.message || "") ? "two_step" : isNetworkError(error) ? "network" : "server"), "history"); return; }
+    say(true, "Your history download is removed. Add it again any time.", "history");
+    await Promise.all([loadStatus(), loadAll(), loadDays()]);
+  };
+  const copyRedirect = async () => {
+    haptic();
+    try { await navigator.clipboard.writeText(status.redirect); setCopied(true); setTimeout(() => setCopied(false), 2000); } catch (e) {}
+  };
+  // The history download, from the file picker.
+  const importHistory = async (files, input) => {
+    gotAt.current = Date.now();
+    const fs = Array.from(files || []);
+    if (input) input.value = "";
+    if (!fs.length || importing) return;
+    const sig = fs.map(f => f.name + ":" + f.size + ":" + (f.lastModified || 0)).join("|");
+    if (lastSig.current && lastSig.current.sig === sig && lastSig.current.tap === tapAt.current) return;   // change and input both fired
+    lastSig.current = { sig, tap: tapAt.current };
+    setNote(null); setImporting("Reading your history…");
+    try {
+      const got = await readSpotifyHistory(fs, setImporting);
+      if (!got.plays.length) {
+        say(false, got.basic
+          ? "That's Spotify's one-year download. For all time, ask Spotify for Extended streaming history instead."
+          : "No listening history in that file. Pick the zip from Spotify's email (my_spotify_data.zip).", "history");
+        return;
+      }
+      const added = await saveSpotifyHistory(got, setImporting);
+      haptic("success");
+      const dup = got.plays.length - added;
+      say(true, "Added " + added.toLocaleString("en-GB") + " plays, " + monthYear(got.from) + " to " + monthYear(got.to) + "."
+        + (dup > 0 ? " " + dup.toLocaleString("en-GB") + " were already here." : ""), "top");
+      setPeriod("all"); save(SK.spotifyPeriod, "all");
+      await Promise.all([loadStatus(), loadAll(), loadDays()]);
+    } catch (e) {
+      say(false, isNetworkError(e) ? "Lost the connection part way. Add the file again: plays already saved are skipped." : "Couldn't read that file. Use the zip straight from Spotify's email.", "history");
+    } finally { setImporting(null); }
+  };
+  const importRef = useRef(importHistory); importRef.current = importHistory;
+  const pickFile = () => {
+    if (importing) return;
+    haptic(); tapAt.current = Date.now(); setNote(null);
+    const el = fileInput.current;
+    if (el) { el.value = ""; el.click(); }
+  };
+  // Android sometimes fills the file box without saying so: look at it on coming back.
+  useEffect(() => {
+    const rescue = () => setTimeout(() => {
+      const el = fileInput.current;
+      if (!el || !tapAt.current || Date.now() - tapAt.current > 3 * 60000 || gotAt.current >= tapAt.current) return;
+      if (el.files && el.files.length) importRef.current(el.files, el);
+    }, 180);
+    const onVis = () => { if (!document.hidden) rescue(); };
+    document.addEventListener("visibilitychange", onVis);
+    window.addEventListener("focus", rescue);
+    return () => { document.removeEventListener("visibilitychange", onVis); window.removeEventListener("focus", rescue); };
+  }, []);
+
+  // ── Styles (as Energy) ──
+  const card = { background: "#141824", borderRadius: 12, border: "1px solid #1e2535", padding: "13px 14px", marginBottom: 10 };
+  const hdr = { fontSize: 11.5, color: SUBTEXT, fontWeight: 700, letterSpacing: 1, textTransform: "uppercase", marginBottom: 6 };
+  const small = { fontSize: 13, color: SUBTEXT, lineHeight: 1.5 };
+  const mini = { background: "#1e2535", border: "1px solid #2a3050", borderRadius: 7, color: "#8ec5ff", fontSize: 12.5, fontWeight: 700, padding: "7px 11px", cursor: "pointer", whiteSpace: "nowrap", flexShrink: 0, fontFamily: "inherit" };
+  const bigBtn = { background: "#1a3a5a", border: "1px solid #2a5a8a", borderRadius: 10, color: "#8ec5ff", fontSize: 15, fontWeight: 700, padding: "13px", cursor: "pointer", fontFamily: "inherit" };
+  const greenBtn = { ...bigBtn, background: "rgba(30,215,96,0.14)", border: "1px solid rgba(30,215,96,0.5)", color: SPOTIFY_GREEN };
+  const inp = { width: "100%", boxSizing: "border-box", background: "#0d1117", border: "1px solid #2a3050", borderRadius: 8, color: "#e8eaf0", fontSize: 15, padding: "12px 14px", marginBottom: 10, fontFamily: "inherit" };
+  const moreBtn = { width: "100%", background: "transparent", border: "none", color: "#8ec5ff", fontSize: 13.5, fontWeight: 700, padding: "10px 0 2px", cursor: "pointer", fontFamily: "inherit" };
+  const noteFor = where => note && note.where === where
+    ? <div style={{ fontSize: 13.5, color: note.ok ? "#00c88c" : "#ff6b8a", margin: "8px 0 2px", lineHeight: 1.5 }}>{note.text}</div> : null;
+  const codeBtn = <button onClick={() => { haptic(); onEnterCode(); }} style={mini}>Enter code</button>;
+  const fileEl = <input ref={fileInput} type="file" accept=".zip,.json,application/zip,application/json" multiple
+    onChange={e => importHistory(e.target.files, e.target)} onInput={e => importHistory(e.target.files, e.target)} style={{ display: "none" }}/>;
+  const pic = (src, round, size = 44) => src
+    ? <img src={src} alt="" loading="lazy" referrerPolicy="no-referrer" style={{ width: size, height: size, borderRadius: round ? size / 2 : 6, objectFit: "cover", flexShrink: 0, background: "#1e2535" }}/>
+    : <span style={{ width: size, height: size, borderRadius: round ? size / 2 : 6, background: "#1e2535", flexShrink: 0, display: "flex", alignItems: "center", justifyContent: "center" }}><LineIcon d={ICON.music} size={Math.round(size * 0.42)}/></span>;
+  // One row of a list: place, picture, name and a line under it, a figure on the right; opens in Spotify.
+  const row = (k, { n, img, round, title, sub, right, href }) => {
+    const style = { display: "flex", alignItems: "center", gap: 10, padding: "7px 0", borderBottom: "1px solid #1a1f2e", textDecoration: "none", color: "inherit" };
+    const body = <>
+      {n != null && <span style={{ width: 20, textAlign: "right", fontSize: 13, fontWeight: 700, color: SUBTEXT, flexShrink: 0 }}>{n}</span>}
+      {pic(img, round)}
+      <span style={{ flex: 1, minWidth: 0 }}>
+        <span style={{ display: "block", fontSize: 14.5, fontWeight: 700, color: "#e8eaf0", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{title}</span>
+        {sub && <span style={{ display: "block", fontSize: 12.5, color: SUBTEXT, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", marginTop: 1 }}>{sub}</span>}
+      </span>
+      {right && <span style={{ fontSize: 12.5, color: SUBTEXT, flexShrink: 0, textAlign: "right", lineHeight: 1.35 }}>{right}</span>}
+    </>;
+    return href ? <a key={k} href={href} target="_blank" rel="noopener noreferrer" style={style}>{body}</a> : <div key={k} style={style}>{body}</div>;
+  };
+  const openUrl = (kind, id) => (id && SPOTIFY_ID_RE.test(id) ? "https://open.spotify.com/" + kind + "/" + id : null);
+
+  if (state !== "ready") {
+    const box = (body, extra) => <div style={{ ...card, textAlign: "center", padding: "22px 14px", lineHeight: 1.55 }}><div style={{ marginBottom: 8, display: "flex", justifyContent: "center" }}><LineIcon d={ICON.music} size={28} color={SPOTIFY_GREEN}/></div>{body}{extra}</div>;
+    if (state === "loading") return box(<div style={small}>Loading…</div>);
+    return box(<div style={{ ...small, color: "#ff6b8a" }}>Couldn't load Spotify.</div>,
+      <button onClick={() => { haptic(); setState("loading"); loadPage(false); }} style={{ ...bigBtn, width: "100%", marginTop: 12 }}>Try again</button>);
+  }
+
+  // ── What there is to show ──
+  const configured = !!(status && status.configured);
+  const linked = !!(status && status.linked);
+  const reauth = linked && status.status === "reauth";
+  const hist = status && status.history && status.history.plays > 0 ? status.history : null;
+  const showStats = linked || !!hist;
+  const shownPeriod = !linked && hist ? "all" : period;
+  const top = shownPeriod === "all" ? null : tops[shownPeriod] || null;
+  const allArtists = all ? (all.top_artists || []).map(a => {
+    const m = allMeta.artists[a.name] || {};
+    return { name: a.name, image: a.image || m.image || null, genres: (a.genres && a.genres.length ? a.genres : m.genres) || [], id: a.id || null, ms: a.ms, plays: a.plays };
+  }) : [];
+  const allTracks = all ? (all.top_tracks || []).map(t => ({ key: t.key, name: t.name || "Unknown", artists: t.artist || "", image: t.image || (allMeta.tracks[t.key] || {}).image || null, plays: t.plays, ms: t.ms })) : [];
+  const artistsList = shownPeriod === "all" ? allArtists : top ? top.artists : [];
+  const tracksList = shownPeriod === "all" ? allTracks : top ? top.tracks : [];
+  const genres = shownPeriod === "all" ? spotifyGenres(allArtists, a => a.ms) : spotifyGenres(artistsList, (a, i) => 50 - i);
+  const reauthInfo = linked && !reauth ? spotifyReauth(status.consentedAt) : null;
+
+  // Listening time: this week (from Monday), this month, the last 30 days.
+  const byDay = Object.fromEntries((days || []).map(d => [d.day, Number(d.ms) || 0]));
+  const weekStart = (() => { const d = new Date(); return localISO(new Date(d.getFullYear(), d.getMonth(), d.getDate() - ((d.getDay() + 6) % 7))); })();
+  const sumFrom = from => Object.entries(byDay).reduce((a, [d, v]) => (d >= from && d <= today ? a + v : a), 0);
+  const weekMs = sumFrom(weekStart), monthMs = sumFrom(monthStart);
+  const last30 = []; for (let i = 29; i >= 0; i--) last30.push(isoDayShift(today, -i));
+  const maxDay = Math.max(0, ...last30.map(d => byDay[d] || 0));
+  const bestDay = maxDay > 0 ? last30.find(d => byDay[d] === maxDay) : null;
+  const countingFrom = !hist && status && status.linkedAt ? localISO(new Date(status.linkedAt)) : null;
+
+  const listCard = (title, list, kind) => {
+    const isArtists = kind === "artists";
+    const open = more[kind];
+    const shown = list.slice(0, open ? 50 : 10);
+    return (
+      <div style={card}>
+        <div style={hdr}>{title}</div>
+        {shown.map((x, i) => isArtists
+          ? row("a" + i + x.name, { n: i + 1, img: x.image, round: true, title: x.name,
+              sub: shownPeriod === "all" ? x.plays.toLocaleString("en-GB") + " plays" : (x.genres || []).slice(0, 2).join(", ") || null,
+              right: shownPeriod === "all" ? listenText(x.ms) : null, href: openUrl("artist", x.id) })
+          : row("t" + i + (x.id || x.key), { n: i + 1, img: x.image, title: x.name, sub: x.artists || null,
+              right: shownPeriod === "all" ? x.plays.toLocaleString("en-GB") + " plays" : null, href: openUrl("track", x.id || x.key) }))}
+        {list.length > 10 && <button onClick={() => { haptic(); setMore(m => ({ ...m, [kind]: !m[kind] })); }} style={moreBtn}>{open ? "Show fewer" : "Show all " + Math.min(list.length, 50)}</button>}
+      </div>
+    );
+  };
+
+  return (
+    <div style={{ overflowX: "hidden" }}>
+      {fileEl}
+      {note && note.where === "top" && <div style={{ ...card, borderColor: note.ok ? "#1a4030" : "#5a1a2a", color: note.ok ? "#00c88c" : "#ff6b8a", fontSize: 13.5, fontWeight: 600 }}>{note.text}</div>}
+
+      {/* ── Connect: keys, then the sign-in (or a fresh one after 6 months) ── */}
+      {(!linked || reauth) && (
+        <div style={{ ...card, borderColor: reauth ? "#ffb84a" : "#1e2535" }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 8 }}>
+            <LineIcon d={ICON.music} size={22} color={reauth ? "#ffb84a" : SPOTIFY_GREEN}/>
+            <span style={{ fontSize: 16, fontWeight: 800, color: reauth ? "#ffb84a" : "#e8eaf0" }}>{reauth ? "Sign in to Spotify again" : "Connect Spotify"}</span>
+          </div>
+          {reauth
+            ? <div style={{ ...small, marginBottom: 10 }}>Spotify asks for a fresh sign-in every 6 months. Until then, new plays aren't being saved.</div>
+            : !configured
+              ? <>
+                  <div style={{ ...small, marginBottom: 8 }}>See your top artists, songs and genres, and how much you listen. First, make a Spotify app on <b style={{ color: "#e8eaf0" }}>developer.spotify.com/dashboard</b> → Create app. Tick <b style={{ color: "#e8eaf0" }}>Web API</b> and add this Redirect URI:</div>
+                  <div style={{ display: "flex", gap: 8, alignItems: "center", marginBottom: 10 }}>
+                    <div style={{ flex: 1, minWidth: 0, background: "#0d1117", border: "1px solid #2a3050", borderRadius: 8, padding: "9px 10px", fontSize: 12, color: "#e8eaf0", wordBreak: "break-all", lineHeight: 1.4 }}>{status && status.redirect}</div>
+                    <button onClick={copyRedirect} style={mini}>{copied ? "Copied" : "Copy"}</button>
+                  </div>
+                  <div style={{ ...small, marginBottom: 10 }}>Then copy the app's <b style={{ color: "#e8eaf0" }}>Client ID</b> and <b style={{ color: "#e8eaf0" }}>Client secret</b> from its Settings into the boxes below.</div>
+                </>
+              : <div style={{ ...small, marginBottom: 10 }}>Your Spotify app's keys are saved. Tap Connect Spotify and agree to let Vaulted read your listening.</div>}
+          {(!configured || keys.open) && (
+            !twoStep
+              ? <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, marginBottom: 8 }}><span style={small}>{mfa.hasFactor ? "Enter your two-step code to add the keys." : "Two-step sign-in is needed: turn it on in Diag → Bank & two-step."}</span>{mfa.hasFactor && codeBtn}</div>
+              : <>
+                  <input value={keys.id} onChange={e => { const v = e.target.value; setKeys(k => ({ ...k, id: v })); }} placeholder="Client ID" autoCapitalize="none" autoCorrect="off" spellCheck={false} autoComplete="off" style={inp}/>
+                  <input value={keys.secret} onChange={e => { const v = e.target.value; setKeys(k => ({ ...k, secret: v })); }} placeholder="Client secret" autoCapitalize="none" autoCorrect="off" spellCheck={false} autoComplete="off" style={inp}/>
+                  <button onClick={saveKeys} disabled={!!busy || !keys.id.trim() || !keys.secret.trim()} style={{ ...bigBtn, width: "100%", opacity: busy === "keys" || !keys.id.trim() || !keys.secret.trim() ? 0.6 : 1 }}>{busy === "keys" ? "Checking…" : "Save keys"}</button>
+                  <div style={{ ...small, marginTop: 8 }}>The keys are kept on Vaulted's server, not on this phone.</div>
+                </>
+          )}
+          {configured && !keys.open && (
+            !twoStep
+              ? <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10 }}><span style={small}>{mfa.hasFactor ? "Enter your two-step code to connect." : "Two-step sign-in is needed: turn it on in Diag → Bank & two-step."}</span>{mfa.hasFactor && codeBtn}</div>
+              : <>
+                  <button onClick={connect} disabled={!!busy || signingIn} style={{ ...greenBtn, width: "100%", opacity: busy === "link" ? 0.6 : 1 }}>{signingIn ? "Waiting for Spotify…" : busy === "link" ? "Opening Spotify…" : reauth ? "Sign in again" : "Connect Spotify"}</button>
+                  {signingIn && <div style={{ ...small, marginTop: 8 }}>Sign in and tap Agree in the Spotify tab, then come back here. <button onClick={() => setSigningIn(false)} style={{ ...mini, marginLeft: 6 }}>Stop</button></div>}
+                  {!reauth && <button onClick={() => { haptic(); setKeys(k => ({ ...k, open: true })); }} style={{ ...moreBtn, color: SUBTEXT, fontWeight: 600 }}>Change keys</button>}
+                </>
+          )}
+          {noteFor("connect")}
+        </div>
+      )}
+
+      {showStats && <>
+        {/* ── Listening time ── */}
+        {linked && (
+          <div style={card}>
+            <div style={{ display: "flex", justifyContent: "space-between", gap: 10 }}>
+              <div>
+                <div style={hdr}>This week</div>
+                <div style={{ fontSize: 30, fontWeight: 800, color: "#e8eaf0", lineHeight: 1.15 }}>{listenText(weekMs)}</div>
+              </div>
+              <div style={{ textAlign: "right" }}>
+                <div style={hdr}>{energyMonthName(today)}</div>
+                <div style={{ fontSize: 20, fontWeight: 800, color: "#e8eaf0", lineHeight: 1.4 }}>{listenText(monthMs)}</div>
+              </div>
+            </div>
+            <div style={{ ...hdr, marginTop: 12 }}>Last 30 days</div>
+            <div style={{ display: "flex", alignItems: "flex-end", gap: 2, height: 84 }} aria-label="Listening time each day for the last 30 days">
+              {last30.map(d => {
+                const v = byDay[d] || 0;
+                return <div key={d} title={energyDayLabel(d) + ": " + listenText(v)} style={{ flex: 1, minWidth: 0, height: v ? Math.max(3, Math.round(v / maxDay * 84)) : 2, borderRadius: 2,
+                  background: v ? (d === today ? SPOTIFY_GREEN : "rgba(30,215,96,0.5)") : "#1e2535" }}/>;
+              })}
+            </div>
+            <div style={{ display: "flex", justifyContent: "space-between", fontSize: 12, color: SUBTEXT, marginTop: 4 }}><span>{energyDayLabel(last30[0])}</span><span>Today</span></div>
+            {bestDay && <div style={{ ...small, marginTop: 8 }}>Most in a day: <b style={{ color: "#e8eaf0" }}>{listenText(maxDay)}</b> on {energyDayLabel(bestDay)}</div>}
+            {countingFrom && countingFrom > last30[0] && <div style={{ ...small, marginTop: 4 }}>Counting since you connected on {energyDayLabel(countingFrom)}.</div>}
+          </div>
+        )}
+
+        {/* ── The period: Spotify's three, or all time ── */}
+        {linked && (
+          <div style={{ display: "flex", gap: 4, background: "#141824", border: "1px solid #1e2535", borderRadius: 11, padding: 4, marginBottom: 10 }} role="tablist" aria-label="Period">
+            {SPOTIFY_PERIODS.map(p => (
+              <button key={p.k} role="tab" aria-selected={period === p.k} onClick={() => pickPeriod(p.k)} style={{ flex: 1, minWidth: 0, background: period === p.k ? "rgba(30,215,96,0.14)" : "transparent",
+                border: "1px solid " + (period === p.k ? "rgba(30,215,96,0.5)" : "transparent"), borderRadius: 8, color: period === p.k ? SPOTIFY_GREEN : SUBTEXT,
+                fontSize: 13, fontWeight: 700, padding: "9px 2px", cursor: "pointer", fontFamily: "inherit", whiteSpace: "nowrap" }}>{p.l}</button>
+            ))}
+          </div>
+        )}
+
+        {/* ── All time: totals and each year, or how to get the history ── */}
+        {shownPeriod === "all" && (
+          <div style={card}>
+            <div style={hdr}>All time</div>
+            {all && all.plays > 0 ? <>
+              <div style={{ fontSize: 30, fontWeight: 800, color: "#e8eaf0", lineHeight: 1.15 }}>{all.ms >= 3600000 ? Math.round(all.ms / 3600000).toLocaleString("en-GB") + " hours" : listenText(all.ms)}</div>
+              <div style={{ ...small, marginTop: 2 }}>{all.plays.toLocaleString("en-GB")} plays · {all.tracks.toLocaleString("en-GB")} songs · {all.artists.toLocaleString("en-GB")} artists{all.first_at ? " · since " + monthYear(all.first_at) : ""}</div>
+              {(all.years || []).length > 1 && (() => {
+                const maxY = Math.max(...all.years.map(y => Number(y.ms) || 0), 1);
+                return (
+                  <div style={{ marginTop: 10 }}>
+                    {all.years.slice().reverse().map(y => (
+                      <div key={y.year} style={{ display: "flex", alignItems: "center", gap: 8, padding: "4px 0" }}>
+                        <span style={{ width: 40, fontSize: 13, fontWeight: 700, color: "#e8eaf0", flexShrink: 0 }}>{y.year}</span>
+                        <span style={{ flex: 1, height: 10, background: "#1e2535", borderRadius: 5, overflow: "hidden" }}><span style={{ display: "block", height: "100%", width: Math.max(2, Math.round((Number(y.ms) || 0) / maxY * 100)) + "%", background: SPOTIFY_GREEN, borderRadius: 5 }}/></span>
+                        <span style={{ width: 66, textAlign: "right", fontSize: 12.5, color: SUBTEXT, flexShrink: 0 }}>{listenText(y.ms)}</span>
+                      </div>
+                    ))}
+                  </div>
+                );
+              })()}
+            </> : <div style={small}>{all ? "Nothing yet." : "Loading…"}</div>}
+            {!hist && (
+              <div style={{ borderTop: "1px solid #1a1f2e", marginTop: 10, paddingTop: 10 }}>
+                <div style={small}>{all && all.plays > 0 ? "So far this only counts what Vaulted has saved since you connected. " : ""}For all time, ask Spotify for your full history: on spotify.com go to <b style={{ color: "#e8eaf0" }}>Account → Account privacy → Download your data</b>, tick <b style={{ color: "#e8eaf0" }}>Extended streaming history</b> and request it. It can take a few weeks. When Spotify emails you, download the zip and add it here.</div>
+                <button onClick={pickFile} disabled={!!importing} style={{ ...greenBtn, width: "100%", marginTop: 10, opacity: importing ? 0.6 : 1 }}>{importing || "Add history file"}</button>
+                {noteFor("history")}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* ── Top artists, tracks and genres ── */}
+        {shownPeriod !== "all" && !top && (
+          <div style={card}><div style={small}>{topErr || (reauth ? "Sign in to Spotify again to see your top artists and songs." : "Loading your top artists and songs…")}</div></div>
+        )}
+        {artistsList.length > 0 && listCard("Top artists", artistsList, "artists")}
+        {tracksList.length > 0 && listCard("Top songs", tracksList, "tracks")}
+        {genres.length > 0 && (
+          <div style={card}>
+            <div style={hdr}>Top genres</div>
+            {genres.map(g => (
+              <div key={g.g} style={{ padding: "5px 0" }}>
+                <div style={{ display: "flex", justifyContent: "space-between", gap: 10, fontSize: 14, marginBottom: 4 }}>
+                  <span style={{ color: "#e8eaf0", fontWeight: 600, textTransform: "capitalize", minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{g.g}</span>
+                  <span style={{ color: SUBTEXT, flexShrink: 0 }}>{Math.round(g.share * 100)}%</span>
+                </div>
+                <div style={{ height: 8, background: "#1e2535", borderRadius: 4, overflow: "hidden" }}><div style={{ height: "100%", width: Math.max(2, Math.round(g.share / genres[0].share * 100)) + "%", background: SPOTIFY_GREEN, borderRadius: 4 }}/></div>
+              </div>
+            ))}
+            <div style={{ ...small, marginTop: 6 }}>From your top artists. Spotify doesn't tag every artist with a genre.</div>
+          </div>
+        )}
+        {topErr && top && shownPeriod !== "all" && <div style={{ fontSize: 13, color: "#ffb84a", margin: "0 4px 10px", lineHeight: 1.5 }}>{topErr}</div>}
+
+        {/* ── Recently played ── */}
+        {linked && !reauth && (
+          <div style={card}>
+            <div style={hdr}>Recently played</div>
+            {recent == null && !recentErr && <div style={small}>Loading…</div>}
+            {recentErr && <div style={{ fontSize: 13, color: "#ffb84a", lineHeight: 1.5 }}>{recentErr}</div>}
+            {recent && !recent.length && <div style={small}>Nothing played lately.</div>}
+            {recent && recent.slice(0, more.recent ? 50 : 10).map((x, i) => row("r" + i + x.at, { img: x.image, title: x.name, sub: x.artists, right: playedWhen(x.at), href: openUrl("track", x.id) }))}
+            {recent && recent.length > 10 && <button onClick={() => { haptic(); setMore(m => ({ ...m, recent: !m.recent })); }} style={moreBtn}>{more.recent ? "Show fewer" : "Show all " + recent.length}</button>}
+          </div>
+        )}
+      </>}
+
+      {/* ── The connection and the history download ── */}
+      {(linked || hist) && (
+        <div style={card}>
+          <div style={hdr}>Connection</div>
+          {linked && <>
+            <div style={small}>{reauth ? "Signed out by Spotify" : "Connected" + (status.name ? " as " + status.name : "")}{!reauth && status.lastPoll ? " · checked " + agoText(status.lastPoll) : ""}</div>
+            {reauthInfo && <div style={{ ...small, color: reauthInfo.days <= SPOTIFY_REMIND_DAYS ? "#ffb84a" : SUBTEXT }}>Spotify asks you to sign in again by {reauthInfo.due.toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" })}.</div>}
+            {status.problem && !reauth && <div style={{ fontSize: 13, color: "#ffb84a", marginTop: 4, lineHeight: 1.5 }}>{status.problem}</div>}
+          </>}
+          {hist && <div style={{ ...small, marginTop: linked ? 8 : 0 }}>Full history: {Number(hist.plays).toLocaleString("en-GB")} plays, {monthYear(hist.first_at)} to {monthYear(hist.last_at)}.</div>}
+          {(() => {
+            const canUnlink = linked && !reauth;
+            const needCode = !twoStep && (canUnlink || !!hist);
+            if (!hist && !canUnlink) return null;
+            return <>
+              <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginTop: 10 }}>
+                {hist && <button onClick={pickFile} disabled={!!importing} style={mini}>{importing ? "Adding…" : "Add more history"}</button>}
+                {needCode ? codeBtn : <>
+                  {hist && <button onClick={removeHistory} disabled={!!busy} style={{ ...mini, color: "#ff6b8a" }}>{busy === "forget" ? "Removing…" : sure === "forget" ? "Remove history?" : "Remove history"}</button>}
+                  {canUnlink && <button onClick={disconnect} disabled={!!busy} style={{ ...mini, color: "#ff6b8a" }}>{busy === "unlink" ? "Disconnecting…" : sure === "unlink" ? "Disconnect?" : "Disconnect"}</button>}
+                </>}
+              </div>
+              {needCode && <div style={{ ...small, marginTop: 6 }}>Enter your two-step code to {[canUnlink && "disconnect", hist && "remove the history"].filter(Boolean).join(" or ")}.</div>}
+            </>;
+          })()}
+          {importing && hist && <div style={{ ...small, marginTop: 8 }}>{importing}</div>}
+          {noteFor("connection")}
+          {hist && noteFor("history")}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export default function App() {
   const [tab,setTab]=useState("Home");
   const [policyTick,setPolicyTick]=useState(0);        // pull-to-refresh reloads the Policies page too
@@ -5868,6 +6558,10 @@ export default function App() {
   const loadBankRef=useRef(null);
   const [linkSheet,setLinkSheet]=useState(null);   // Monzo linking progress
   const [bankReturn,setBankReturn]=useState(()=>{try{const v=new URLSearchParams(window.location.search).get("bank");return v&&/^[a-z]{2,12}$/.test(v)?v:null;}catch(e){return null;}});
+  // Back from Spotify's sign-in (?spotify=…): handed to the Spotify page once Glyn's role is known.
+  const [spotifyReturn,setSpotifyReturn]=useState(()=>{try{const v=new URLSearchParams(window.location.search).get("spotify");return v&&/^[a-z_]{2,16}$/.test(v)?v:null;}catch(e){return null;}});
+  const [spotifyNote,setSpotifyNote]=useState(null);   // that result, for the page to show
+  const takeSpotifyNote=useCallback(()=>setSpotifyNote(null),[]);
   const [paySeen,setPaySeen]=useState(()=>loadText(SK.paySeen));
   // Which payment pays each bill, the house-savings pots, and what Vaulted filled in (bank_prefs).
   const [bankPrefs,setBankPrefs]=useState(null);
@@ -6014,6 +6708,16 @@ export default function App() {
     setLinkSheet(bankReturn==="approve"?{phase:"wait"}:{phase:"error",msg:BANK_RETURN[bankReturn]||BANK_RETURN.error});
     setBankReturn(null);
   },[bankReturn,user,mfa.checked,mfa.need]);
+  // Back from Spotify's sign-in (?spotify=…): tidy the address; on Glyn's phone, open the Spotify page with the result.
+  React.useEffect(()=>{
+    if(!spotifyReturn)return;
+    try{const u=new URL(window.location.href);u.searchParams.delete("spotify");window.history.replaceState(null,"",u.pathname+u.search+u.hash);}catch(e){}
+  },[]);
+  React.useEffect(()=>{
+    if(!spotifyReturn||!user||!roleKnown||!mfa.checked||mfa.need)return;
+    if(isOwner){setSpotifyNote(spotifyReturn);setTab("Spotify");window.scrollTo(0,0);}
+    setSpotifyReturn(null);
+  },[spotifyReturn,user,roleKnown,isOwner,mfa.checked,mfa.need]);
   // Monzo's sign-in is open in another tab: watch for it to come back (the sign-in time on the
   // server changes), then wait for the approval.
   const linkSigningIn=!!(linkSheet&&linkSheet.phase==="signin");
@@ -6104,6 +6808,9 @@ export default function App() {
   },[]);
   // Home's Energy tile: this month's electricity and gas so far, and the rates.
   const homeEnergy=useHomeEnergy(user,isOwner?policyList:null);
+  // Home's Spotify tile (Glyn only): read again on pull to refresh and each time Home comes back.
+  const spotifyHome=useSpotifyHome(user,isOwner&&roleKnown,policyTick*2+(tab==="Home"?1:0));
+  const [spotifyNoticeSeen,setSpotifyNoticeSeen]=useState(()=>load(SK.spotifyNotice,null));
 
   // Auto-scroll the page while dragging a bill near the top/bottom edge
   React.useEffect(() => {
@@ -8624,11 +9331,20 @@ const calcTimesheetTotals = days => {
     return next.g.name + "'s birthday " + (next.b.days === 0 ? "today" : next.b.days === 1 ? "tomorrow" : next.b.next.toLocaleDateString("en-GB", { day: "numeric", month: "short" }));
   })();
   const movePrice = movePlan && movePlan.mc ? Number(movePlan.mc.newPrice) || 0 : 0;
-  const sectionTiles = (isOwner ? SECTION_TABS : PARTNER_SECTION_TABS).map(t => ({ t,
+  const sectionTiles = (isOwner ? SECTION_TABS : PARTNER_SECTION_TABS).filter(t => t !== "Spotify" || (isOwner && roleKnown)).map(t => ({ t,
     sub: t === "Policies" ? (policyNext ? "Next due " + policyDayNear(policyNext.end_date, todayIso) : "Your policies and deals")
       : t === "Energy" ? (energyPounds != null ? "Heading for £" + Math.round(energyPounds).toLocaleString("en-GB") + " this month" : "Electricity and gas")
       : t === "Gifts" ? giftLine
+      : t === "Spotify" ? spotifyTileLine(spotifyHome)
       : movePrice > 0 ? "£" + Math.round(movePrice / 1000) + "k house plan" : "Plan the move" }));
+  // Spotify (Glyn only): signed out after 6 months, or that coming up in the next fortnight (✕ hides it for this sign-in).
+  const spotifyAlert = (() => {
+    if (!isOwner || !roleKnown || !spotifyHome || !spotifyHome.linked) return null;
+    if (spotifyHome.status === "reauth") return { level: "out", title: "Spotify needs you to sign in again", text: "Your plays aren't being saved until you do. Tap to sign in." };
+    const r = spotifyReauth(spotifyHome.consented_at, nowTick);
+    if (!r || r.days > SPOTIFY_REMIND_DAYS || spotifyNoticeSeen === spotifyHome.consented_at) return null;
+    return { level: "low", key: spotifyHome.consented_at, title: "Spotify sign-in runs out " + (r.days <= 0 ? "today" : r.days === 1 ? "tomorrow" : "in " + r.days + " days"), text: "Spotify asks for a fresh sign-in every 6 months. Tap to do it now." };
+  })();
   // Hollie's summary figures: the joint account's balance and its pots, from Glyn's phone.
   const sharedJointRow = sharedLeft && sharedLeft.rows ? (sharedLeft.rows.find(r => r.type === "uk_retail_joint") || sharedLeft.rows[0] || null) : null;
   const partnerStats = [
@@ -8804,6 +9520,17 @@ const calcTimesheetTotals = days => {
                   <div style={{fontSize:12.5,color:SUBTEXT,marginTop:2}}>{aiNotice.text}</div>
                 </div>
                 <button aria-label="Hide for a week" onClick={e=>{e.stopPropagation();haptic();hideAiNotice();}} style={{background:"none",border:"none",color:SUBTEXT,fontSize:16,cursor:"pointer",padding:"2px 4px"}}>✕</button>
+              </div>
+            )}
+            {/* Spotify (Glyn only): a fresh sign-in is due or overdue */}
+            {spotifyAlert&&(
+              <div onClick={()=>goTab("Spotify")} style={{background:spotifyAlert.level==="out"?"#2a0f15":"#1a1500",border:"1px solid "+(spotifyAlert.level==="out"?"#ff6b8a":"#ffb84a"),borderRadius:12,padding:"13px 14px",marginBottom:12,display:"flex",alignItems:"center",gap:10,cursor:"pointer"}}>
+                <LineIcon d={ICON.music} size={20} color={spotifyAlert.level==="out"?"#ff6b8a":"#ffb84a"}/>
+                <div style={{flex:1,minWidth:0}}>
+                  <div style={{fontSize:13.5,fontWeight:700,color:spotifyAlert.level==="out"?"#ff6b8a":"#ffb84a"}}>{spotifyAlert.title}</div>
+                  <div style={{fontSize:12.5,color:SUBTEXT,marginTop:2}}>{spotifyAlert.text}</div>
+                </div>
+                {spotifyAlert.key&&<button aria-label="Hide" onClick={e=>{e.stopPropagation();haptic();setSpotifyNoticeSeen(spotifyAlert.key);save(SK.spotifyNotice,spotifyAlert.key);}} style={{background:"none",border:"none",color:SUBTEXT,fontSize:16,cursor:"pointer",padding:"2px 4px"}}>✕</button>}
               </div>
             )}
             </>}
@@ -11257,6 +11984,11 @@ const calcTimesheetTotals = days => {
 
         {tab==="Energy"&&(
           <EnergyPage user={user} mfa={mfa} isOwner={isOwner} onEnterCode={()=>setMfa(m=>({...m,need:true,skipped:false}))}/>
+        )}
+
+        {tab==="Spotify"&&isOwner&&roleKnown&&(
+          <SpotifyPage user={user} mfa={mfa} reloadTick={policyTick} returned={spotifyNote} onReturnTaken={takeSpotifyNote}
+            onEnterCode={()=>setMfa(m=>({...m,need:true,skipped:false}))}/>
         )}
 
         {tab==="Cards"&&!isOwner&&<CardsPage cards={cards} onChange={saveCards}/>}
