@@ -372,6 +372,7 @@ const SK = {
   loadCount:    "vaulted_load_count",    // app load counter (picker-death diagnostics)
   paySeen:      "vaulted_pay_seen",      // the wage payment whose payday card was dismissed
   seenVersion:  "vaulted_seen_version",  // the version whose What's new this phone has seen
+  potNote:      "vaulted_pot_note",      // Budget: the standing order reminder until Done (v1.37.0)
   aiNotice:     "vaulted_ai_notice",     // the Claude credit reminder hidden on this phone, and until when
   energyTab:    "vaulted_energy_tab",    // Energy: the Electricity or Gas tab last used on this phone
   moveTab:      "vaulted_move_tab",      // Move: the Plan or Application tab last used on this phone
@@ -971,7 +972,7 @@ function parseTierOverride(v) {
   if (typeof v === "object" && Number.isInteger(v.tierIdx)) return v.period === getCurrentPayPeriodKey() ? v.tierIdx : null;
   return null;
 }
-const APP_VERSION = "1.36.0";
+const APP_VERSION = "1.37.0";
 // What's new: after an update, a note of what's changed shows once on each phone (every version
 // since it was last opened; not on a new install), and again from Diag → App & Status.
 // Add an entry, newest first, with every update you'd notice. Each point is {b: bold start, t: the rest}.
@@ -980,6 +981,9 @@ const newsFor = (notes, isOwner) => notes
   .map(n => ({ ...n, items: n.items.filter(it => (!it.owner || isOwner) && (!it.partner || !isOwner)) }))
   .filter(n => n.items.length);
 const WHATS_NEW = [
+  { v: "1.37.0", date: "3 Dec 2026", items: [
+    { b: "Standing order reminder", t: " — change or delete a bill that's paid into or out of a pot, and the Budget tells you what that pot needs each month now, so you can change your standing order.", owner: true },
+  ] },
   { v: "1.36.0", date: "2 Dec 2026", items: [
     { b: "Spotify", t: " — a new section on Home with your listening stats: top artists, songs and genres over 4 weeks, 6 months, a year or all time, how long you listen each day, and what you've played lately. Open it to connect your Spotify. Only you can see it.", owner: true },
   ] },
@@ -2291,6 +2295,41 @@ function potSpends(hist, txns, potId) {
       if (!ev[j].gone && ev[j].amount === -ev[i].amount) { ev[i].gone = ev[j].gone = true; break; }
   }
   return ev.filter(e => !e.gone && e.amount > 0).map(e => ({ amount: e.amount, after: new Date(e.after), at: new Date(e.at) }));
+}
+// What each pot's standing order has to cover in month mk (v1.37.0): every Budget bill paid into the
+// pot or out of it (Bills Headroom and a pot's own allowance, like Food Pot into the Food shop pot,
+// included), against its last top-up (so, pounds). Needs Glyn's Monzo payees (match = bankMatch).
+function potNeeds(match, shared, mine, mk) {
+  const out = new Map();
+  if (!match) return out;
+  const add = (ref, b) => {
+    const m = match.byRef[ref];
+    if (!m || m.kind !== "tx" || !Array.isArray(m.keys) || !m.keys.length) return;
+    const g = match.groups.get(m.keys[0]);
+    const potKey = !g ? null : g.pot ? g.key : g.fromPot ? g.accountId + "|pot:" + g.fromPot : null;
+    const pg = potKey && match.groups.get(potKey);
+    if (!pg) return;
+    const o = out.get(potKey) || { name: pg.name, so: Math.round(Number(pg.latest) || 0) / 100, need: 0 };
+    o.need = Math.round((o.need + (Number(amountOf(b, mk)) || 0)) * 100) / 100;
+    out.set(potKey, o);
+  };
+  for (const b of shared || []) add("s:" + b.id, b);
+  for (const b of mine || []) add("g:" + b.id, b);
+  return out;
+}
+// The Budget's standing order reminder after a pot's bills change: one line per pot, keeping what it
+// needed before the first change (was), dropped when it's back to that. null when nothing's left.
+function mergePotNote(note, before, after, from, at) {
+  const pots = new Map(((note && note.pots) || []).map(p => [p.key, p]));
+  for (const [key, o] of before) {
+    const a = after.get(key), need = a ? a.need : 0;
+    if (Math.abs(need - o.need) < 0.01) continue;
+    const old = pots.get(key);
+    pots.set(key, { key, pot: o.name, so: o.so, was: old ? old.was : o.need, need });
+  }
+  for (const [key, a] of after) if (!before.has(key) && !pots.has(key)) pots.set(key, { key, pot: a.name, so: a.so, was: 0, need: a.need });
+  const list = [...pots.values()].filter(p => Math.abs(p.need - p.was) >= 0.01);
+  return list.length ? { from, at, pots: list } : null;
 }
 // Which bills each pot payment was: the bills not seen yet whose amounts add up to it exactly,
 // fewest bills first (Disney and Prime's ad-free going out on the same day come as one drop).
@@ -6454,6 +6493,7 @@ export default function App() {
   const [schedOpen,setSchedOpen]=useState(false);          // manage sheet
   const [schedForm,setSchedForm]=useState(null);           // null=list view, object=add/edit form
   const [toast,setToast]=useState(null);                   // {msg,undo} -> undo toast
+  const [potNote,setPotNote]=useState(()=>{try{return JSON.parse(localStorage.getItem(SK.potNote)||"null");}catch(e){return null;}});
   const toastTimer=useRef(null);
   const [pullY,setPullY]=useState(0);                      // pull-to-refresh visual distance
   const [refreshing,setRefreshing]=useState(false);
@@ -8065,7 +8105,20 @@ export default function App() {
   // Bills -- write each changed bill to Supabase (bulk reconcile)
   // Bills: save only the bills that changed (and delete removed ones), so one edit
   // is one write and the other phone reloads once rather than for every bill.
-  const updSB=(b)=>{
+  // A bill paid into or out of a pot changed (or went) on this phone: its standing order needs changing
+  // too, so the Budget says what the pot needs now (Glyn's phone, with Monzo; v1.37.0). Automatic
+  // fills and restores pass quiet.
+  const notePotChange=(nextShared,nextMine)=>{
+    if(!isOwner||!bankMatch)return;
+    const before=potNeeds(bankMatch,sharedBills,glynBills,selKey),after=potNeeds(bankMatch,nextShared,nextMine,selKey);
+    const prev=potNote&&potNote.from===selKey?potNote:null;
+    const next=mergePotNote(prev,before,after,selKey,Date.now());
+    if(!next&&!prev)return;
+    setPotNote(next);
+    try{if(next)localStorage.setItem(SK.potNote,JSON.stringify(next));else localStorage.removeItem(SK.potNote);}catch(e){}
+  };
+  const updSB=(b,quiet)=>{
+    if(!quiet)notePotChange(b,glynBills);
     const before=new Map(sharedBills.map(x=>[x.id,x]));
     setSharedBills(b);
     if (!user) return;
@@ -8073,7 +8126,8 @@ export default function App() {
     const keep=new Set(b.map(x=>x.id));
     for (const id of before.keys()) if (!keep.has(id)) trackSave(db.deleteSharedBill(id));
   };
-  const updGB=(b)=>{
+  const updGB=(b,quiet)=>{
+    if(!quiet)notePotChange(sharedBills,b);
     const before=new Map(glynBills.map(x=>[x.id,x]));
     setGlynBills(b);
     if (!user) return;
@@ -8644,8 +8698,8 @@ export default function App() {
       await trackSave(()=>db.upsertPayslips(user.id,incoming));
       for(const p of history) if(!keep.has(p.month)) await trackSave(()=>db.deletePayslip(user.id,p.month));
     }
-    if(Array.isArray(d.sharedBills))updSB(d.sharedBills);
-    if(Array.isArray(d.glynBills))updGB(d.glynBills);
+    if(Array.isArray(d.sharedBills))updSB(d.sharedBills,true);
+    if(Array.isArray(d.glynBills))updGB(d.glynBills,true);
     if(d.partnerPersonalBills)await restorePartnerBills(d.partnerPersonalBills);
     if(d.settlements)await restoreSettlements(d.settlements);
     if(d.gifts)await restoreGifts(d.gifts);
@@ -8992,8 +9046,8 @@ const calcTimesheetTotals = days => {
       return changed?next:null;
     };
     const g=fill(glynBills,"g:",false),s=fill(sharedBills,"s:",true);
-    if(g)updGB(g);
-    if(s)updSB(s);
+    if(g)updGB(g,true);
+    if(s)updSB(s,true);
     if(Object.keys(noted).length)updateBankPrefs(p=>({fills:{...(p.fills||{}),...noted}}));
   });
 
@@ -9742,6 +9796,21 @@ const calcTimesheetTotals = days => {
           return (
           <div style={{display:"flex",flexDirection:"column",gap:12}}>
 
+            {/* ── a pot's bills changed: its standing order needs changing too (v1.37.0) ── */}
+            {isOwner&&potNote&&Array.isArray(potNote.pots)&&potNote.pots.length>0&&(
+              <div style={{background:"#1d1608",border:"1px solid #ffb84a",borderRadius:12,padding:"12px 14px",display:"flex",flexDirection:"column",gap:7}}>
+                <div style={{fontSize:14,fontWeight:800,color:"#ffb84a"}}>🔁 Change your standing order</div>
+                {potNote.pots.map(p=>(
+                  <div key={p.key} style={{fontSize:13.5,color:"#e8eaf0",lineHeight:1.5}}>
+                    The {p.pot} pot now needs <span style={{fontWeight:800,color:"#ffb84a"}}>{fmt(p.need)}</span> a month from {monthName(potNote.from)}
+                    {" "}(was {fmt(p.was)}). Its last top-up was {fmt(p.so)}.
+                  </div>
+                ))}
+                <button onClick={()=>{haptic();setPotNote(null);try{localStorage.removeItem(SK.potNote);}catch(e){}}}
+                  style={{alignSelf:"flex-start",background:"#ffb84a",color:"#1d1608",border:"none",borderRadius:8,padding:"7px 14px",fontSize:13,fontWeight:800,cursor:"pointer"}}>Done</button>
+              </div>
+            )}
+
             {/* ── header: month, what's left, and the two totals ── */}
             <div style={{...card,borderRadius:12,padding:"12px 12px 13px",display:"flex",flexDirection:"column",gap:11}}>
               <div style={{display:"flex",justifyContent:"space-between",alignItems:"baseline",gap:8}}>
@@ -10036,8 +10105,8 @@ const calcTimesheetTotals = days => {
 
             {isOwner&&(
               <button onClick={()=>{
-                if(isG){if(!window.confirm("Reset all personal bills to defaults? This cannot be undone."))return;updGB(INITIAL_GLYN_BILLS);updGC([]);updGBC({});}
-                else{if(!window.confirm("Reset all shared bills to defaults? This cannot be undone."))return;updSB(INITIAL_SHARED_BILLS);updC([]);updBC({});}
+                if(isG){if(!window.confirm("Reset all personal bills to defaults? This cannot be undone."))return;updGB(INITIAL_GLYN_BILLS,true);updGC([]);updGBC({});}
+                else{if(!window.confirm("Reset all shared bills to defaults? This cannot be undone."))return;updSB(INITIAL_SHARED_BILLS,true);updC([]);updBC({});}
               }} style={{background:"transparent",border:"none",color:SUBTEXT,fontSize:12.5,padding:"2px 0 4px",cursor:"pointer",alignSelf:"center"}}>
                 Reset {isG?"my":"shared"} bills to defaults
               </button>
