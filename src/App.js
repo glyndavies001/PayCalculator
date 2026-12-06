@@ -382,6 +382,8 @@ const SK = {
   spotifyTop:   "vaulted_spotify_top",   // Spotify: the last top lists for each period, shown while fresh ones load
   spotifyPeriod:"vaulted_spotify_period",// Spotify: the period last picked (4 weeks, 6 months, year, all time)
   spotifyNotice:"vaulted_spotify_notice",// Home: the "sign in to Spotify again soon" reminder hidden for this sign-in
+  carHome:      "vaulted_car_home",      // Car: the last car_home answer, so Home's tile and the page show straight away
+  carSeen:      "vaulted_car_seen",      // Home: car alerts hidden on this phone (each comes back when it changes)
   // Below kept for backward compat - falls back to defaults if missing
   collapsed:    "vaulted_cat_collapsed", // which category cards are folded (device-local)
   billSort:     "vaulted_bill_sort",      // how bills are ordered inside a category
@@ -972,7 +974,7 @@ function parseTierOverride(v) {
   if (typeof v === "object" && Number.isInteger(v.tierIdx)) return v.period === getCurrentPayPeriodKey() ? v.tierIdx : null;
   return null;
 }
-const APP_VERSION = "1.37.0";
+const APP_VERSION = "1.38.0";
 // What's new: after an update, a note of what's changed shows once on each phone (every version
 // since it was last opened; not on a new install), and again from Diag → App & Status.
 // Add an entry, newest first, with every update you'd notice. Each point is {b: bold start, t: the rest}.
@@ -981,6 +983,11 @@ const newsFor = (notes, isOwner) => notes
   .map(n => ({ ...n, items: n.items.filter(it => (!it.owner || isOwner) && (!it.partner || !isOwner)) }))
   .filter(n => n.items.length);
 const WHATS_NEW = [
+  { v: "1.38.0", date: "6 Dec 2026", items: [
+    { b: "Car", t: " — a new section on Home for the Sportage: the miles this month and this year, fuel and range with the cost to fill up, real MPG and cost per mile, where it's parked and whether it's locked, tyre pressures and warnings, and MOT and tax countdowns. Open it to connect the car through Smartcar.", owner: true },
+    { b: "Car", t: " — a new section on Home for the Sportage: the miles this month, fuel and range with the cost to fill up, real MPG and cost per mile, where it's parked and whether it's locked, tyre pressures and warnings, and MOT and tax countdowns. It fills in once Glyn connects the car.", partner: true },
+    { b: "Car alerts", t: " — Home tells you when the car might be unlocked or have a window open, the fuel's low, it's showing a warning, or the MOT or tax is coming up." },
+  ] },
   { v: "1.37.0", date: "3 Dec 2026", items: [
     { b: "Standing order reminder", t: " — change or delete a bill that's paid into or out of a pot, and the Budget tells you what that pot needs each month now, so you can change your standing order.", owner: true },
   ] },
@@ -1213,11 +1220,12 @@ function verCmp(a, b) {
 // Home has the sections: Finance (its pages are tabs inside it; it opens on Overview), then Policies,
 // Energy, Gifts and Move, which open straight to their page. Diag is the ⚙️ at the top of every page.
 // Spotify (v1.36.0) is Glyn's only: never in Hollie's lists, and only shown once his role has loaded.
+// Car (v1.38.0) is both of theirs: it's a shared car.
 const FINANCE_TABS = ["Overview","Budget","Pay Calc","Settle Up","Timesheet","Payslips"];
-const SECTION_TABS = ["Policies","Energy","Gifts","Move","Spotify"];
+const SECTION_TABS = ["Policies","Energy","Car","Gifts","Move","Spotify"];
 // Hollie's Finance tabs and sections, and every page she can open.
 const PARTNER_FINANCE_TABS = ["Overview","Budget","Pay Calc","Settle Up","Cards"];   // Cards: Hollie's only (v1.35.0)
-const PARTNER_SECTION_TABS = ["Energy","Gifts","Move"];
+const PARTNER_SECTION_TABS = ["Energy","Car","Gifts","Move"];
 const PARTNER_TABS = ["Home", ...PARTNER_FINANCE_TABS, ...PARTNER_SECTION_TABS, "Diag"];
 // Rarely used - in Finance's tabs only when "Show hidden tabs" is on in Diag. Code and data kept.
 const HIDDEN_TABS = ["Pay Info","Tax Year","Leave"];
@@ -3100,6 +3108,7 @@ const ICON = {
   close: "M18 6L6 18 M6 6l12 12",
   card: "M3 5h18a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2z M1 10h22 M5 15h4",
   music: "M9 18V5l12-2v13 M3 18a3 3 0 1 0 6 0a3 3 0 1 0-6 0z M15 16a3 3 0 1 0 6 0a3 3 0 1 0-6 0z",
+  car: "M19 17h2c.6 0 1-.4 1-1v-3c0-.9-.7-1.7-1.5-1.9C18.7 10.6 16 10 16 10s-1.3-1.4-2.2-2.3c-.5-.4-1.1-.7-1.8-.7H5c-.6 0-1.1.4-1.4.9l-1.4 2.9A3.7 3.7 0 0 0 2 12v4c0 .6.4 1 1 1h2 M9 17h6 M5 17a2 2 0 1 0 4 0a2 2 0 1 0-4 0z M15 17a2 2 0 1 0 4 0a2 2 0 1 0-4 0z",
 };
 function LineIcon({ d, size = 20, color = SUBTEXT, width = 1.9 }) {
   return (
@@ -3116,6 +3125,7 @@ const SECTION_LOOK = {
   Gifts:    { icon: ICON.gift,   color: "#ff8aa3", tint: "rgba(255,107,138,0.14)" },
   Move:     { icon: ICON.home,   color: "#00c88c", tint: "rgba(0,200,140,0.14)" },
   Spotify:  { icon: ICON.music,  color: "#1ed760", tint: "rgba(30,215,96,0.14)" },
+  Car:      { icon: ICON.car,    color: "#ff8c4a", tint: "rgba(255,140,74,0.14)" },
 };
 // Finance's pages, as tabs under the top bar (two rows when the hidden ones are shown).
 function FinanceTabs({ tabs, tab, onGo }) {
@@ -6423,6 +6433,727 @@ function SpotifyPage({ user, mfa, onEnterCode, reloadTick, returned, onReturnTak
   );
 }
 
+// ── Car (v1.38.0, both of you) ────────────────────────────────────────────────────────────────
+// The Sportage through Smartcar (read-only) and its tax and MOT from DVLA. The car edge function holds the
+// keys and the connection, reads the car every 4 hours (and when this page asks, at most every 30 minutes)
+// and keeps a reading whenever the car has reported in, which a 2023 Sportage only does after a drive.
+// It's a shared car: everything's read through household database functions (car_home, car_history), so
+// Hollie sees what Glyn sees; only Glyn changes the setup, with two-step. Distances are kept in km and
+// shown in miles, MPG is in UK gallons and tyre pressures in psi.
+const CAR_COLOR = "#ff8c4a";
+const CAR_TINT = "rgba(255,140,74,0.14)";
+const CAR_KM_MI = 1.609344;
+const CAR_L_GAL = 4.54609;            // a UK gallon
+const CAR_PSI_KPA = 0.1450377;
+const CAR_FUEL_LOW = 15;              // Home warns at or under this %…
+const CAR_RANGE_LOW_MI = 50;          // …or this many miles of range
+const CAR_TYRE_LOW_PSI = 28;
+const CAR_OIL_LOW = 15;
+const CAR_UNLOCKED_MIN = 10;          // a parked car unlocked this long counts as left unlocked
+const CAR_MOT_DAYS = 30, CAR_TAX_DAYS = 14;
+const CAR_DIAG = {
+  abs: "ABS", activesafety: "Safety systems", airbag: "Airbag", brakefluid: "Brake fluid", driverassistance: "Driver assistance",
+  emissions: "Emissions", lighting: "Lights", mil: "Engine warning light", oillife: "Oil", oilpressure: "Oil pressure",
+  oiltemperature: "Oil temperature", telematics: "Connectivity", tirepressure: "Tyre pressure", tirepressuremonitoring: "Tyre pressure monitor",
+  transmission: "Gearbox", washerfluid: "Washer fluid", waterinfuel: "Water in the fuel", evbatteryconditioning: "Battery cooling",
+  evcharging: "Charging", evdriveunit: "Drive unit", evhvbattery: "Hybrid battery",
+};
+const CAR_COST_ROWS = [["finance", "Car finance"], ["insurance", "Insurance"], ["tax", "Tax"], ["breakdown", "Breakdown cover"]];
+const CAR_ERR = {
+  network: "No connection. Try again when you're back online.",
+  two_step: "Enter your two-step code first.",
+  owner_only: "Only Glyn can change the car's setup.",
+  household_only: "This login isn't part of the household.",
+  bad_client_id: "That Client ID doesn't look right. Copy it again from API Credentials in Smartcar.",
+  bad_app_id: "That Application ID doesn't look right. Copy it again from Smartcar, or leave it empty.",
+  bad_secret: "That Client secret doesn't look right. Copy it again from API Credentials in Smartcar.",
+  same_keys: "The Client ID and Client secret are the same. Copy the secret again.",
+  keys_refused: "Smartcar didn't accept those keys. Copy the Client ID and secret again from API Credentials.",
+  not_configured: "Add your Smartcar app's keys first.",
+  smartcar: "Couldn't reach Smartcar. Try again in a minute.",
+  busy: "Smartcar asked Vaulted to slow down. Try again in a minute.",
+  limit: "Smartcar's monthly allowance for the car is used up. Readings start again next month.",
+  reauth: "Smartcar has lost access to the car. Connect it again.",
+  bad_reg: "That number plate doesn't look right.",
+  bad_dvla_key: "That DVLA API key doesn't look right. Copy it again from DVLA's email.",
+  dvla_key: "DVLA didn't accept that API key.",
+  dvla_notfound: "DVLA doesn't know that number plate.",
+  dvla_reg: "DVLA says that number plate isn't valid.",
+  dvla_busy: "DVLA asked Vaulted to slow down. Try again in a minute.",
+  dvla: "Couldn't reach DVLA. Try again in a minute.",
+  signin: "Please sign in again.",
+  server: "Something went wrong on the server. Try again in a minute.",
+};
+const carErrText = e => CAR_ERR[e] || CAR_ERR.server;
+// Back from Smartcar Connect (?car=…).
+const CAR_RETURN = {
+  cancelled: "Connecting the car was cancelled.",
+  expired: "That took too long or was already used. Tap Connect the car to try again.",
+  incompatible: "Smartcar says it can't connect to this car. Check it's working in the Kia app first.",
+  nocar: "Smartcar didn't find a car on that account. Tap Find my car, or connect again.",
+  error: "Connecting the car didn't work. Please try again.",
+};
+// Calls the car function. Always resolves; failures come back as {error}.
+async function carCall(action, extra = {}) {
+  try {
+    const { data, error } = await supabase.functions.invoke("car", { body: { action, ...extra } });
+    if (error) {
+      let body = null;
+      try { if (error.context && typeof error.context.json === "function") body = await error.context.json(); } catch (e) {}
+      return { error: (body && body.error) || "network", problem: (body && body.problem) || null };
+    }
+    return data || {};
+  } catch (e) { return { error: "network" }; }
+}
+const carMi = km => (km == null || !Number.isFinite(Number(km)) ? null : Number(km) / CAR_KM_MI);
+const carMiText = km => { const m = carMi(km); return m == null ? "–" : Math.round(m).toLocaleString("en-GB") + " mi"; };
+const carPsi = kpa => Number(kpa) * CAR_PSI_KPA;
+const carCap = s => (s ? s.charAt(0).toUpperCase() + s.slice(1) : s);
+const carPence = price => (Number(price) * 100).toFixed(1) + "p";
+// An ISO day as {day, days from today} (negative once it's past), and how to say it.
+function carDue(isoDay, today) {
+  if (!isoDay || !/^\d{4}-\d{2}-\d{2}$/.test(String(isoDay))) return null;
+  return { day: String(isoDay), days: isoDaysBetween(today, String(isoDay)) };
+}
+const carDueWord = d => (d.days < 0 ? (d.days === -1 ? "yesterday" : -d.days + " days ago") : policyDaysText(d.days));
+// The MOT and tax: DVLA's dates when it's set up, else the ones in Policies.
+function carDates(h) {
+  const d = (h && h.dvla) || null, p = (h && h.policy_dates) || {};
+  return {
+    mot: d && d.motDue ? d.motDue : p.mot || null,
+    tax: d && d.taxDue ? d.taxDue : p.tax || null,
+    motStatus: d ? d.motStatus || null : null,
+    taxStatus: d ? d.taxStatus || null : null,
+    from: d && (d.motDue || d.taxDue) ? "dvla" : p.mot || p.tax ? "policies" : null,
+  };
+}
+// Anything left open: doors, boot, windows, sunroof, bonnet.
+function carOpenBits(l) {
+  const bits = [];
+  if (!l) return bits;
+  const doors = (l.doors || []).filter(d => d && d.open === true).length;
+  const wins = (l.windows || []).filter(w => w && w.open === true).length;
+  if (doors) bits.push(doors === 1 ? "a door" : doors + " doors");
+  if (l.boot && l.boot.open === true) bits.push("the boot");
+  if (wins) bits.push(wins === 1 ? "a window" : wins + " windows");
+  if (l.sunroof_open === true) bits.push("the sunroof");
+  if (l.bonnet_open === true) bits.push("the bonnet");
+  return bits;
+}
+// The car's own warnings, plus low tyres and a weak 12V battery.
+function carWarnings(l) {
+  const w = [];
+  if (!l) return w;
+  (l.alerts || []).forEach(a => { const n = a && (CAR_DIAG[a.k] || null); if (n && !w.includes(n)) w.push(n); });
+  if ((l.tyres || []).some(t => carPsi(t.kpa) < CAR_TYRE_LOW_PSI) && !w.includes("Tyre pressure")) w.push("Tyre pressure");
+  if (l.lv_status === "WARN" || l.lv_status === "BAD") w.push("12V battery");
+  if (l.oil_pct != null && l.oil_pct <= CAR_OIL_LOW && !w.includes("Oil")) w.push("Oil change due");
+  if (Number(l.dtc_count) > 0 && !w.length) w.push("Fault code");
+  return w;
+}
+// The readings (car_history: [epoch s, km, fuel %, litres]) worked into miles each month, the last 30 days
+// (miles, litres used, fill-ups) and this year, real MPG and the yearly pace. Litres come from the car,
+// else from the fuel % and the tank size (as set, else worked out from litres ÷ %).
+function carStats(rows, { now = Date.now(), tank = null } = {}) {
+  const pts = (Array.isArray(rows) ? rows : [])
+    .map(r => ({ t: Number(r[0]) * 1000, km: r[1] == null ? null : Number(r[1]), pct: r[2] == null ? null : Number(r[2]), l: r[3] == null ? null : Number(r[3]) }))
+    .filter(p => Number.isFinite(p.t) && p.t > 0).sort((a, b) => a.t - b.t);
+  const caps = pts.filter(p => p.l != null && p.pct != null && p.pct >= 20).map(p => p.l / (p.pct / 100)).filter(x => x >= 20 && x <= 150).sort((a, b) => a - b);
+  const tankEst = caps.length ? Math.round(caps[Math.floor(caps.length / 2)]) : null;
+  const tankL = Number(tank) > 0 ? Number(tank) : tankEst;
+  const odo = pts.filter(p => p.km != null && Number.isFinite(p.km));
+  // The km driven between two times: from the last reading at or before `from` (else the first after it)
+  // to the last at or before `to`, and when that starts counting.
+  const kmBetween = (from, to) => {
+    let start = null, end = null;
+    for (const p of odo) { if (p.t > to) break; if (p.t <= from) start = p; end = p; }
+    if (!start) start = odo.find(p => p.t > from && p.t <= to) || null;
+    if (!start || !end || end.t < start.t) return null;
+    return { km: Math.max(0, end.km - start.km), since: Math.max(start.t, from) };
+  };
+  const litresOf = p => (p.l != null ? p.l : p.pct != null && tankL ? (p.pct / 100) * tankL : null);
+  // Fuel used: every fall in the tank, less small rises (the gauge settling); a rise of more than 3 litres
+  // is a fill-up, counted on its own.
+  const fuelBetween = (from, to) => {
+    let used = 0, added = 0, fills = 0, prev = null;
+    for (const p of pts) {
+      if (p.t > to) break;
+      const v = litresOf(p);
+      if (v == null) continue;
+      if (prev != null && p.t > from) {
+        const d = v - prev;
+        if (d > 3) { added += d; fills++; } else used -= d;
+      }
+      prev = v;
+    }
+    return { used: Math.max(0, used), added, fills };
+  };
+  const d = new Date(now);
+  const months = [];
+  for (let i = 11; i >= 0; i--) {
+    const s = new Date(d.getFullYear(), d.getMonth() - i, 1);
+    const e = Math.min(new Date(d.getFullYear(), d.getMonth() - i + 1, 1).getTime(), now);
+    const k = kmBetween(s.getTime(), e);
+    months.push({ key: localISO(s).slice(0, 7), label: s.toLocaleDateString("en-GB", { month: "short" }), km: k ? k.km : null, current: i === 0 });
+  }
+  const win = from => {
+    const k = kmBetween(from, now);
+    if (!k) return null;
+    const f = fuelBetween(k.since, now);
+    return { km: k.km, days: Math.max(0, (now - k.since) / DAY_MS), litres: f.used, fills: f.fills, added: f.added, since: k.since };
+  };
+  const last30 = win(now - 30 * DAY_MS);
+  const yearStart = new Date(d.getFullYear(), 0, 1).getTime();
+  const year = win(yearStart);
+  const mi30 = last30 ? carMi(last30.km) : null;
+  return {
+    tankL, tankEst, months, last30, year,
+    first: odo.length ? odo[0].t : null,
+    mpg: last30 && last30.litres >= 5 && mi30 >= 40 ? mi30 / (last30.litres / CAR_L_GAL) : null,
+    perYearMi: last30 && last30.days >= 7 ? (mi30 / last30.days) * 365 : null,
+    yearFromStart: odo.length > 0 && odo[0].t <= yearStart,
+  };
+}
+// Cost per mile over the last 30 days (or since connected): the monthly costs from Policies for the days
+// covered, plus the fuel used at the price set, over the miles driven.
+function carCostPerMile(stats, costs, price) {
+  const w = stats && stats.last30;
+  const fixedMonth = CAR_COST_ROWS.reduce((a, [k]) => a + (Number(costs && costs[k]) || 0), 0);
+  if (!w || !(w.days > 0)) return { per: null, fixedMonth, mi: 0, days: 0, fuel: null, fuelMonth: null };
+  const mi = carMi(w.km) || 0;
+  const fixed = fixedMonth * (Math.min(w.days, 30) / 30.44);
+  const fuel = Number(price) > 0 ? w.litres * Number(price) : null;
+  const fuelMonth = fuel != null && w.days >= 3 ? (fuel / w.days) * 30.44 : null;
+  return { per: mi >= 20 ? (fixed + (fuel || 0)) / mi : null, fixedMonth, mi, days: w.days, fuel, fuelMonth };
+}
+// Home's Car tile: re-read on pull to refresh and each time Home comes back; the last answer is kept on
+// the phone so the tile shows straight away.
+function useCarHome(user, tick) {
+  const [data, setData] = useState(() => { const v = load(SK.carHome, null); return v && typeof v === "object" && !Array.isArray(v) ? v : null; });
+  useEffect(() => {
+    if (!user) return;
+    let gone = false;
+    Promise.resolve(supabase.rpc("car_home")).then(({ data, error }) => { if (!gone && !error && data) { setData(data); save(SK.carHome, data); } }).catch(() => {});
+    return () => { gone = true; };
+  }, [user, tick]);
+  return data;
+}
+function carTileLine(h, isOwner) {
+  if (!h || !h.linked) return isOwner ? "Connect the car" : "Mileage, fuel and MOT";
+  if (h.status === "reauth") return isOwner ? "Reconnect the car" : "Not connected right now";
+  const l = h.latest || {};
+  const parts = [];
+  if (l.fuel_pct != null) parts.push(Math.round(l.fuel_pct) + "% fuel");
+  if (h.month_km != null) parts.push(Math.round(carMi(h.month_km)).toLocaleString("en-GB") + " mi this month");
+  else if (l.odometer_km != null) parts.push(carMiText(l.odometer_km));
+  return parts.join(" · ") || "Waiting for the car to report in";
+}
+// What Home should say about the car, worst first: {key, level (out = red, low = amber), title, text}.
+// policyKinds: kinds Policies is already flagging on this phone (its MOT and tax alerts come first).
+function carAlerts(h, { now = Date.now(), today = localISO(), isOwner = false, policyKinds = [] } = {}) {
+  const out = [];
+  if (!h) return out;
+  const l = h.latest || null;
+  const at = Date.parse(h.latest_at || "") || 0;
+  if (h.linked && h.status === "reauth" && isOwner) out.push({ key: "reauth:" + (h.last_poll_at || ""), level: "out", title: "The car's disconnected", text: "Smartcar has lost access to it. Tap to connect it again." });
+  if (h.linked && h.status === "ok" && l) {
+    const open = carOpenBits(l);
+    const unlocked = l.locked === false && now - at >= CAR_UNLOCKED_MIN * 60000;
+    if (unlocked || open.length) out.push({
+      key: "lock:" + (h.latest_at || ""), level: "out",
+      title: unlocked ? (open.length ? "The car might be unlocked, and " + open[0] + " open" : "The car might be unlocked") : carCap(open[0]) + " might be open",
+      text: "That's how it was when it last reported in, " + playedWhen(h.latest_at, new Date(now)) + ". Tap to see it.",
+    });
+    const mi = carMi(l.range_km);
+    if ((l.fuel_pct != null && l.fuel_pct <= CAR_FUEL_LOW) || (mi != null && mi <= CAR_RANGE_LOW_MI)) out.push({
+      key: "fuel:" + (h.latest_at || ""), level: "low", title: "Fuel's low",
+      text: [l.fuel_pct != null ? Math.round(l.fuel_pct) + "% left" : null, mi != null ? "about " + Math.round(mi) + " miles of range" : null].filter(Boolean).join(" · "),
+    });
+    const warn = carWarnings(l);
+    if (warn.length) out.push({ key: "warn:" + warn.join(","), level: "low", title: warn.length === 1 ? "Car warning: " + warn[0].toLowerCase() : warn.length + " car warnings", text: warn.length === 1 ? "Tap for the details." : warn.join(", ") });
+  }
+  const d = carDates(h);
+  const due = (kind, label, day, status, days, badRe) => {
+    const x = carDue(day, today);
+    const bad = !!(status && badRe.test(status)) || (x && x.days < 0);
+    if (!bad && (!x || x.days > days)) return;
+    if (!bad && isOwner && policyKinds.includes(kind)) return;   // Policies is already saying so
+    out.push({
+      key: kind + ":" + (day || status || ""), level: bad ? "out" : "low",
+      title: bad ? (label === "MOT" ? "The MOT has run out" : "The car tax has run out") : label + " due " + (x.days === 0 ? "today" : x.days === 1 ? "tomorrow" : "in " + x.days + " days"),
+      text: x ? (bad ? "It was due " + policyDay(x.day) + "." : "Due " + policyDay(x.day) + ".") + (label === "MOT" && !bad ? " You can have it up to a month early and keep the same date." : "") : String(status),
+    });
+  };
+  due("mot", "MOT", d.mot, d.motStatus, CAR_MOT_DAYS, /not valid/i);
+  due("cartax", "Tax", d.tax, d.taxStatus, CAR_TAX_DAYS, /untaxed|sorn|not taxed/i);
+  const rank = a => (a.level === "out" ? 0 : 1);
+  return out.sort((a, b) => rank(a) - rank(b));
+}
+
+function CarPage({ user, mfa, isOwner, onEnterCode, reloadTick, returned, onReturnTaken }) {
+  const twoStep = mfa.level === "aal2";
+  const [state, setState] = useState("loading");     // loading | ready | missing | error
+  const [home, setHome] = useState(() => { const v = load(SK.carHome, null); return v && typeof v === "object" && !Array.isArray(v) ? v : null; });
+  const [hist, setHist] = useState(null);            // car_history rows
+  const [status, setStatus] = useState(null);        // from the car function: the setup, no secrets
+  const [busy, setBusy] = useState(null);
+  const [note, setNote] = useState(null);            // {ok, text, where}
+  const [keys, setKeys] = useState({ app: "", id: "", secret: "", open: false });
+  const [dvlaForm, setDvlaForm] = useState({ reg: "", key: "", open: false });
+  const [prefs, setPrefs] = useState(null);          // {price, tank} while the fuel price is being changed
+  const [signingIn, setSigningIn] = useState(false);
+  const [sure, setSure] = useState(false);           // Disconnect tapped once
+  const [copied, setCopied] = useState(false);
+  const [checking, setChecking] = useState(false);   // asking Smartcar and DVLA for anything newer
+  const [showMore, setShowMore] = useState(false);   // the costs' working
+  const signRef = useRef("");
+  const today = localISO();
+  const say = (ok, text, where) => setNote({ ok, text, where });
+
+  const loadHome = useCallback(async () => {
+    const { data, error } = await jwtRetry(() => supabase.rpc("car_home"));
+    if (error) return { error };
+    if (data) { setHome(data); save(SK.carHome, data); }
+    return { data };
+  }, []);
+  const loadHist = useCallback(async () => {
+    const { data, error } = await jwtRetry(() => supabase.rpc("car_history", { p_days: 400 }));
+    if (!error) setHist(Array.isArray(data) ? data : []);
+  }, []);
+  const loadStatus = useCallback(async () => { const st = await carCall("status"); if (!st.error) setStatus(st); return st; }, []);
+  // Everything from the database, then Smartcar and DVLA asked for anything newer (the server only asks
+  // them every so often, so opening the page a lot costs nothing).
+  const loadPage = useCallback(async () => {
+    const [h, st] = await Promise.all([loadHome(), loadStatus()]);
+    if (h.error) {
+      const missing = h.error.code === "PGRST202" || /car_home/.test(String(h.error.message || ""));
+      setState(s => (s === "ready" ? "ready" : missing ? "missing" : "error"));
+      return;
+    }
+    setState("ready");
+    loadHist();
+    if (!st || st.error) return;
+    const jobs = [];
+    if (st.linked && st.status === "ok") jobs.push(carCall("refresh"));
+    if (st.dvla && st.dvla.configured) jobs.push(carCall("dvla_check"));
+    if (!jobs.length) return;
+    setChecking(true);
+    const rs = await Promise.all(jobs);
+    setChecking(false);
+    const bad = rs.find(r => r && r.problem);
+    if (bad) say(false, bad.problem, "top");
+    if (rs.some(r => r && !r.fresh && !r.error)) await Promise.all([loadHome(), loadHist(), loadStatus()]);
+  }, [loadHome, loadHist, loadStatus]);
+  useEffect(() => { loadPage(); }, [loadPage]);
+  // Pull to refresh.
+  const firstTick = useRef(reloadTick);
+  useEffect(() => { if (reloadTick !== firstTick.current) loadPage(); }, [reloadTick, loadPage]);
+
+  // Back from Smartcar in this window (pop-ups blocked).
+  useEffect(() => {
+    if (!returned) return;
+    onReturnTaken();
+    if (returned === "linked") { say(true, "The car's connected.", "top"); loadPage(); }
+    else say(false, CAR_RETURN[returned] || CAR_RETURN.error, "connect");
+  }, [returned, onReturnTaken, loadPage]);
+  // Smartcar is open in another tab: watch for the car to be connected, and look for it on Smartcar when
+  // this tab comes back (in case Smartcar ended on its own page).
+  useEffect(() => {
+    if (!signingIn) return;
+    let stop = false, running = false, timer = null, tries = 0;
+    const tick = async find => {
+      if (stop || running) return;
+      running = true; clearTimeout(timer);
+      let st;
+      try { st = await carCall(find ? "find" : "status"); } finally { running = false; }
+      if (stop) return;
+      tries++;
+      const done = find ? !!(st && st.linked)
+        : !!(st && !st.error && st.linked && st.status === "ok" && ((st.linkedAt || "") + (st.lastPoll || "")) !== signRef.current);
+      if (done) { setSigningIn(false); haptic("success"); say(true, "The car's connected.", "top"); loadPage(); return; }
+      if (tries >= 200) { setSigningIn(false); say(false, "Connecting didn't finish. Tap Connect the car to try again.", "connect"); return; }
+      timer = setTimeout(() => tick(false), 3000);
+    };
+    tick(false);
+    const onVis = () => { if (!document.hidden) tick(true); };
+    document.addEventListener("visibilitychange", onVis);
+    return () => { stop = true; clearTimeout(timer); document.removeEventListener("visibilitychange", onVis); };
+  }, [signingIn, loadPage]);
+
+  // ── Actions ──
+  const saveKeys = async () => {
+    if (busy) return;
+    haptic(); setNote(null); setBusy("keys");
+    const r = await carCall("config", { appId: keys.app.trim(), clientId: keys.id.trim(), clientSecret: keys.secret.trim() });
+    setBusy(null);
+    if (r.error) { say(false, carErrText(r.error), "connect"); return; }
+    haptic("success");
+    setKeys({ app: "", id: "", secret: "", open: false });
+    say(true, "Keys saved. Now tap Connect the car.", "connect");
+    await loadStatus();
+  };
+  const connect = async () => {
+    if (busy) return;
+    haptic(); setNote(null); setBusy("link");
+    const r = await carCall("link");
+    setBusy(null);
+    if (!r.url) { say(false, carErrText(r.error), "connect"); return; }
+    signRef.current = ((status && status.linkedAt) || "") + ((status && status.lastPoll) || "");
+    const w = window.open(r.url, "_blank");
+    if (w) { try { w.opener = null; } catch (e) {} setSigningIn(true); return; }
+    window.location.href = r.url;   // pop-ups blocked: connect in this window instead
+  };
+  const findCar = async () => {
+    if (busy) return;
+    haptic(); setNote(null); setBusy("find");
+    const r = await carCall("find");
+    setBusy(null);
+    if (r.linked) { setSigningIn(false); haptic("success"); say(true, "Found it. The car's connected.", "top"); loadPage(); return; }
+    say(false, r.problem || (r.error ? carErrText(r.error) : "Smartcar hasn't got a car for Vaulted yet. Tap Connect the car first."), "connect");
+  };
+  const disconnect = async () => {
+    if (!sure) { haptic(); setSure(true); return; }
+    haptic(); setSure(false); setBusy("unlink");
+    const r = await carCall("unlink");
+    setBusy(null);
+    if (r.error) { say(false, carErrText(r.error), "connection"); return; }
+    say(true, "Disconnected. The readings so far are kept.", "connect");
+    await Promise.all([loadStatus(), loadHome()]);
+  };
+  const saveDvla = async () => {
+    if (busy) return;
+    haptic(); setNote(null); setBusy("dvla");
+    const r = await carCall("dvla", { reg: dvlaForm.reg, key: dvlaForm.key.trim() });
+    setBusy(null);
+    if (r.error) { say(false, r.problem || carErrText(r.error), "dvla"); return; }
+    haptic("success");
+    setDvlaForm({ reg: "", key: "", open: false });
+    say(true, "Checked with DVLA. It'll check again every day.", "dvla");
+    await Promise.all([loadStatus(), loadHome()]);
+  };
+  const savePrefs = async () => {
+    if (busy || !prefs) return;
+    const raw = parseFloat(String(prefs.price).replace(/[£p\s]/gi, ""));
+    const price = Number.isFinite(raw) ? (raw > 10 ? raw / 100 : raw) : null;   // 142.9 (pence) or 1.429 (pounds)
+    const tankTxt = String(prefs.tank == null ? "" : prefs.tank).trim();
+    const tank = tankTxt === "" ? null : parseFloat(tankTxt);
+    if (price == null || price < 0.5 || price > 3.5) { say(false, "Type the price for a litre, like 142.9p.", "fuel"); return; }
+    if (tank != null && !(tank >= 20 && tank <= 150)) { say(false, "Type the tank size in litres, like 54, or leave it empty.", "fuel"); return; }
+    haptic(); setBusy("prefs");
+    const { error } = await supabase.rpc("car_set_prefs", { p_price: Math.round(price * 1000) / 1000, p_tank: tank });
+    setBusy(null);
+    if (error) { say(false, isNetworkError(error) ? CAR_ERR.network : CAR_ERR.server, "fuel"); return; }
+    haptic("success"); setPrefs(null); setNote(null);
+    await loadHome();
+  };
+  const copyRedirect = async () => {
+    haptic();
+    try { await navigator.clipboard.writeText(status.redirect); setCopied(true); setTimeout(() => setCopied(false), 2000); } catch (e) {}
+  };
+
+  // ── Styles (as Energy) ──
+  const card = { background: "#141824", borderRadius: 12, border: "1px solid #1e2535", padding: "13px 14px", marginBottom: 10 };
+  const hdr = { fontSize: 11.5, color: SUBTEXT, fontWeight: 700, letterSpacing: 1, textTransform: "uppercase", marginBottom: 6 };
+  const small = { fontSize: 13, color: SUBTEXT, lineHeight: 1.5 };
+  const mini = { background: "#1e2535", border: "1px solid #2a3050", borderRadius: 7, color: "#8ec5ff", fontSize: 12.5, fontWeight: 700, padding: "7px 11px", cursor: "pointer", whiteSpace: "nowrap", flexShrink: 0, fontFamily: "inherit" };
+  const bigBtn = { background: "#1a3a5a", border: "1px solid #2a5a8a", borderRadius: 10, color: "#8ec5ff", fontSize: 15, fontWeight: 700, padding: "13px", cursor: "pointer", fontFamily: "inherit" };
+  const carBtn = { ...bigBtn, background: CAR_TINT, border: "1px solid rgba(255,140,74,0.5)", color: CAR_COLOR };
+  const inp = { width: "100%", boxSizing: "border-box", background: "#0d1117", border: "1px solid #2a3050", borderRadius: 8, color: "#e8eaf0", fontSize: 15, padding: "12px 14px", marginBottom: 10, fontFamily: "inherit" };
+  const linkBtn = { background: "transparent", border: "none", color: "#8ec5ff", fontSize: 13.5, fontWeight: 700, padding: "10px 0 2px", cursor: "pointer", fontFamily: "inherit" };
+  const rowS = { display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, padding: "8px 0", borderBottom: "1px solid #1a1f2e", fontSize: 14.5 };
+  const noteFor = where => note && note.where === where
+    ? <div style={{ fontSize: 13.5, color: note.ok ? "#00c88c" : "#ff6b8a", margin: "8px 0 2px", lineHeight: 1.5 }}>{note.text}</div> : null;
+  const codeBtn = <button onClick={() => { haptic(); onEnterCode(); }} style={mini}>Enter code</button>;
+  const needCode = what => <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, marginBottom: 8 }}>
+    <span style={small}>{mfa.hasFactor ? "Enter your two-step code to " + what + "." : "Two-step sign-in is needed: turn it on in Diag → Bank & two-step."}</span>{mfa.hasFactor && codeBtn}</div>;
+
+  if (state !== "ready") {
+    const box = (body, extra) => <div style={{ ...card, textAlign: "center", padding: "22px 14px", lineHeight: 1.55 }}><div style={{ marginBottom: 8, display: "flex", justifyContent: "center" }}><LineIcon d={ICON.car} size={28} color={CAR_COLOR}/></div>{body}{extra}</div>;
+    if (state === "loading") return box(<div style={small}>Loading…</div>);
+    if (state === "missing") return box(<div style={small}>The Car page isn't set up on the server yet.</div>);
+    return box(<div style={{ ...small, color: "#ff6b8a" }}>Couldn't load the car.</div>,
+      <button onClick={() => { haptic(); setState("loading"); loadPage(); }} style={{ ...bigBtn, width: "100%", marginTop: 12 }}>Try again</button>);
+  }
+
+  // ── What there is to show ──
+  const h = home || {};
+  const st = status || {};
+  const configured = !!st.configured;
+  const linked = !!h.linked || !!st.linked;
+  const reauth = linked && (h.status === "reauth" || st.status === "reauth");
+  const l = h.latest || null;
+  const stats = carStats(hist || [], { tank: h.tank_l });
+  const price = Number(h.fuel_price) > 0 ? Number(h.fuel_price) : null;
+  const cpm = carCostPerMile(stats, h.costs || {}, price);
+  const dates = carDates(h);
+  const name = [h.make || st.make, h.model || st.model].filter(Boolean).map(s => carCap(String(s).toLowerCase())).join(" ") || "The car";
+  const year = h.year || st.year || null;
+  const open = carOpenBits(l);
+  const warns = carWarnings(l);
+  const fuelLow = !!(l && ((l.fuel_pct != null && l.fuel_pct <= CAR_FUEL_LOW) || (l.range_km != null && carMi(l.range_km) <= CAR_RANGE_LOW_MI)));
+  const fuelLeft = l ? (l.fuel_l != null ? l.fuel_l : l.fuel_pct != null && stats.tankL ? (l.fuel_pct / 100) * stats.tankL : null) : null;
+  const fill = price && stats.tankL && fuelLeft != null ? Math.max(0, stats.tankL - fuelLeft) * price : null;
+  const monthName = energyMonthName(today);
+  const monthMi = h.month_km != null ? carMi(h.month_km) : null;
+  const lastMonth = stats.months.length > 1 ? stats.months[stats.months.length - 2] : null;
+  const shownMonths = stats.months.filter((m, i) => m.km != null || stats.months.slice(0, i).some(x => x.km != null));
+  const maxMonth = Math.max(1, ...shownMonths.map(m => m.km || 0));
+  const tyreAt = (r, c) => (l && l.tyres ? l.tyres.find(t => t.r === r && t.c === c) : null);
+  const hasHealth = !!(l && ((l.tyres && l.tyres.length) || l.oil_pct != null || l.lv_pct != null || l.lv_status || warns.length || l.alerts || l.dtc_count != null));
+  const mapsUrl = l && l.lat != null && l.lng != null ? "https://www.google.com/maps/search/?api=1&query=" + l.lat + "," + l.lng : null;
+  const sinceText = w => (!w ? "" : w.days >= 29.5 ? "Last 30 days" : "Since " + new Date(w.since).toLocaleDateString("en-GB", { day: "numeric", month: "short" }));
+
+  return (
+    <div style={{ overflowX: "hidden" }}>
+      {note && note.where === "top" && <div style={{ ...card, borderColor: note.ok ? "#1a4030" : "#5a1a2a", color: note.ok ? "#00c88c" : "#ff6b8a", fontSize: 13.5, fontWeight: 600 }}>{note.text}</div>}
+
+      {/* ── Connect: the Smartcar app's keys, then Connect (or again, when Smartcar's lost access) ── */}
+      {(!linked || reauth) && (
+        <div style={{ ...card, borderColor: reauth ? "#ffb84a" : "#1e2535" }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 8 }}>
+            <LineIcon d={ICON.car} size={22} color={reauth ? "#ffb84a" : CAR_COLOR}/>
+            <span style={{ fontSize: 16, fontWeight: 800, color: reauth ? "#ffb84a" : "#e8eaf0" }}>{reauth ? "Connect the car again" : "Connect the car"}</span>
+          </div>
+          {!isOwner ? (
+            <div style={small}>{reauth ? "Smartcar has lost access to the car. Glyn can connect it again from his phone." : "See the mileage, fuel, where it's parked and more once Glyn connects the car from his phone."}</div>
+          ) : reauth ? (
+            <div style={{ ...small, marginBottom: 10 }}>Smartcar has lost access to the car, so new readings aren't coming in. Connect it again with your Kia login.</div>
+          ) : !configured ? <>
+            <div style={{ ...small, marginBottom: 8 }}>Vaulted reads the car through Smartcar (free for one car). First:</div>
+            <div style={{ ...small, marginBottom: 6 }}>1. Sign up at <b style={{ color: "#e8eaf0" }}>dashboard.smartcar.com</b> and make an app.</div>
+            <div style={{ ...small, marginBottom: 6 }}>2. In its Configuration, add this redirect URI:</div>
+            <div style={{ display: "flex", gap: 8, alignItems: "center", marginBottom: 8 }}>
+              <div style={{ flex: 1, minWidth: 0, background: "#0d1117", border: "1px solid #2a3050", borderRadius: 8, padding: "9px 10px", fontSize: 12, color: "#e8eaf0", wordBreak: "break-all", lineHeight: 1.4 }}>{st.redirect || "…"}</div>
+              <button onClick={copyRedirect} disabled={!st.redirect} style={mini}>{copied ? "Copied" : "Copy"}</button>
+            </div>
+            <div style={{ ...small, marginBottom: 6 }}>3. Under Vehicle access, tick everything it lets you read: odometer, fuel, location, locks, tyres, oil, 12V battery and diagnostics.</div>
+            <div style={{ ...small, marginBottom: 10 }}>4. Copy the <b style={{ color: "#e8eaf0" }}>Client ID</b> and <b style={{ color: "#e8eaf0" }}>Client secret</b> from API Credentials (and the <b style={{ color: "#e8eaf0" }}>Application ID</b> if it's different) into the boxes below.</div>
+          </> : (
+            <div style={{ ...small, marginBottom: 10 }}>The Smartcar keys are saved. Tap Connect the car, pick Kia and sign in with your Kia login.</div>
+          )}
+          {isOwner && (!configured || keys.open) && (
+            !twoStep ? needCode("add the keys") : <>
+              <input value={keys.id} onChange={e => { const v = e.target.value; setKeys(k => ({ ...k, id: v })); }} placeholder="Client ID" autoCapitalize="none" autoCorrect="off" spellCheck={false} autoComplete="off" style={inp}/>
+              <input value={keys.secret} onChange={e => { const v = e.target.value; setKeys(k => ({ ...k, secret: v })); }} placeholder="Client secret" autoCapitalize="none" autoCorrect="off" spellCheck={false} autoComplete="off" style={inp}/>
+              <input value={keys.app} onChange={e => { const v = e.target.value; setKeys(k => ({ ...k, app: v })); }} placeholder="Application ID (if different)" autoCapitalize="none" autoCorrect="off" spellCheck={false} autoComplete="off" style={inp}/>
+              <button onClick={saveKeys} disabled={!!busy || !keys.id.trim() || !keys.secret.trim()} style={{ ...bigBtn, width: "100%", opacity: busy === "keys" || !keys.id.trim() || !keys.secret.trim() ? 0.6 : 1 }}>{busy === "keys" ? "Checking…" : "Save keys"}</button>
+              <div style={{ ...small, marginTop: 8 }}>The keys are kept on Vaulted's server, not on this phone.</div>
+            </>
+          )}
+          {isOwner && configured && !keys.open && (
+            !twoStep ? needCode("connect the car") : <>
+              <button onClick={connect} disabled={!!busy || signingIn} style={{ ...carBtn, width: "100%", opacity: busy === "link" ? 0.6 : 1 }}>{signingIn ? "Waiting for Smartcar…" : busy === "link" ? "Opening Smartcar…" : reauth ? "Connect again" : "Connect the car"}</button>
+              {signingIn && <div style={{ ...small, marginTop: 8 }}>Pick Kia, sign in and agree in the Smartcar tab, then come back here. <button onClick={() => setSigningIn(false)} style={{ ...mini, marginLeft: 6 }}>Stop</button></div>}
+              <div style={{ display: "flex", gap: 14, flexWrap: "wrap" }}>
+                <button onClick={findCar} disabled={!!busy} style={linkBtn}>{busy === "find" ? "Looking…" : "Find my car"}</button>
+                {!reauth && <button onClick={() => { haptic(); setKeys(k => ({ ...k, open: true })); }} style={{ ...linkBtn, color: SUBTEXT, fontWeight: 600 }}>Change keys</button>}
+              </div>
+            </>
+          )}
+          {noteFor("connect")}
+        </div>
+      )}
+
+      {/* ── When the car last reported in ── */}
+      {linked && (
+        <div style={{ ...card, display: "flex", alignItems: "center", gap: 12 }}>
+          <span style={{ width: 40, height: 40, borderRadius: 12, background: CAR_TINT, display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0 }}><LineIcon d={ICON.car} size={22} color={CAR_COLOR}/></span>
+          <span style={{ flex: 1, minWidth: 0 }}>
+            <span style={{ display: "block", fontSize: 16, fontWeight: 800, color: "#e8eaf0" }}>{name}{year ? " · " + year : ""}{h.reg ? <span style={{ fontSize: 13, fontWeight: 700, color: "#ffd84a", marginLeft: 8 }}>{h.reg}</span> : null}</span>
+            <span style={{ display: "block", fontSize: 12.5, color: SUBTEXT, marginTop: 2 }}>{checking ? "Checking for anything newer…" : h.latest_at ? "Reported in " + agoText(h.latest_at) : "Waiting for the car to report in"}</span>
+          </span>
+        </div>
+      )}
+
+      {/* ── Fuel ── */}
+      {l && (l.fuel_pct != null || l.fuel_l != null) && (
+        <div style={card}>
+          <div style={hdr}>Fuel</div>
+          <div style={{ display: "flex", alignItems: "flex-end", justifyContent: "space-between", gap: 10 }}>
+            <div style={{ fontSize: 30, fontWeight: 800, color: fuelLow ? "#ffb84a" : "#e8eaf0", lineHeight: 1.15 }}>{l.fuel_pct != null ? Math.round(l.fuel_pct) + "%" : l.fuel_l.toFixed(1) + " L"}</div>
+            {l.range_km != null && <div style={{ textAlign: "right" }}><div style={{ fontSize: 20, fontWeight: 800, color: fuelLow ? "#ffb84a" : "#e8eaf0", lineHeight: 1.3 }}>{Math.round(carMi(l.range_km)).toLocaleString("en-GB")} mi</div><div style={{ fontSize: 12.5, color: SUBTEXT }}>of range</div></div>}
+          </div>
+          {l.fuel_pct != null && <div style={{ height: 10, background: "#1e2535", borderRadius: 5, overflow: "hidden", marginTop: 8 }}><div style={{ height: "100%", width: Math.max(2, Math.round(l.fuel_pct)) + "%", background: fuelLow ? "#ffb84a" : CAR_COLOR, borderRadius: 5 }}/></div>}
+          <div style={{ ...small, marginTop: 8 }}>{[fuelLeft != null ? fuelLeft.toFixed(1) + " litres in" : null, stats.tankL ? Math.round(stats.tankL) + " litre tank" + (Number(h.tank_l) > 0 ? "" : " (worked out)") : null].filter(Boolean).join(" · ")}</div>
+          {fill != null && <div style={{ fontSize: 15, color: "#e8eaf0", marginTop: 6 }}>About <b>{fmt(fill)}</b> to fill up at {carPence(price)} a litre</div>}
+          {prefs ? <div style={{ marginTop: 10 }}>
+            <div style={{ display: "flex", gap: 8 }}>
+              <input value={prefs.price} onChange={e => { const v = e.target.value; setPrefs(p => ({ ...p, price: v })); }} placeholder="Price a litre, e.g. 142.9" inputMode="decimal" style={{ ...inp, flex: 2 }}/>
+              <input value={prefs.tank} onChange={e => { const v = e.target.value; setPrefs(p => ({ ...p, tank: v })); }} placeholder={stats.tankEst ? "Tank " + stats.tankEst + " L" : "Tank litres"} inputMode="decimal" style={{ ...inp, flex: 1 }}/>
+            </div>
+            <div style={{ display: "flex", gap: 8 }}>
+              <button onClick={savePrefs} disabled={!!busy} style={{ ...bigBtn, flex: 1, padding: "11px", opacity: busy === "prefs" ? 0.6 : 1 }}>{busy === "prefs" ? "Saving…" : "Save"}</button>
+              <button onClick={() => { haptic(); setPrefs(null); setNote(null); }} style={{ ...mini, padding: "11px 14px" }}>Cancel</button>
+            </div>
+            <div style={{ ...small, marginTop: 6 }}>Leave the tank empty to work it out from the car's readings.</div>
+          </div> : (
+            <button onClick={() => { haptic(); setPrefs({ price: price ? (price * 100).toFixed(1) : "", tank: Number(h.tank_l) > 0 ? String(Number(h.tank_l)) : "" }); }} style={linkBtn}>{price ? "Change fuel price" : "Set the fuel price for costs"}</button>
+          )}
+          {noteFor("fuel")}
+        </div>
+      )}
+
+      {/* ── Mileage ── */}
+      {l && l.odometer_km != null && (
+        <div style={card}>
+          <div style={{ display: "flex", justifyContent: "space-between", gap: 10 }}>
+            <div>
+              <div style={hdr}>On the clock</div>
+              <div style={{ fontSize: 30, fontWeight: 800, color: "#e8eaf0", lineHeight: 1.15 }}>{carMiText(l.odometer_km)}</div>
+            </div>
+            <div style={{ textAlign: "right" }}>
+              <div style={hdr}>{monthName}</div>
+              <div style={{ fontSize: 20, fontWeight: 800, color: "#e8eaf0", lineHeight: 1.4 }}>{monthMi != null ? Math.round(monthMi).toLocaleString("en-GB") + " mi" : "–"}</div>
+            </div>
+          </div>
+          {shownMonths.length > 1 && <>
+            <div style={{ display: "flex", alignItems: "flex-end", gap: 4, height: 84, marginTop: 12 }} aria-label="Miles each month">
+              {shownMonths.map(m => (
+                <div key={m.key} title={m.label + ": " + (m.km != null ? Math.round(carMi(m.km)) + " miles" : "no readings")} style={{ flex: 1, minWidth: 0, height: m.km ? Math.max(3, Math.round(m.km / maxMonth * 84)) : 2, borderRadius: 3, background: m.km ? (m.current ? CAR_COLOR : "rgba(255,140,74,0.5)") : "#1e2535" }}/>
+              ))}
+            </div>
+            <div style={{ display: "flex", gap: 4, marginTop: 4 }}>
+              {shownMonths.map(m => <span key={m.key} style={{ flex: 1, minWidth: 0, textAlign: "center", fontSize: 11, color: SUBTEXT, overflow: "hidden" }}>{m.label.charAt(0)}</span>)}
+            </div>
+          </>}
+          {lastMonth && lastMonth.km != null && <div style={rowS}><span style={{ color: SUBTEXT }}>{energyMonthName(lastMonth.key + "-01")}</span><b style={{ color: "#e8eaf0" }}>{Math.round(carMi(lastMonth.km)).toLocaleString("en-GB")} mi</b></div>}
+          {stats.year && stats.yearFromStart && <div style={rowS}><span style={{ color: SUBTEXT }}>This year so far</span><b style={{ color: "#e8eaf0" }}>{Math.round(carMi(stats.year.km)).toLocaleString("en-GB")} mi</b></div>}
+          {stats.perYearMi != null && <div style={{ ...rowS, borderBottom: "none" }}><span style={{ color: SUBTEXT }}>On course for</span><b style={{ color: "#e8eaf0" }}>about {(Math.round(stats.perYearMi / 100) * 100).toLocaleString("en-GB")} mi a year</b></div>}
+          {stats.first && !stats.yearFromStart && <div style={{ ...small, marginTop: 6 }}>Counting since the first reading on {new Date(stats.first).toLocaleDateString("en-GB", { day: "numeric", month: "short" })}.</div>}
+        </div>
+      )}
+
+      {/* ── Running costs: cost per mile, real MPG, and the monthly costs behind them ── */}
+      {linked && (cpm.per != null || cpm.fixedMonth > 0 || stats.mpg != null) && (
+        <div style={card}>
+          <div style={hdr}>Running costs</div>
+          {cpm.per != null ? <>
+            <div style={{ fontSize: 30, fontWeight: 800, color: "#e8eaf0", lineHeight: 1.15 }}>{"£" + cpm.per.toFixed(2)}<span style={{ fontSize: 15, fontWeight: 700, color: SUBTEXT }}> a mile</span></div>
+            <div style={{ ...small, marginTop: 2 }}>{sinceText(stats.last30)} · {Math.round(cpm.mi).toLocaleString("en-GB")} miles{cpm.fuel == null ? " · fuel not counted until the price is set" : ""}</div>
+          </> : <div style={small}>Cost per mile shows once the car's done 20 miles or so since it was connected.</div>}
+          {stats.mpg != null && <div style={{ ...rowS, marginTop: 6 }}><span style={{ color: SUBTEXT }}>Real MPG</span><b style={{ color: "#e8eaf0" }}>{stats.mpg.toFixed(1)} mpg</b></div>}
+          {stats.last30 && stats.last30.fills > 0 && <div style={rowS}><span style={{ color: SUBTEXT }}>Fill-ups</span><b style={{ color: "#e8eaf0" }}>{stats.last30.fills} · {Math.round(stats.last30.added)} litres</b></div>}
+          <button onClick={() => { haptic(); setShowMore(v => !v); }} style={linkBtn}>{showMore ? "Hide the monthly costs" : "Monthly costs"}</button>
+          {showMore && <div style={{ marginTop: 4 }}>
+            {CAR_COST_ROWS.filter(([k]) => Number(h.costs && h.costs[k]) > 0).map(([k, label]) => (
+              <div key={k} style={rowS}><span style={{ color: SUBTEXT }}>{label}</span><b style={{ color: "#e8eaf0" }}>{fmt(Number(h.costs[k]))}</b></div>
+            ))}
+            {cpm.fuelMonth != null && <div style={rowS}><span style={{ color: SUBTEXT }}>Fuel (at this pace)</span><b style={{ color: "#e8eaf0" }}>{fmt(cpm.fuelMonth)}</b></div>}
+            <div style={{ ...rowS, borderBottom: "none" }}><span style={{ color: "#e8eaf0", fontWeight: 700 }}>A month</span><b style={{ color: CAR_COLOR }}>{fmt(cpm.fixedMonth + (cpm.fuelMonth || 0))}</b></div>
+            <div style={{ ...small, marginTop: 4 }}>Finance, insurance and tax come from Policies; fuel from what the tank's used{price ? " at " + carPence(price) + " a litre" : ""}.</div>
+          </div>}
+        </div>
+      )}
+
+      {/* ── Parked: locked or not, anything open, where ── */}
+      {l && (l.locked != null || mapsUrl || open.length > 0 || l.doors || l.windows || l.boot) && (
+        <div style={card}>
+          <div style={hdr}>Parked</div>
+          <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+            <span style={{ fontSize: 18, fontWeight: 800, color: l.locked === false ? "#ffb84a" : l.locked === true ? "#00c88c" : "#e8eaf0" }}>{l.locked === true ? "Locked" : l.locked === false ? "Unlocked" : "Lock not known"}</span>
+            {l.at_home === true && <span style={{ fontSize: 12, fontWeight: 700, color: "#00c88c", background: "rgba(0,200,140,0.14)", borderRadius: 6, padding: "3px 8px" }}>At home</span>}
+          </div>
+          <div style={{ ...small, marginTop: 4, color: open.length ? "#ffb84a" : SUBTEXT }}>{open.length ? carCap(open.join(", ")) + " open" : (l.doors || l.windows || l.boot) ? "Doors, boot and windows shut" + (l.sunroof_open === false ? ", sunroof too" : "") : ""}</div>
+          {mapsUrl && <a href={mapsUrl} target="_blank" rel="noopener noreferrer" style={{ ...carBtn, display: "block", textAlign: "center", textDecoration: "none", marginTop: 10 }}>Open in Maps</a>}
+          {h.latest_at && <div style={{ ...small, marginTop: 8 }}>As of {playedWhen(h.latest_at)}{l.loc_type === "CURRENT" ? "" : ", when it last reported in"}.</div>}
+        </div>
+      )}
+
+      {/* ── Health: tyres, oil, 12V battery, warnings ── */}
+      {hasHealth && (
+        <div style={card}>
+          <div style={hdr}>Health</div>
+          {l.tyres && l.tyres.length > 0 && <>
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8, marginBottom: 6 }}>
+              {[[0, 0, "Front left"], [0, 1, "Front right"], [1, 0, "Back left"], [1, 1, "Back right"]].map(([r, c, label]) => {
+                const t = tyreAt(r, c);
+                const psi = t ? carPsi(t.kpa) : null;
+                const low = psi != null && psi < CAR_TYRE_LOW_PSI;
+                return (
+                  <div key={label} style={{ background: "#0d1117", border: "1px solid " + (low ? "#ffb84a" : "#1e2535"), borderRadius: 10, padding: "9px 10px", textAlign: "center" }}>
+                    <div style={{ fontSize: 20, fontWeight: 800, color: low ? "#ffb84a" : "#e8eaf0" }}>{psi != null ? Math.round(psi) : "–"}<span style={{ fontSize: 12, fontWeight: 700, color: SUBTEXT }}> psi</span></div>
+                    <div style={{ fontSize: 12, color: SUBTEXT }}>{label}</div>
+                  </div>
+                );
+              })}
+            </div>
+          </>}
+          {l.oil_pct != null && <div style={rowS}><span style={{ color: SUBTEXT }}>Oil life</span><b style={{ color: l.oil_pct <= CAR_OIL_LOW ? "#ffb84a" : "#e8eaf0" }}>{Math.round(l.oil_pct)}%</b></div>}
+          {(l.lv_pct != null || l.lv_status) && <div style={rowS}><span style={{ color: SUBTEXT }}>12V battery</span><b style={{ color: l.lv_status === "WARN" || l.lv_status === "BAD" ? "#ffb84a" : "#e8eaf0" }}>{[l.lv_pct != null ? Math.round(l.lv_pct) + "%" : null, l.lv_status ? carCap(l.lv_status.toLowerCase()) : null].filter(Boolean).join(" · ")}</b></div>}
+          <div style={{ ...rowS, borderBottom: "none" }}><span style={{ color: SUBTEXT }}>Warnings</span><b style={{ color: warns.length ? "#ffb84a" : "#00c88c", textAlign: "right" }}>{warns.length ? warns.join(", ") : "None"}</b></div>
+          {(l.alerts || []).filter(a => a.d).map(a => <div key={a.k} style={{ ...small, color: "#ffb84a" }}>{(CAR_DIAG[a.k] || a.k) + ": " + a.d}</div>)}
+          {l.dtcs && l.dtcs.length > 0 && <div style={{ ...small, marginTop: 4 }}>Fault codes: {l.dtcs.map(x => x.code).join(", ")}. A garage can read what they mean.</div>}
+        </div>
+      )}
+      {linked && l && !hasHealth && <div style={{ ...small, margin: "0 4px 10px" }}>Kia hasn't sent tyre pressures or warnings through Smartcar yet. They'll show here if it does.</div>}
+
+      {/* ── MOT and tax: from DVLA when it's set up, else Policies ── */}
+      <div style={card}>
+        <div style={hdr}>MOT and tax</div>
+        {[["MOT", dates.mot, dates.motStatus, CAR_MOT_DAYS, /not valid/i], ["Tax", dates.tax, dates.taxStatus, CAR_TAX_DAYS, /untaxed|sorn|not taxed/i]].map(([label, day, stat, days, badRe]) => {
+          const due = carDue(day, today);
+          const bad = !!(stat && badRe.test(stat)) || !!(due && due.days < 0);
+          const soon = !!(due && due.days >= 0 && due.days <= days);
+          return (
+            <div key={label} style={rowS}>
+              <span style={{ fontSize: 15, fontWeight: 700, color: "#e8eaf0" }}>{label}</span>
+              <span style={{ textAlign: "right" }}>
+                <span style={{ display: "block", fontSize: 15, fontWeight: 700, color: bad ? "#ff6b8a" : soon ? "#ffb84a" : "#e8eaf0" }}>{due ? "Due " + policyDay(due.day) : stat || "Not known"}</span>
+                {due && <span style={{ display: "block", fontSize: 12.5, color: SUBTEXT }}>{carCap(carDueWord(due))}{stat ? " · " + stat : ""}</span>}
+              </span>
+            </div>
+          );
+        })}
+        <div style={{ ...small, marginTop: 8 }}>{dates.from === "dvla" ? "From DVLA" + (h.dvla_at ? ", checked " + agoText(h.dvla_at) : "") + "."
+          : dates.from === "policies" ? "From Policies." + (isOwner && !(st.dvla && st.dvla.configured) ? " Add a DVLA key below to have DVLA check them every day." : "")
+          : isOwner ? "Add the MOT and tax to Policies, or a DVLA key below." : "Not set up yet."}</div>
+        {st.dvla && st.dvla.problem && <div style={{ fontSize: 13, color: "#ffb84a", marginTop: 4, lineHeight: 1.5 }}>{st.dvla.problem}</div>}
+        {isOwner && (
+          !(st.dvla && st.dvla.configured) || dvlaForm.open ? <div style={{ borderTop: "1px solid #1a1f2e", marginTop: 10, paddingTop: 10 }}>
+            {!(st.dvla && st.dvla.configured) && <div style={{ ...small, marginBottom: 8 }}>Ask DVLA for a free Vehicle Enquiry API key at <b style={{ color: "#e8eaf0" }}>register-for-ves.driver-vehicle-licensing.api.gov.uk</b>. When it arrives by email, add it here with the number plate.</div>}
+            {!twoStep ? needCode("add the DVLA key") : <>
+              <input value={dvlaForm.reg} onChange={e => { const v = e.target.value.toUpperCase(); setDvlaForm(f => ({ ...f, reg: v })); }} placeholder={st.dvla && st.dvla.reg ? st.dvla.reg : "Number plate"} autoCapitalize="characters" autoCorrect="off" spellCheck={false} autoComplete="off" style={inp}/>
+              <input value={dvlaForm.key} onChange={e => { const v = e.target.value; setDvlaForm(f => ({ ...f, key: v })); }} placeholder={st.dvla && st.dvla.configured ? "DVLA API key (leave empty to keep)" : "DVLA API key"} autoCapitalize="none" autoCorrect="off" spellCheck={false} autoComplete="off" style={inp}/>
+              <div style={{ display: "flex", gap: 8 }}>
+                <button onClick={saveDvla} disabled={!!busy || !dvlaForm.reg.trim() || (!dvlaForm.key.trim() && !(st.dvla && st.dvla.configured))} style={{ ...bigBtn, flex: 1, opacity: busy === "dvla" || !dvlaForm.reg.trim() ? 0.6 : 1 }}>{busy === "dvla" ? "Checking…" : "Check with DVLA"}</button>
+                {dvlaForm.open && <button onClick={() => { haptic(); setDvlaForm({ reg: "", key: "", open: false }); }} style={{ ...mini, padding: "11px 14px" }}>Cancel</button>}
+              </div>
+            </>}
+          </div> : <button onClick={() => { haptic(); setDvlaForm({ reg: (st.dvla && st.dvla.reg) || "", key: "", open: true }); }} style={linkBtn}>Change number plate or DVLA key</button>
+        )}
+        {noteFor("dvla")}
+      </div>
+
+      {/* ── The connection ── */}
+      {linked && !reauth && (
+        <div style={card}>
+          <div style={hdr}>Connection</div>
+          <div style={small}>Connected through Smartcar{st.linkedAt ? " since " + new Date(st.linkedAt).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" }) : ""}{st.lastPoll ? " · checked " + agoText(st.lastPoll) : ""}.</div>
+          <div style={small}>A 2023 Sportage reports in after each drive, so the figures are from then.</div>
+          {st.calls > 0 && <div style={{ ...small, color: st.calls >= st.callsSoft ? "#ffb84a" : SUBTEXT }}>{st.calls} Smartcar check{st.calls === 1 ? "" : "s"} this month{st.calls >= st.callsSoft ? " — slowing down to stay inside the free allowance" : ""}.</div>}
+          {st.problem && <div style={{ fontSize: 13, color: "#ffb84a", marginTop: 4, lineHeight: 1.5 }}>{st.problem}</div>}
+          {isOwner && (
+            !twoStep ? <div style={{ marginTop: 8 }}>{needCode("disconnect or change the keys")}</div> : (
+              <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginTop: 10 }}>
+                <button onClick={() => { haptic(); setKeys(k => ({ ...k, open: !k.open })); }} style={mini}>{keys.open ? "Keep the keys" : "Change keys"}</button>
+                <button onClick={disconnect} disabled={!!busy} style={{ ...mini, color: "#ff6b8a" }}>{busy === "unlink" ? "Disconnecting…" : sure ? "Disconnect?" : "Disconnect"}</button>
+              </div>
+            )
+          )}
+          {isOwner && twoStep && keys.open && <div style={{ marginTop: 10 }}>
+            <input value={keys.id} onChange={e => { const v = e.target.value; setKeys(k => ({ ...k, id: v })); }} placeholder="Client ID" autoCapitalize="none" autoCorrect="off" spellCheck={false} autoComplete="off" style={inp}/>
+            <input value={keys.secret} onChange={e => { const v = e.target.value; setKeys(k => ({ ...k, secret: v })); }} placeholder="Client secret" autoCapitalize="none" autoCorrect="off" spellCheck={false} autoComplete="off" style={inp}/>
+            <input value={keys.app} onChange={e => { const v = e.target.value; setKeys(k => ({ ...k, app: v })); }} placeholder="Application ID (if different)" autoCapitalize="none" autoCorrect="off" spellCheck={false} autoComplete="off" style={inp}/>
+            <button onClick={saveKeys} disabled={!!busy || !keys.id.trim() || !keys.secret.trim()} style={{ ...bigBtn, width: "100%", opacity: busy === "keys" || !keys.id.trim() || !keys.secret.trim() ? 0.6 : 1 }}>{busy === "keys" ? "Checking…" : "Save keys"}</button>
+          </div>}
+          {noteFor("connection")}
+          {noteFor("connect")}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export default function App() {
   const [tab,setTab]=useState("Home");
   const [policyTick,setPolicyTick]=useState(0);        // pull-to-refresh reloads the Policies page too
@@ -6602,6 +7333,10 @@ export default function App() {
   const [spotifyReturn,setSpotifyReturn]=useState(()=>{try{const v=new URLSearchParams(window.location.search).get("spotify");return v&&/^[a-z_]{2,16}$/.test(v)?v:null;}catch(e){return null;}});
   const [spotifyNote,setSpotifyNote]=useState(null);   // that result, for the page to show
   const takeSpotifyNote=useCallback(()=>setSpotifyNote(null),[]);
+  // Back from Smartcar Connect (?car=…): handed to the Car page once the role is known.
+  const [carReturn,setCarReturn]=useState(()=>{try{const v=new URLSearchParams(window.location.search).get("car");return v&&/^[a-z_]{2,16}$/.test(v)?v:null;}catch(e){return null;}});
+  const [carNote,setCarNote]=useState(null);
+  const takeCarNote=useCallback(()=>setCarNote(null),[]);
   const [paySeen,setPaySeen]=useState(()=>loadText(SK.paySeen));
   // Which payment pays each bill, the house-savings pots, and what Vaulted filled in (bank_prefs).
   const [bankPrefs,setBankPrefs]=useState(null);
@@ -6758,6 +7493,16 @@ export default function App() {
     if(isOwner){setSpotifyNote(spotifyReturn);setTab("Spotify");window.scrollTo(0,0);}
     setSpotifyReturn(null);
   },[spotifyReturn,user,roleKnown,isOwner,mfa.checked,mfa.need]);
+  // Back from Smartcar Connect (?car=…): tidy the address, then open the Car page with the result.
+  React.useEffect(()=>{
+    if(!carReturn)return;
+    try{const u=new URL(window.location.href);u.searchParams.delete("car");window.history.replaceState(null,"",u.pathname+u.search+u.hash);}catch(e){}
+  },[]);
+  React.useEffect(()=>{
+    if(!carReturn||!user||!roleKnown||!mfa.checked||mfa.need)return;
+    setCarNote(carReturn);setTab("Car");window.scrollTo(0,0);
+    setCarReturn(null);
+  },[carReturn,user,roleKnown,mfa.checked,mfa.need]);
   // Monzo's sign-in is open in another tab: watch for it to come back (the sign-in time on the
   // server changes), then wait for the approval.
   const linkSigningIn=!!(linkSheet&&linkSheet.phase==="signin");
@@ -6851,6 +7596,9 @@ export default function App() {
   // Home's Spotify tile (Glyn only): read again on pull to refresh and each time Home comes back.
   const spotifyHome=useSpotifyHome(user,isOwner&&roleKnown,policyTick*2+(tab==="Home"?1:0));
   const [spotifyNoticeSeen,setSpotifyNoticeSeen]=useState(()=>load(SK.spotifyNotice,null));
+  // Home's Car tile and alerts (both of you): read again on pull to refresh and each time Home comes back.
+  const carHome=useCarHome(user,policyTick*2+(tab==="Home"?1:0));
+  const [carSeen,setCarSeen]=useState(()=>{const v=load(SK.carSeen,[]);return Array.isArray(v)?v:[];});
 
   // Auto-scroll the page while dragging a bill near the top/bottom edge
   React.useEffect(() => {
@@ -9390,6 +10138,7 @@ const calcTimesheetTotals = days => {
       : t === "Energy" ? (energyPounds != null ? "Heading for £" + Math.round(energyPounds).toLocaleString("en-GB") + " this month" : "Electricity and gas")
       : t === "Gifts" ? giftLine
       : t === "Spotify" ? spotifyTileLine(spotifyHome)
+      : t === "Car" ? carTileLine(carHome, isOwner && roleKnown)
       : movePrice > 0 ? "£" + Math.round(movePrice / 1000) + "k house plan" : "Plan the move" }));
   // Spotify (Glyn only): signed out after 6 months, or that coming up in the next fortnight (✕ hides it for this sign-in).
   const spotifyAlert = (() => {
@@ -9399,6 +10148,9 @@ const calcTimesheetTotals = days => {
     if (!r || r.days > SPOTIFY_REMIND_DAYS || spotifyNoticeSeen === spotifyHome.consented_at) return null;
     return { level: "low", key: spotifyHome.consented_at, title: "Spotify sign-in runs out " + (r.days <= 0 ? "today" : r.days === 1 ? "tomorrow" : "in " + r.days + " days"), text: "Spotify asks for a fresh sign-in every 6 months. Tap to do it now." };
   })();
+  // The car (both of you): what Home should flag, less what's been hidden on this phone.
+  const carAlertsShown = carAlerts(carHome, { now: nowTick, today: todayIso, isOwner: isOwner && roleKnown, policyKinds: isOwner ? policyActs.map(p => p.kind) : [] })
+    .filter(a => !carSeen.includes(a.key)).slice(0, 2);
   // Hollie's summary figures: the joint account's balance and its pots, from Glyn's phone.
   const sharedJointRow = sharedLeft && sharedLeft.rows ? (sharedLeft.rows.find(r => r.type === "uk_retail_joint") || sharedLeft.rows[0] || null) : null;
   const partnerStats = [
@@ -9461,6 +10213,17 @@ const calcTimesheetTotals = days => {
         + (p.price != null && p.price !== "" ? ", " + gbp(p.price) + " " + (POLICY_PERIOD[p.price_period] || "") : "")).join("; ") + ".");
     }
     if (energyPounds != null) L.push("", "Energy: electricity and gas are heading for " + gbp(energyPounds) + " this month (what's used, before standing charges).");
+    if (carHome && carHome.linked && carHome.latest) {
+      const cl = carHome.latest, cd = carDates(carHome);
+      L.push("", "Car (the shared " + [carHome.make, carHome.model, carHome.year].filter(Boolean).join(" ") + ", read through Smartcar; it reports in after each drive"
+        + (carHome.latest_at ? ", last on " + new Date(carHome.latest_at).toLocaleString("en-GB", { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) : "") + "): "
+        + [cl.odometer_km != null ? carMiText(cl.odometer_km) + " on the clock" : null,
+           carHome.month_km != null ? Math.round(carMi(carHome.month_km)) + " miles this month" : null,
+           cl.fuel_pct != null ? Math.round(cl.fuel_pct) + "% fuel" : null,
+           cl.range_km != null ? "about " + Math.round(carMi(cl.range_km)) + " miles of range" : null,
+           cl.locked != null ? (cl.locked ? "locked" : "unlocked") : null].filter(Boolean).join(", ") + ".");
+      if (cd.mot || cd.tax) L.push("Car MOT due " + (cd.mot || "not known") + "; car tax due " + (cd.tax || "not known") + ".");
+    }
     if (gifts.length) L.push("Gifts: " + gifts.length + " people on the list; " + gifts.filter(g => g.christmas_year === giftYear).length + " ticked for Christmas " + giftYear
       + "; " + gbp(gifts.reduce((a, g) => a + giftSpent(g, giftYear), 0)) + " spent this year.");
     const mc = movePlan && movePlan.mc;
@@ -9615,6 +10378,18 @@ const calcTimesheetTotals = days => {
                 </div>
               );
             })()}
+            {/* The car (both of you): maybe unlocked or open, low fuel, a warning, the MOT or tax due (✕ hides each until it changes) */}
+            {carAlertsShown.map(a=>(
+              <div key={a.key} onClick={()=>goTab("Car")} style={{background:a.level==="out"?"#2a0f15":"#1a1500",border:"1px solid "+(a.level==="out"?"#ff6b8a":"#ffb84a"),borderRadius:12,padding:"13px 14px",marginBottom:12,display:"flex",alignItems:"center",gap:10,cursor:"pointer"}}>
+                <LineIcon d={ICON.car} size={20} color={a.level==="out"?"#ff6b8a":"#ffb84a"}/>
+                <div style={{flex:1,minWidth:0}}>
+                  <div style={{fontSize:13.5,fontWeight:700,color:a.level==="out"?"#ff6b8a":"#ffb84a"}}>{a.title}</div>
+                  <div style={{fontSize:12.5,color:SUBTEXT,marginTop:2}}>{a.text}</div>
+                </div>
+                <button aria-label="Hide" onClick={e=>{e.stopPropagation();haptic();const v=[a.key,...carSeen.filter(k=>k!==a.key)].slice(0,30);setCarSeen(v);save(SK.carSeen,v);}}
+                  style={{background:"none",border:"none",color:SUBTEXT,fontSize:16,cursor:"pointer",padding:"2px 4px",lineHeight:1}}>✕</button>
+              </div>
+            ))}
             {isOwner&&<>
             {missingMonths.length>0&&(
               <div style={{background:"#1a0f1a",border:"1px solid #c84aff",borderRadius:12,padding:"13px 14px",marginBottom:12}}>
@@ -12053,6 +12828,11 @@ const calcTimesheetTotals = days => {
 
         {tab==="Energy"&&(
           <EnergyPage user={user} mfa={mfa} isOwner={isOwner} onEnterCode={()=>setMfa(m=>({...m,need:true,skipped:false}))}/>
+        )}
+
+        {tab==="Car"&&(
+          <CarPage user={user} mfa={mfa} isOwner={isOwner&&roleKnown} reloadTick={policyTick} returned={carNote} onReturnTaken={takeCarNote}
+            onEnterCode={()=>setMfa(m=>({...m,need:true,skipped:false}))}/>
         )}
 
         {tab==="Spotify"&&isOwner&&roleKnown&&(
