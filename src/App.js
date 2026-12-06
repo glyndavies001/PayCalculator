@@ -974,7 +974,7 @@ function parseTierOverride(v) {
   if (typeof v === "object" && Number.isInteger(v.tierIdx)) return v.period === getCurrentPayPeriodKey() ? v.tierIdx : null;
   return null;
 }
-const APP_VERSION = "1.39.0";
+const APP_VERSION = "1.39.1";
 // What's new: after an update, a note of what's changed shows once on each phone (every version
 // since it was last opened; not on a new install), and again from Diag → App & Status.
 // Add an entry, newest first, with every update you'd notice. Each point is {b: bold start, t: the rest}.
@@ -983,6 +983,9 @@ const newsFor = (notes, isOwner) => notes
   .map(n => ({ ...n, items: n.items.filter(it => (!it.owner || isOwner) && (!it.partner || !isOwner)) }))
   .filter(n => n.items.length);
 const WHATS_NEW = [
+  { v: "1.39.1", date: "6 Dec 2026", items: [
+    { b: "Tidier Car page", t: " — most of the explaining text has gone, and the list of fill-ups stays closed until you tap it." },
+  ] },
   { v: "1.39.0", date: "6 Dec 2026", items: [
     { b: "Car pot", t: " — the Car page shows the Car pot from Monzo: what's left, every fill-up with the station and roughly how many litres, and each month's fuel against what goes in." },
     { b: "Real running costs", t: " — fuel cost, cost per mile and MPG now use what's actually been paid at the pump from the Car pot." },
@@ -6858,7 +6861,7 @@ function CarPage({ user, mfa, isOwner, onEnterCode, reloadTick, returned, onRetu
   const [ffQuery, setFfQuery] = useState("SA72");
   const [ffList, setFfList] = useState(null);        // stations found for ffQuery
   const [ffSure, setFfSure] = useState(false);       // Stop using tapped once
-  const [allFills, setAllFills] = useState(false);   // every Car pot fill-up, not just the latest (v1.39.0)
+  const [fillsOpen, setFillsOpen] = useState(false); // the Car pot's fill-ups, closed until tapped (v1.39.1)
   const signRef = useRef("");
   const retries = useRef(0);
   const today = localISO();
@@ -7194,10 +7197,9 @@ function CarPage({ user, mfa, isOwner, onEnterCode, reloadTick, returned, onRetu
             {l.range_km != null && <div style={{ textAlign: "right" }}><div style={{ fontSize: 20, fontWeight: 800, color: fuelLow ? "#ffb84a" : "#e8eaf0", lineHeight: 1.3 }}>{Math.round(carMi(l.range_km)).toLocaleString("en-GB")} mi</div><div style={{ fontSize: 12.5, color: SUBTEXT }}>of range</div></div>}
           </div>
           {l.fuel_pct != null && <div style={{ height: 10, background: "#1e2535", borderRadius: 5, overflow: "hidden", marginTop: 8 }}><div style={{ height: "100%", width: Math.max(2, Math.round(l.fuel_pct)) + "%", background: fuelLow ? "#ffb84a" : CAR_COLOR, borderRadius: 5 }}/></div>}
-          <div style={{ ...small, marginTop: 8 }}>{[fuelLeft != null ? fuelLeft.toFixed(1) + " litres in" : null, stats.tankL ? Math.round(stats.tankL) + " litre tank" + (Number(h.tank_l) > 0 ? "" : " (worked out)") : null].filter(Boolean).join(" · ")}</div>
-          {fill != null && <div style={{ fontSize: 15, color: "#e8eaf0", marginTop: 6 }}>About <b>{fmt(fill)}</b> to fill up at {carPence(price)} a litre</div>}
-          {ff && ff.price != null && <div style={{ ...small, marginTop: 2 }}>Price from {ffName} on Fuel Finder{ff.price_at ? ", changed " + agoText(ff.price_at) : ""}.</div>}
-          {!stats.tankL && <div style={{ fontSize: 13, color: "#ffb84a", marginTop: 6, lineHeight: 1.5 }}>Kia only sends the fuel as a %, so set the tank size to see the litres and the cost to fill up.</div>}
+          {fuelLeft != null && <div style={{ ...small, marginTop: 8 }}>{Math.round(fuelLeft) + " litres in"}</div>}
+          {fill != null && fill >= 1 && <div style={{ fontSize: 15, color: "#e8eaf0", marginTop: 6 }}>About <b>{fmt(fill)}</b> to fill up at {carPence(price)} a litre</div>}
+          {!stats.tankL && <div style={{ fontSize: 13, color: "#ffb84a", marginTop: 6, lineHeight: 1.5 }}>Set the tank size to see the litres and the cost to fill up.</div>}
           {prefs ? <div style={{ marginTop: 10 }}>
             <div style={{ ...small, marginBottom: 6 }}>Tank size</div>
             <div style={{ display: "flex", gap: 6, marginBottom: 10 }}>
@@ -7210,7 +7212,6 @@ function CarPage({ user, mfa, isOwner, onEnterCode, reloadTick, returned, onRetu
               {!ff && <input value={prefs.price} onChange={e => { const v = e.target.value; setPrefs(p => ({ ...p, price: v })); }} placeholder="Price a litre, e.g. 142.9" inputMode="decimal" style={{ ...inp, flex: 2 }}/>}
               <input value={prefs.tank} onChange={e => { const v = e.target.value; setPrefs(p => ({ ...p, tank: v })); }} placeholder={stats.tankEst ? "Tank " + stats.tankEst + " L" : "Tank litres"} inputMode="decimal" style={{ ...inp, flex: 1 }}/>
             </div>
-            {ff && <div style={{ ...small, marginBottom: 8 }}>The price comes from {ffName} on Fuel Finder.</div>}
             <div style={{ display: "flex", gap: 8 }}>
               <button onClick={savePrefs} disabled={!!busy} style={{ ...bigBtn, flex: 1, padding: "11px", opacity: busy === "prefs" ? 0.6 : 1 }}>{busy === "prefs" ? "Saving…" : "Save"}</button>
               <button onClick={() => { haptic(); setPrefs(null); setNote(null); }} style={{ ...mini, padding: "11px 14px" }}>Cancel</button>
@@ -7242,19 +7243,6 @@ function CarPage({ user, mfa, isOwner, onEnterCode, reloadTick, returned, onRetu
           <div style={{ ...small, marginTop: 8 }}>{[potLeft ? carCap(potLeft) + " left" : null, pv.topup ? carPounds(pv.topup.amount) + " goes in on " + carShortDay(pv.topup.next) : null].filter(Boolean).join(" · ")}</div>
           {potWarn && <div style={{ fontSize: 13, color: "#ffb84a", marginTop: 4, lineHeight: 1.5 }}>{potWarn}</div>}
           {pv.month.other > 0 && <div style={{ ...small, marginTop: 2 }}>And {fmt(pv.month.other)} on other things from the pot this month.</div>}
-          {pv.fills.length > 0 && <>
-            <div style={{ ...hdr, marginTop: 12, marginBottom: 2 }}>Fill-ups</div>
-            {(allFills ? pv.fills : pv.fills.slice(0, 4)).map((f, i, arr) => (
-              <div key={f.t + ":" + i} style={{ ...rowS, alignItems: "flex-start", borderBottom: i === arr.length - 1 && !(pv.fills.length > 4) ? "none" : rowS.borderBottom }}>
-                <span style={{ minWidth: 0 }}>
-                  <span style={{ display: "block", fontSize: 14.5, fontWeight: 700, color: "#e8eaf0" }}>{f.station}{f.town ? <span style={{ fontWeight: 600, color: SUBTEXT }}>{", " + f.town}</span> : null}</span>
-                  <span style={{ display: "block", fontSize: 12.5, color: SUBTEXT }}>{[new Date(f.t).toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short" }), f.litres ? "about " + Math.round(f.litres) + " litres" : null, f.pending ? "amount not final yet" : null].filter(Boolean).join(" · ")}</span>
-                </span>
-                <b style={{ color: "#e8eaf0", flexShrink: 0 }}>{fmt(f.pounds)}</b>
-              </div>
-            ))}
-            {pv.fills.length > 4 && <button onClick={() => { haptic(); setAllFills(v => !v); }} style={linkBtn}>{allFills ? "Show fewer" : "Show all " + pv.fills.length}</button>}
-          </>}
           {pv.months.length > 0 && <>
             <div style={{ ...hdr, marginTop: 12, marginBottom: 2 }}>Fuel each month</div>
             {pv.months.slice(0, 3).map(m => (
@@ -7264,10 +7252,23 @@ function CarPage({ user, mfa, isOwner, onEnterCode, reloadTick, returned, onRetu
               <span style={{ color: "#e8eaf0", fontWeight: 700 }}>Average</span>
               <b style={{ color: pv.topup && pv.avg > pv.topup.amount + 0.5 ? "#ffb84a" : CAR_COLOR }}>{carPounds(Math.round(pv.avg))} a month</b>
             </div>}
-            {pv.avg != null && pv.topup && <div style={small}>{pv.avg > pv.topup.amount + 0.5 ? "That's " + carPounds(Math.round(pv.avg - pv.topup.amount)) + " a month more than the " + carPounds(pv.topup.amount) + " going in."
-              : "Inside the " + carPounds(pv.topup.amount) + " going in each month."}</div>}
           </>}
-          <div style={{ ...small, marginTop: 8 }}>From Monzo{pv.readAt ? ", checked " + agoText(pv.readAt) : ""}{pv.fills.some(f => f.litres) ? ". Litres are estimated from the price a litre" : ""}.</div>
+          {/* Every fill-up, closed until tapped (v1.39.1) */}
+          {pv.fills.length > 0 && <>
+            <button onClick={() => { haptic(); setFillsOpen(v => !v); }} aria-expanded={fillsOpen} style={{ display: "flex", width: "100%", justifyContent: "space-between", alignItems: "center", gap: 10, background: "none", border: "none", borderTop: "1px solid #1a1f2e", marginTop: 10, padding: "11px 0 1px", cursor: "pointer", fontFamily: "inherit", textAlign: "left" }}>
+              <span style={{ ...hdr, marginBottom: 0 }}>Fill-ups ({pv.fills.length})</span>
+              <span style={{ display: "flex", transform: fillsOpen ? "rotate(90deg)" : "none", transition: "transform 0.15s" }}><LineIcon d={ICON.chevR} size={18} width={2}/></span>
+            </button>
+            {fillsOpen && pv.fills.map((f, i, arr) => (
+              <div key={f.t + ":" + i} style={{ ...rowS, alignItems: "flex-start", borderBottom: i === arr.length - 1 ? "none" : rowS.borderBottom }}>
+                <span style={{ minWidth: 0 }}>
+                  <span style={{ display: "block", fontSize: 14.5, fontWeight: 700, color: "#e8eaf0" }}>{f.station}{f.town ? <span style={{ fontWeight: 600, color: SUBTEXT }}>{", " + f.town}</span> : null}</span>
+                  <span style={{ display: "block", fontSize: 12.5, color: SUBTEXT }}>{[new Date(f.t).toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short" }), f.litres ? "about " + Math.round(f.litres) + " litres" : null, f.pending ? "amount not final yet" : null].filter(Boolean).join(" · ")}</span>
+                </span>
+                <b style={{ color: "#e8eaf0", flexShrink: 0 }}>{fmt(f.pounds)}</b>
+              </div>
+            ))}
+          </>}
         </div>
       )}
 
@@ -7280,7 +7281,6 @@ function CarPage({ user, mfa, isOwner, onEnterCode, reloadTick, returned, onRetu
               <span style={{ fontSize: 15, fontWeight: 700, color: "#e8eaf0", minWidth: 0 }}>{ffName}</span>
               <b style={{ fontSize: 18, color: CAR_COLOR, flexShrink: 0 }}>{ff.price != null ? Number(ff.price).toFixed(1) + "p" : "–"}</b>
             </div>
-            <div style={small}>{[ff.station && ff.station.postcode, ff.fuel === "E5" ? "super unleaded" : "unleaded", ff.checked_at ? "checked " + agoText(ff.checked_at) : null].filter(Boolean).join(" · ")}</div>
             {ff.problem && <div style={{ fontSize: 13, color: "#ffb84a", marginTop: 4, lineHeight: 1.5 }}>{ff.problem}</div>}
             {!twoStep ? <div style={{ marginTop: 8 }}>{needCode("change the station")}</div> : (
               <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginTop: 10 }}>
@@ -7345,7 +7345,6 @@ function CarPage({ user, mfa, isOwner, onEnterCode, reloadTick, returned, onRetu
           {lastMonth && lastMonth.km != null && <div style={rowS}><span style={{ color: SUBTEXT }}>{energyMonthName(lastMonth.key + "-01")}</span><b style={{ color: "#e8eaf0" }}>{Math.round(carMi(lastMonth.km)).toLocaleString("en-GB")} mi</b></div>}
           {stats.year && stats.yearFromStart && <div style={rowS}><span style={{ color: SUBTEXT }}>This year so far</span><b style={{ color: "#e8eaf0" }}>{Math.round(carMi(stats.year.km)).toLocaleString("en-GB")} mi</b></div>}
           {stats.perYearMi != null && <div style={{ ...rowS, borderBottom: "none" }}><span style={{ color: SUBTEXT }}>On course for</span><b style={{ color: "#e8eaf0" }}>about {(Math.round(stats.perYearMi / 100) * 100).toLocaleString("en-GB")} mi a year</b></div>}
-          {stats.first && !stats.yearFromStart && <div style={{ ...small, marginTop: 6 }}>Counting since the first reading on {new Date(stats.first).toLocaleDateString("en-GB", { day: "numeric", month: "short" })}.</div>}
         </div>
       )}
 
@@ -7356,7 +7355,7 @@ function CarPage({ user, mfa, isOwner, onEnterCode, reloadTick, returned, onRetu
           {cpm.per != null ? <>
             <div style={{ fontSize: 30, fontWeight: 800, color: "#e8eaf0", lineHeight: 1.15 }}>{"£" + cpm.per.toFixed(2)}<span style={{ fontSize: 15, fontWeight: 700, color: SUBTEXT }}> a mile</span></div>
             <div style={{ ...small, marginTop: 2 }}>{sinceText(stats.last30)} · {Math.round(cpm.mi).toLocaleString("en-GB")} miles{cpm.fuel == null ? " · fuel not counted until the price is set" : ""}</div>
-          </> : <div style={small}>Cost per mile shows once the car's done 20 miles or so since it was connected.</div>}
+          </> : null}
           {stats.mpg != null && <div style={{ ...rowS, marginTop: 6 }}><span style={{ color: SUBTEXT }}>Real MPG</span><b style={{ color: "#e8eaf0" }}>{stats.mpg.toFixed(1)} mpg</b></div>}
           {stats.last30 && stats.last30.fills > 0 && <div style={rowS}><span style={{ color: SUBTEXT }}>Fill-ups</span><b style={{ color: "#e8eaf0" }}>{stats.last30.fills} · {Math.round(stats.last30.added)} litres</b></div>}
           <button onClick={() => { haptic(); setShowMore(v => !v); }} style={linkBtn}>{showMore ? "Hide the monthly costs" : "Monthly costs"}</button>
@@ -7366,7 +7365,6 @@ function CarPage({ user, mfa, isOwner, onEnterCode, reloadTick, returned, onRetu
             ))}
             {fuelMonth != null && <div style={rowS}><span style={{ color: SUBTEXT }}>{pv && pv.avg != null ? "Fuel (an average month)" : "Fuel (at this pace)"}</span><b style={{ color: "#e8eaf0" }}>{fmt(fuelMonth)}</b></div>}
             <div style={{ ...rowS, borderBottom: "none" }}><span style={{ color: "#e8eaf0", fontWeight: 700 }}>A month</span><b style={{ color: CAR_COLOR }}>{fmt(cpm.fixedMonth + (fuelMonth || 0))}</b></div>
-            <div style={{ ...small, marginTop: 4 }}>Finance, insurance and tax come from Policies; fuel from {pv && pv.avg != null ? "what the Car pot's paid at the pump" : cpm.paid ? "what the Car pot's paid at the pump, and what's in the tank" : "what the tank's used" + (price ? " at " + carPence(price) + " a litre" : "")}.</div>
           </div>}
         </div>
       )}
@@ -7379,9 +7377,8 @@ function CarPage({ user, mfa, isOwner, onEnterCode, reloadTick, returned, onRetu
             <span style={{ fontSize: 18, fontWeight: 800, color: l.locked === false ? "#ffb84a" : l.locked === true ? "#00c88c" : "#e8eaf0" }}>{l.locked === true ? "Locked" : l.locked === false ? "Unlocked" : "Lock not known"}</span>
             {l.at_home === true && <span style={{ fontSize: 12, fontWeight: 700, color: "#00c88c", background: "rgba(0,200,140,0.14)", borderRadius: 6, padding: "3px 8px" }}>At home</span>}
           </div>
-          <div style={{ ...small, marginTop: 4, color: open.length ? "#ffb84a" : SUBTEXT }}>{open.length ? carCap(open.join(", ")) + " open" : (l.doors || l.windows || l.boot) ? "Doors, boot and windows shut" + (l.sunroof_open === false ? ", sunroof too" : "") : ""}</div>
+          {open.length > 0 && <div style={{ ...small, marginTop: 4, color: "#ffb84a" }}>{carCap(open.join(", ")) + " open"}</div>}
           {mapsUrl && <a href={mapsUrl} target="_blank" rel="noopener noreferrer" style={{ ...carBtn, display: "block", textAlign: "center", textDecoration: "none", marginTop: 10 }}>Open in Maps</a>}
-          {h.latest_at && <div style={{ ...small, marginTop: 8 }}>As of {playedWhen(h.latest_at)}{l.loc_type === "CURRENT" ? "" : ", when it last reported in"}.</div>}
         </div>
       )}
 
@@ -7408,7 +7405,7 @@ function CarPage({ user, mfa, isOwner, onEnterCode, reloadTick, returned, onRetu
           {(l.lv_pct != null || l.lv_status) && <div style={{ ...rowS, borderBottom: hasDiag || warns.length ? rowS.borderBottom : "none" }}><span style={{ color: SUBTEXT }}>12V battery</span><b style={{ color: l.lv_status === "WARN" || l.lv_status === "BAD" ? "#ffb84a" : "#e8eaf0" }}>{[l.lv_pct != null ? Math.round(l.lv_pct) + "%" : null, carLvText(l.lv_status) || null].filter(Boolean).join(" · ")}</b></div>}
           {(hasDiag || warns.length > 0) && <div style={{ ...rowS, borderBottom: "none" }}><span style={{ color: SUBTEXT }}>Warnings</span><b style={{ color: warns.length ? "#ffb84a" : "#00c88c", textAlign: "right" }}>{warns.length ? warns.join(", ") : "None"}</b></div>}
           {(l.alerts || []).filter(a => a.d).map(a => <div key={a.k} style={{ ...small, color: "#ffb84a" }}>{(CAR_DIAG[a.k] || a.k) + ": " + a.d}</div>)}
-          {l.dtcs && l.dtcs.length > 0 && <div style={{ ...small, marginTop: 4 }}>Fault codes: {l.dtcs.map(x => x.code).join(", ")}. A garage can read what they mean.</div>}
+          {l.dtcs && l.dtcs.length > 0 && <div style={{ ...small, marginTop: 4 }}>Fault codes: {l.dtcs.map(x => x.code).join(", ")}</div>}
         </div>
       )}
 
@@ -7429,13 +7426,10 @@ function CarPage({ user, mfa, isOwner, onEnterCode, reloadTick, returned, onRetu
             </div>
           );
         })}
-        <div style={{ ...small, marginTop: 8 }}>{dates.from === "dvla" ? "From DVLA" + (h.dvla_at ? ", checked " + agoText(h.dvla_at) : "") + "."
-          : dates.from === "policies" ? "From Policies." + (isOwner && !(st.dvla && st.dvla.configured) ? " Add a DVLA key below to have DVLA check them every day." : "")
-          : isOwner ? "Add the MOT and tax to Policies, or a DVLA key below." : "Not set up yet."}</div>
         {st.dvla && st.dvla.problem && <div style={{ fontSize: 13, color: "#ffb84a", marginTop: 4, lineHeight: 1.5 }}>{st.dvla.problem}</div>}
         {isOwner && (
           !(st.dvla && st.dvla.configured) || dvlaForm.open ? <div style={{ borderTop: "1px solid #1a1f2e", marginTop: 10, paddingTop: 10 }}>
-            {!(st.dvla && st.dvla.configured) && <div style={{ ...small, marginBottom: 8 }}>Ask DVLA for a free Vehicle Enquiry API key at <b style={{ color: "#e8eaf0" }}>register-for-ves.driver-vehicle-licensing.api.gov.uk</b>. When it arrives by email, add it here with the number plate.</div>}
+            {!(st.dvla && st.dvla.configured) && <div style={{ ...small, marginBottom: 8 }}>Add the API key from DVLA's email and the number plate.</div>}
             {!twoStep ? needCode("add the DVLA key") : <>
               <input value={dvlaForm.reg} onChange={e => { const v = e.target.value.toUpperCase(); setDvlaForm(f => ({ ...f, reg: v })); }} placeholder={st.dvla && st.dvla.reg ? st.dvla.reg : "Number plate"} autoCapitalize="characters" autoCorrect="off" spellCheck={false} autoComplete="off" style={inp}/>
               <input value={dvlaForm.key} onChange={e => { const v = e.target.value; setDvlaForm(f => ({ ...f, key: v })); }} placeholder={st.dvla && st.dvla.configured ? "DVLA API key (leave empty to keep)" : "DVLA API key"} autoCapitalize="none" autoCorrect="off" spellCheck={false} autoComplete="off" style={inp}/>
@@ -7454,8 +7448,7 @@ function CarPage({ user, mfa, isOwner, onEnterCode, reloadTick, returned, onRetu
         <div style={card}>
           <div style={hdr}>Connection</div>
           <div style={small}>Connected through Smartcar{st.linkedAt ? " since " + new Date(st.linkedAt).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" }) : ""}{st.lastPoll ? " · checked " + agoText(st.lastPoll) : ""}.</div>
-          <div style={small}>A 2023 Sportage reports in after each drive, so the figures are from then.</div>
-          {st.calls > 0 && <div style={{ ...small, color: st.calls >= st.callsSoft ? "#ffb84a" : SUBTEXT }}>{st.calls} Smartcar check{st.calls === 1 ? "" : "s"} this month{st.calls >= st.callsSoft ? " — slowing down to stay inside the free allowance" : ""}.</div>}
+          {st.calls >= st.callsSoft && <div style={{ ...small, color: "#ffb84a" }}>{st.calls} Smartcar checks this month — slowing down to stay inside the free allowance.</div>}
           {st.problem && <div style={{ fontSize: 13, color: "#ffb84a", marginTop: 4, lineHeight: 1.5 }}>{st.problem}</div>}
           {isOwner && (
             !twoStep ? <div style={{ marginTop: 8 }}>{needCode("disconnect or change the keys")}</div> : (
