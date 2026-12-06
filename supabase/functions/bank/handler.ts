@@ -16,6 +16,8 @@
 // POST …/bank {action:"cron"|"cron_pending"} + x-cron-key   from the database scheduler
 // POST …/bank {action:"trip_pot", stage:"start"|"finish", trip_id}   Trolley: a shop's cost from
 //                                          the Food pot (any household login; answers with that cost only)
+// POST …/bank {action:"car_pot"}           the Car page: read what's been paid from the Car pot (any
+//                                          household login, at most every 10 minutes; no bank data back)
 //
 // People calls need their Supabase login (Authorization: Bearer <jwt>), checked with the Auth API.
 // "Two-step" = the login's aal claim is aal2. Keys and tokens live in bank_config and bank_links,
@@ -80,7 +82,8 @@ async function forgetData(userId) {
 export async function config() {
   const rows = await db("GET", "bank_config?select=key,value") || [];
   const c = Object.fromEntries(rows.map(r => [r.key, r.value]));
-  return { id: c.monzo_client_id || "", secret: c.monzo_client_secret || "", hook: c.hook_secret || "", cronKey: c.cron_key || "", owner: c.owner_id || "", trolleyPot: c.trolley_pot || "", trolleyPotAccount: c.trolley_pot_account || "" };
+  return { id: c.monzo_client_id || "", secret: c.monzo_client_secret || "", hook: c.hook_secret || "", cronKey: c.cron_key || "", owner: c.owner_id || "", trolleyPot: c.trolley_pot || "", trolleyPotAccount: c.trolley_pot_account || "",
+    carPot: c.car_pot || "", carPotAccount: c.car_pot_account || "", carPotSince: c.car_pot_since || "", carPotReadAt: c.car_pot_read_at || "" };
 }
 const ready = cfg => !!(cfg.id && cfg.secret);
 export const redirectUri = () => `${base()}/functions/v1/bank/callback`;
@@ -656,6 +659,112 @@ async function tripPot(cfg, user, body) {
   return cost == null ? { pending: true } : { cost };
 }
 
+// ── The Car pot (v1.39.0): what's paid from it, for the Car page ─────────────
+// Like the Food pot's shops, a card payment straight from the Car pot never reaches the joint account's
+// list, but the pot's own account (bank_config car_pot_account, from a top-up's details) lists it with the
+// station and the exact amount. It's read each morning with the rest, and when the Car page asks (any
+// household login, at most every CAR_POT_EVERY; the answer has no bank data in it), and kept in car_pot_tx,
+// which only the server reads (car_home hands it to the Car page: it's a joint pot). Monzo serves the last
+// 90 days, so the history goes back that far from the first read and builds from there.
+const CAR_POT_EVERY = 10 * 60000;
+const CAR_POT_DAYS = 88;
+const CAR_POT_OVERLAP = 5 * DAY;           // the last few days again: a pay-at-pump hold settles at the real amount
+// Fuel stations, by Monzo's name for them or the card statement ("TESCO PFS 3960", "ASDA PETROL-UPT 4251").
+export const FUEL_RE = /\b(petrol|pfs|fuels?|forecourt|filling station|shell|esso|texaco|gulf|jet|murco|essar|valero|applegreen|bp|mfg|euro garages|rontec|maxol|circle k|harvest energy|certas)\b/i;
+export const postcodeOf = s => {
+  const m = String(s || "").toUpperCase().match(/\b([A-Z]{1,2}\d[A-Z\d]?)\s*(\d[A-Z]{2})\b/);
+  return m ? m[1] + " " + m[2] : null;
+};
+// One of the pot's own transactions as kept. Its side: money into the pot is positive. kind: fuel or spend
+// for card payments (a refund is positive), in or out for moves between the pot and the joint account.
+// payer: owner or partner, by whose Monzo made it (the link's own Monzo user, or the other one).
+export function potRowOf(t, link, ownerId, stamp) {
+  const m = t.merchant && typeof t.merchant === "object" ? t.merchant : null;
+  const meta = t.metadata && typeof t.metadata === "object" ? t.metadata : {};
+  const amount = pence(t.amount) || 0;
+  const move = t.scheme === "uk_retail_pot" || !!meta.pot_deposit_id || !!meta.pot_withdrawal_id;
+  const a = m && m.address && typeof m.address === "object" ? m.address : null;
+  const place = a ? a.short_formatted || [a.address, a.city, a.postcode].filter(Boolean).join(", ") : null;
+  const name = m && m.name ? m.name : move ? null : t.description;
+  const kind = move ? (amount > 0 ? "in" : "out") : FUEL_RE.test(`${(m && m.name) || ""} ${t.description || ""}`) ? "fuel" : "spend";
+  let payer = null;
+  if (t.user_id && link && link.monzo_user_id) payer = (t.user_id === link.monzo_user_id) === (link.user_id === ownerId) ? "owner" : "partner";
+  return {
+    tx_id: String(t.id), at: iso(Date.parse(t.created)), amount, kind,
+    merchant: cut(name, 80), place: cut(place, 120), postcode: postcodeOf((a && a.postcode) || place || ""),
+    payer, scheduled: move && (meta.trigger === "scheduled_payment" || !!meta.series_id),
+    pending: t.amount_is_pending === true, updated_at: stamp,
+  };
+}
+const potTxOk = t => !!(t && t.id && t.created && Number.isFinite(Date.parse(t.created)) && !t.decline_reason && Number(t.amount));
+// The Car pot (the joint account's pot called "Car"), its own account, and a working link that can read
+// it. Found and noted in bank_config the first time.
+async function carPotOf(cfg) {
+  let potId = cfg.carPot;
+  if (!potId) {
+    const joint = new Set(((await db("GET", "bank_accounts?type=eq.uk_retail_joint&closed=is.false&select=account_id")) || []).map(r => r.account_id));
+    const found = ((await db("GET", "bank_pots?deleted=is.false&select=pot_id,account_id,name&order=updated_at.desc")) || [])
+      .find(p => joint.has(p.account_id) && String(p.name || "").trim().toLowerCase() === "car");
+    if (!found) return null;
+    potId = found.pot_id;
+    await upsert("bank_config", [{ key: "car_pot", value: potId, updated_at: iso(Date.now()) }], "key");
+    cfg.carPot = potId;
+  }
+  let acc = cfg.carPotAccount;
+  if (!acc) {   // in the details Monzo sends with a top-up
+    const rows = (await db("GET", `bank_hook_inbox?pot_id=eq.${enc(potId)}&select=meta&order=received_at.desc&limit=20`)) || [];
+    acc = rows.map(r => r && r.meta && r.meta.metadata && r.meta.metadata.pot_account_id).find(v => /^acc_[A-Za-z0-9]+$/.test(String(v || ""))) || "";
+    if (!acc) return null;
+    await upsert("bank_config", [{ key: "car_pot_account", value: acc, updated_at: iso(Date.now()) }], "key");
+    cfg.carPotAccount = acc;
+  }
+  const rows = (await db("GET", `bank_pots?pot_id=eq.${enc(potId)}&deleted=is.false&select=user_id,account_id,updated_at`)) || [];
+  for (const p of rows) {
+    const link = await getLink(p.user_id);
+    if (link && link.status === "ok" && link.refresh_token) return { ...p, potAccount: acc, link };
+  }
+  return null;
+}
+// Read the Car pot: its balance (the joint account's pots, unless a sync has just done that) and its own
+// transactions since a few days before the newest kept. force skips the 10-minute wait. Never changes the
+// link's status: a failure here is only logged by whoever asked.
+export async function carPotRead(cfg, opts = {}) {
+  const pot = await carPotOf(cfg);
+  if (!pot) return { off: true };
+  const now = Date.now();
+  const prevRead = Date.parse(cfg.carPotReadAt || "") || 0;
+  if (!opts.force && prevRead && now - prevRead < CAR_POT_EVERY) return { fresh: true };
+  const stamp = iso(now);
+  await upsert("bank_config", [{ key: "car_pot_read_at", value: stamp, updated_at: stamp }], "key");   // first, so another ask waits
+  cfg.carPotReadAt = stamp;
+  if (!opts.skipBalance) await refreshAccount(pot.link, cfg, { id: pot.account_id }, stamp);
+  const floor = now - CAR_POT_DAYS * DAY;
+  // Not read for longer than Monzo keeps (the link was down): the history starts again from what it has.
+  const restart = !cfg.carPotSince || !prevRead || now - prevRead > (CAR_POT_DAYS - 2) * DAY;
+  const newest = restart ? [] : (await db("GET", "car_pot_tx?select=at&order=at.desc&limit=1")) || [];
+  const last = newest[0] ? Date.parse(newest[0].at) : 0;
+  const since = Math.max(floor, last ? last - CAR_POT_OVERLAP : floor);
+  const { list } = await pullTx(pot.link, cfg, pot.potAccount, iso(since));
+  const rows = list.filter(potTxOk).map(t => potRowOf(t, pot.link, cfg.owner, stamp));
+  for (let i = 0; i < rows.length; i += 500) await upsert("car_pot_tx", rows.slice(i, i + 500), "tx_id");
+  // A pay-at-pump hold Monzo has let go of: still pending here, but no longer listed.
+  const listed = new Set(rows.map(r => r.tx_id));
+  const held = (await db("GET", `car_pot_tx?pending=is.true&at=gte.${enc(iso(since))}&select=tx_id`)) || [];
+  for (const h of held) if (!listed.has(h.tx_id)) await db("DELETE", `car_pot_tx?tx_id=eq.${enc(h.tx_id)}`, null, "return=minimal");
+  if (restart) {
+    await upsert("bank_config", [{ key: "car_pot_since", value: iso(since), updated_at: stamp }], "key");
+    cfg.carPotSince = iso(since);
+  }
+  return { ok: true, read: rows.length };
+}
+async function carPotAsk(cfg, user) {
+  if (!ready(cfg)) return { off: true };
+  const member = await db("GET", `profiles?id=eq.${user.id}&select=id`) || [];
+  if (!member.length) return { error: "household" };
+  try { return await carPotRead(cfg); }
+  catch (e) { console.error("car pot", hookProblem(e)); return { error: "monzo" }; }
+}
+
 // ── The scheduler: every minute while someone is approving or a shop waits for its cost; once a day for everyone ──
 export async function cron(cfg, pendingOnly) {
   const q = pendingOnly
@@ -668,6 +777,10 @@ export async function cron(cfg, pendingOnly) {
     catch (e) { results.push("error"); console.error("cron", String(e.message || e)); }
   }
   const out = { checked: rows.length, results };
+  if (!pendingOnly) {   // the Car pot, each morning (the sync has just read the pots' balances)
+    try { out.carPot = await carPotRead(cfg, { force: true, skipBalance: results.includes("ok") }); }
+    catch (e) { out.carPot = { error: true }; console.error("car pot", hookProblem(e)); }
+  }
   if (pendingOnly && cfg.trolleyPot) {
     try {
       const trips = await waitingTrips() || [];
@@ -751,6 +864,8 @@ export async function handler(req) {
 
     // Trolley's login (no two-step): one shop's cost from the Food pot, nothing else from the bank.
     if (body.action === "trip_pot") return json(await tripPot(cfg, user, body));
+    // The Car page, either of you (no two-step): read the Car pot now. Answers with no bank data.
+    if (body.action === "car_pot") return json(await carPotAsk(cfg, user));
 
     if (user.aal !== "aal2") return json({ error: "two_step" }, 403);
 

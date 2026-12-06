@@ -974,7 +974,7 @@ function parseTierOverride(v) {
   if (typeof v === "object" && Number.isInteger(v.tierIdx)) return v.period === getCurrentPayPeriodKey() ? v.tierIdx : null;
   return null;
 }
-const APP_VERSION = "1.38.1";
+const APP_VERSION = "1.39.0";
 // What's new: after an update, a note of what's changed shows once on each phone (every version
 // since it was last opened; not on a new install), and again from Diag → App & Status.
 // Add an entry, newest first, with every update you'd notice. Each point is {b: bold start, t: the rest}.
@@ -983,6 +983,12 @@ const newsFor = (notes, isOwner) => notes
   .map(n => ({ ...n, items: n.items.filter(it => (!it.owner || isOwner) && (!it.partner || !isOwner)) }))
   .filter(n => n.items.length);
 const WHATS_NEW = [
+  { v: "1.39.0", date: "6 Dec 2026", items: [
+    { b: "Car pot", t: " — the Car page shows the Car pot from Monzo: what's left, every fill-up with the station and roughly how many litres, and each month's fuel against what goes in." },
+    { b: "Real running costs", t: " — fuel cost, cost per mile and MPG now use what's actually been paid at the pump from the Car pot." },
+    { b: "Car pot alert", t: " — Home tells you when the Car pot won't last until it's next topped up." },
+    { b: "Fuel Finder link", t: " — the sign-up address on the Car page now opens the right page.", owner: true },
+  ] },
   { v: "1.38.1", date: "6 Dec 2026", items: [
     { b: "Fuel price", t: " — the Car page can use your station's live price from Fuel Finder (the government's fuel prices), checked twice a day, for the cost to fill up and the cost per mile. Set it up on the Car page.", owner: true },
     { b: "Fuel price", t: " — the Car page's fuel costs now use the live price at the station Glyn fills up at.", partner: true },
@@ -6575,7 +6581,10 @@ function carWarnings(l) {
 // The readings (car_history: [epoch s, km, fuel %, litres]) worked into miles each month, the last 30 days
 // (miles, litres used, fill-ups) and this year, real MPG and the yearly pace. Litres come from the car,
 // else from the fuel % and the tank size (as set, else worked out from litres ÷ %).
-function carStats(rows, { now = Date.now(), tank = null } = {}) {
+// fills: the Car pot's fill-ups ({t, litres, pounds}, v1.39.0), complete from fillsFrom: with them, a
+// window's litres used are what was bought plus what the tank's gone down by, and its fuel cost is what was
+// paid plus the fuel the tank's gone down by at `price` (£ a litre).
+function carStats(rows, { now = Date.now(), tank = null, fills = null, fillsFrom = null, price = null } = {}) {
   const pts = (Array.isArray(rows) ? rows : [])
     .map(r => ({ t: Number(r[0]) * 1000, km: r[1] == null ? null : Number(r[1]), pct: r[2] == null ? null : Number(r[2]), l: r[3] == null ? null : Number(r[3]) }))
     .filter(p => Number.isFinite(p.t) && p.t > 0).sort((a, b) => a.t - b.t);
@@ -6609,6 +6618,33 @@ function carStats(rows, { now = Date.now(), tank = null } = {}) {
     }
     return { used: Math.max(0, used), added, fills };
   };
+  // The Car pot's fill-ups in a window (v1.39.0), when its history covers the window and there's a price.
+  // A fill-up the gauge shows (a rise of more than 3 litres) with no pot payment in the day before was paid
+  // some other way, so it counts at the price.
+  const potFills = (Array.isArray(fills) ? fills : []).filter(x => x && Number.isFinite(x.t) && x.litres > 0 && x.pounds > 0).sort((a, b) => a.t - b.t);
+  const levelAt = t => { let v = null; for (const p of pts) { if (p.t > t) break; const x = litresOf(p); if (x != null) v = x; } return v; };
+  const potWindow = (from, to) => {
+    if (fillsFrom == null || fillsFrom > from || !(Number(price) > 0)) return null;
+    let start = levelAt(from);
+    if (start == null) { const first = pts.find(p => p.t > from && p.t <= to && litresOf(p) != null); if (!first) return null; start = litresOf(first); from = first.t; }
+    const end = levelAt(to);
+    if (end == null) return null;
+    const bought = potFills.filter(x => x.t > from && x.t <= to);
+    let prev = null, extraL = 0, extraN = 0;
+    for (const p of pts) {
+      if (p.t > to) break;
+      const v = litresOf(p);
+      if (v == null) continue;
+      if (prev != null && p.t > from && v - prev > 3 && !potFills.some(x => x.t <= p.t && x.t > p.t - DAY_MS)) { extraL += v - prev; extraN++; }
+      prev = v;
+    }
+    const boughtL = bought.reduce((a, x) => a + x.litres, 0);
+    const paid = bought.reduce((a, x) => a + x.pounds, 0);
+    return {
+      litres: Math.max(0, boughtL + extraL + start - end), fills: bought.length + extraN, added: boughtL + extraL,
+      cost: Math.max(0, paid + (extraL + start - end) * Number(price)),
+    };
+  };
   const d = new Date(now);
   const months = [];
   for (let i = 11; i >= 0; i--) {
@@ -6621,7 +6657,9 @@ function carStats(rows, { now = Date.now(), tank = null } = {}) {
     const k = kmBetween(from, now);
     if (!k) return null;
     const f = fuelBetween(k.since, now);
-    return { km: k.km, days: Math.max(0, (now - k.since) / DAY_MS), litres: f.used, fills: f.fills, added: f.added, since: k.since };
+    const w = { km: k.km, days: Math.max(0, (now - k.since) / DAY_MS), litres: f.used, fills: f.fills, added: f.added, since: k.since, cost: null };
+    const pot = potWindow(k.since, now);
+    return pot ? { ...w, ...pot } : w;
   };
   const last30 = win(now - 30 * DAY_MS);
   const yearStart = new Date(d.getFullYear(), 0, 1).getTime();
@@ -6636,16 +6674,102 @@ function carStats(rows, { now = Date.now(), tank = null } = {}) {
   };
 }
 // Cost per mile over the last 30 days (or since connected): the monthly costs from Policies for the days
-// covered, plus the fuel used at the price set, over the miles driven.
+// covered, plus the fuel (what the Car pot paid at the pump when it can tell, else the fuel used at the
+// price set), over the miles driven.
 function carCostPerMile(stats, costs, price) {
   const w = stats && stats.last30;
   const fixedMonth = CAR_COST_ROWS.reduce((a, [k]) => a + (Number(costs && costs[k]) || 0), 0);
-  if (!w || !(w.days > 0)) return { per: null, fixedMonth, mi: 0, days: 0, fuel: null, fuelMonth: null };
+  if (!w || !(w.days > 0)) return { per: null, fixedMonth, mi: 0, days: 0, fuel: null, fuelMonth: null, paid: false };
   const mi = carMi(w.km) || 0;
   const fixed = fixedMonth * (Math.min(w.days, 30) / 30.44);
-  const fuel = Number(price) > 0 ? w.litres * Number(price) : null;
+  const fuel = w.cost != null ? w.cost : Number(price) > 0 ? w.litres * Number(price) : null;
   const fuelMonth = fuel != null && w.days >= 3 ? (fuel / w.days) * 30.44 : null;
-  return { per: mi >= 20 ? (fixed + (fuel || 0)) / mi : null, fixedMonth, mi, days: w.days, fuel, fuelMonth };
+  return { per: mi >= 20 ? (fixed + (fuel || 0)) / mi : null, fixedMonth, mi, days: w.days, fuel, fuelMonth, paid: w.cost != null };
+}
+// ── The Car pot (v1.39.0) ──
+// What car_home has of the Car pot (the joint Monzo pot the fuel's paid from): its balance and what's gone in
+// and out of it in the last 400 days, [epoch s, pence (the pot's side: into it is positive), kind (fuel |
+// spend | in | out), merchant, postcode, payer, scheduled, pending, place], and Fuel Finder's price for the
+// station each time it changed, [epoch s, pence]. Worked into: the fill-ups with roughly how many litres (at
+// the price that day, else the nearest known), this month's fuel, each month the history covers from the
+// 1st and their average, the standing top-up and when it's next due, and whether the pot will last until it:
+// low = less than a usual fill-up left, short = at the usual rate it runs out 2 days or more before.
+const CAR_POT_RATE_DAYS = 60;        // the usual spend: over the last this many days
+const CAR_POT_FILL_DAYS = 90;        // the usual fill-up: over the last this many days
+// "Cross Roads, Kilgetty SA68 0YH" → "Kilgetty".
+const carTownOf = place => {
+  const parts = String(place || "").replace(/\b[A-Z]{1,2}\d[A-Z\d]?\s*\d[A-Z]{2}\b/i, "").split(",").map(x => x.trim()).filter(Boolean);
+  return parts.length ? carTitle(parts[parts.length - 1]) : "";
+};
+// £160 rather than £160.00; pence when there are any.
+const carPounds = n => (Math.abs(Number(n) - Math.round(Number(n))) < 0.005 ? "£" + Math.round(Math.abs(Number(n))).toLocaleString("en-GB") : fmt(n));
+const carShortDay = t => new Date(t).toLocaleDateString("en-GB", { day: "numeric", month: "short" });
+function carPotView(h, { now = Date.now() } = {}) {
+  const p = h && h.pot;
+  if (!p || p.balance == null || !Number.isFinite(Number(p.balance))) return null;
+  const tx = (Array.isArray(p.tx) ? p.tx : [])
+    .map(r => ({ t: Number(r[0]) * 1000, p: Number(r[1]), kind: String(r[2] || ""), merchant: r[3] || null, pending: !!r[7], scheduled: !!r[6], place: r[8] || null }))
+    .filter(x => Number.isFinite(x.t) && x.t > 0 && Number.isFinite(x.p) && x.t <= now + 600000).sort((a, b) => a.t - b.t);
+  const prices = (Array.isArray(h.prices) ? h.prices : []).map(r => ({ t: Number(r[0]) * 1000, pence: Number(r[1]) }))
+    .filter(x => Number.isFinite(x.t) && x.pence >= 90 && x.pence <= 250).sort((a, b) => a.t - b.t);
+  const setPence = Number(h.fuel_price) > 0 ? Number(h.fuel_price) * 100 : null;
+  const penceAt = t => { let v = null; for (const x of prices) { if (x.t <= t) v = x.pence; else break; } return v != null ? v : prices.length ? prices[0].pence : setPence; };
+  const since = Date.parse(p.since || "") || (tx.length ? tx[0].t : now);
+  const fills = tx.filter(x => x.kind === "fuel" && x.p < 0).map(x => {
+    const pounds = -x.p / 100, pc = penceAt(x.t);
+    return { t: x.t, pounds, litres: pc ? pounds / (pc / 100) : null, station: x.merchant ? carTitle(x.merchant) : "Fuel", town: carTownOf(x.place), pending: x.pending };
+  });
+  const out = (from, to, kinds) => tx.filter(x => kinds.includes(x.kind) && x.t >= from && x.t < to).reduce((a, x) => a - x.p, 0) / 100 || 0;
+  const d = new Date(now);
+  const monthStart = new Date(d.getFullYear(), d.getMonth(), 1).getTime();
+  const month = { fuel: out(monthStart, now + 600001, ["fuel"]), other: out(monthStart, now + 600001, ["spend"]), fills: fills.filter(f => f.t >= monthStart).length };
+  const months = [];
+  for (let i = 1; i <= 12; i++) {
+    const s = new Date(d.getFullYear(), d.getMonth() - i, 1), e = new Date(d.getFullYear(), d.getMonth() - i + 1, 1);
+    if (s.getTime() < since) break;
+    months.push({ key: localISO(s).slice(0, 7), fuel: out(s.getTime(), e.getTime(), ["fuel"]), other: out(s.getTime(), e.getTime(), ["spend"]) });
+  }
+  const avgOf = months.slice(0, 3);
+  const avg = avgOf.length ? avgOf.reduce((a, m) => a + m.fuel, 0) / avgOf.length : null;
+  // The standing top-up: the newest standing order into the pot (else a top-up of the same amount about a
+  // month after another), and the day it's next due.
+  const ins = tx.filter(x => x.kind === "in" && x.p > 0).reverse();
+  const lastIn = ins.find(x => x.scheduled) || ins.find(x => ins.some(y => y.p === x.p && x.t - y.t >= 26 * DAY_MS && x.t - y.t <= 35 * DAY_MS)) || null;
+  let topup = null;
+  if (lastIn) {
+    const day = new Date(lastIn.t).getDate();
+    const today0 = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+    for (let i = 0; i < 3 && !topup; i++) {
+      const due = new Date(d.getFullYear(), d.getMonth() + i, Math.min(day, new Date(d.getFullYear(), d.getMonth() + i + 1, 0).getDate())).getTime();
+      if (due >= today0 && lastIn.t < due) topup = { amount: lastIn.p / 100, day, next: due };
+    }
+  }
+  // The usual spend a day (fuel and anything else from the pot) and the usual fill-up.
+  const balance = Number(p.balance) / 100;
+  const rateFrom = Math.max(since, now - CAR_POT_RATE_DAYS * DAY_MS);
+  const rateDays = (now - rateFrom) / DAY_MS;
+  const perDay = rateDays >= 21 && fills.filter(f => f.t >= rateFrom).length >= 2 ? out(rateFrom, now + 600001, ["fuel", "spend"]) / rateDays : null;
+  const recent = fills.filter(f => f.t >= now - CAR_POT_FILL_DAYS * DAY_MS);
+  const avgFill = recent.length >= 2 ? recent.reduce((a, f) => a + f.pounds, 0) / recent.length : null;
+  const runOut = perDay > 0 ? now + (balance / perDay) * DAY_MS : null;
+  const low = avgFill != null && balance < avgFill * 0.9 && (!topup || topup.next - now > 2 * DAY_MS);
+  const short = !low && !!topup && runOut != null && topup.next - runOut >= 2 * DAY_MS;
+  return { name: p.name || "Car", balance, at: p.at || null, readAt: p.read_at || null, since, fills: fills.reverse(), month, months, avg, topup, perDay, avgFill, runOut, low, short };
+}
+// "about one fill-up" (left in the pot), or null when there's no usual fill-up yet.
+function carFillsLeft(v) {
+  if (!v || !(v.avgFill > 0)) return null;
+  const r = Math.max(0, v.balance) / v.avgFill;
+  return r < 0.9 ? "less than a usual fill-up" : r < 1.5 ? "about one fill-up" : "about " + Math.round(r) + " fill-ups";
+}
+// Home's heads-up when the pot won't last until the next top-up (hidden with ✕ until that changes).
+function carPotAlert(v) {
+  if (!v || !(v.low || v.short)) return null;
+  const top = v.topup ? " " + carPounds(v.topup.amount) + " goes in on " + carShortDay(v.topup.next) + "." : "";
+  if (v.low) return { key: "pot:" + (v.topup ? v.topup.next : "") + ":low", level: "low", title: "The Car pot's nearly empty",
+    text: fmt(v.balance) + " left, less than a usual fill-up (about " + carPounds(Math.round(v.avgFill)) + ")." + top };
+  return { key: "pot:" + v.topup.next + ":short", level: "low", title: "The Car pot won't last until " + carShortDay(v.topup.next),
+    text: fmt(v.balance) + " left. At your usual rate it runs out around " + carShortDay(v.runOut) + "." };
 }
 // Home's Car tile: re-read on pull to refresh and each time Home comes back; the last answer is kept on
 // the phone so the tile shows straight away.
@@ -6671,6 +6795,7 @@ function carTileLine(h, isOwner) {
 }
 // What Home should say about the car, worst first: {key, level (out = red, low = amber), title, text}.
 // policyKinds: kinds Policies is already flagging on this phone (its MOT and tax alerts come first).
+// Tapping one opens the Car page; the Car pot's says when it won't last until it's next topped up.
 function carAlerts(h, { now = Date.now(), today = localISO(), isOwner = false, policyKinds = [] } = {}) {
   const out = [];
   if (!h) return out;
@@ -6707,6 +6832,8 @@ function carAlerts(h, { now = Date.now(), today = localISO(), isOwner = false, p
   };
   due("mot", "MOT", d.mot, d.motStatus, CAR_MOT_DAYS, /not valid/i);
   due("cartax", "Tax", d.tax, d.taxStatus, CAR_TAX_DAYS, /untaxed|sorn|not taxed/i);
+  const pot = carPotAlert(carPotView(h, { now }));   // the Car pot won't last until it's topped up (v1.39.0)
+  if (pot) out.push(pot);
   const rank = a => (a.level === "out" ? 0 : 1);
   return out.sort((a, b) => rank(a) - rank(b));
 }
@@ -6731,6 +6858,7 @@ function CarPage({ user, mfa, isOwner, onEnterCode, reloadTick, returned, onRetu
   const [ffQuery, setFfQuery] = useState("SA72");
   const [ffList, setFfList] = useState(null);        // stations found for ffQuery
   const [ffSure, setFfSure] = useState(false);       // Stop using tapped once
+  const [allFills, setAllFills] = useState(false);   // every Car pot fill-up, not just the latest (v1.39.0)
   const signRef = useRef("");
   const retries = useRef(0);
   const today = localISO();
@@ -6747,8 +6875,8 @@ function CarPage({ user, mfa, isOwner, onEnterCode, reloadTick, returned, onRetu
     if (!error) setHist(Array.isArray(data) ? data : []);
   }, []);
   const loadStatus = useCallback(async () => { const st = await carCall("status"); if (!st.error) setStatus(st); return st; }, []);
-  // Everything from the database, then Smartcar and DVLA asked for anything newer (the server only asks
-  // them every so often, so opening the page a lot costs nothing).
+  // Everything from the database, then Smartcar, DVLA, Fuel Finder and the Car pot asked for anything newer
+  // (the server only asks them every so often, so opening the page a lot costs nothing).
   const loadPage = useCallback(async () => {
     const [h, st] = await Promise.all([loadHome(), loadStatus()]);
     if (h.error) {
@@ -6758,12 +6886,12 @@ function CarPage({ user, mfa, isOwner, onEnterCode, reloadTick, returned, onRetu
     }
     setState("ready");
     loadHist();
-    if (!st || st.error) return;
-    const jobs = [];
-    if (st.linked && st.status === "ok") jobs.push(carCall("refresh"));
-    if (st.dvla && st.dvla.configured) jobs.push(carCall("dvla_check"));
-    if (st.fuel && st.fuel.configured && st.fuel.node) jobs.push(carCall("fuel_check"));
-    if (!jobs.length) return;
+    const jobs = [bankCall("car_pot").then(r => (r && r.ok ? r : { fresh: true }))];   // the Car pot (v1.39.0): quiet if it can't
+    if (st && !st.error) {
+      if (st.linked && st.status === "ok") jobs.push(carCall("refresh"));
+      if (st.dvla && st.dvla.configured) jobs.push(carCall("dvla_check"));
+      if (st.fuel && st.fuel.configured && st.fuel.node) jobs.push(carCall("fuel_check"));
+    }
     setChecking(true);
     const rs = await Promise.all(jobs);
     setChecking(false);
@@ -6968,9 +7096,14 @@ function CarPage({ user, mfa, isOwner, onEnterCode, reloadTick, returned, onRetu
   const linked = !!h.linked || !!st.linked;
   const reauth = linked && (h.status === "reauth" || st.status === "reauth");
   const l = h.latest || null;
-  const stats = carStats(hist || [], { tank: h.tank_l });
   const price = Number(h.fuel_price) > 0 ? Number(h.fuel_price) : null;
+  const pv = carPotView(h);                          // the Car pot (v1.39.0)
+  const stats = carStats(hist || [], { tank: h.tank_l, fills: pv ? pv.fills : null, fillsFrom: pv ? pv.since : null, price });
   const cpm = carCostPerMile(stats, h.costs || {}, price);
+  const fuelMonth = pv && pv.avg != null ? pv.avg : cpm.fuelMonth;   // an average month's fuel: what the pot's paid, else this pace
+  const potLeft = carFillsLeft(pv);
+  const potWarn = !pv ? null : pv.low ? "Less than a usual fill-up (about " + carPounds(Math.round(pv.avgFill)) + ")" + (pv.topup ? " until " + carShortDay(pv.topup.next) + "." : ".")
+    : pv.short ? "At your usual rate it runs out around " + carShortDay(pv.runOut) + ", before it's topped up." : null;
   const dates = carDates(h);
   const name = [h.make || st.make, h.model || st.model].filter(Boolean).map(s => carCap(String(s).toLowerCase())).join(" ") || "The car";
   const year = h.year || st.year || null;
@@ -7089,6 +7222,55 @@ function CarPage({ user, mfa, isOwner, onEnterCode, reloadTick, returned, onRetu
         </div>
       )}
 
+      {/* ── Car pot: what's left, the fill-ups and each month's fuel, from Monzo (v1.39.0, both of you) ── */}
+      {pv && (
+        <div style={card}>
+          <div style={hdr}>{/pot$/i.test(pv.name) ? pv.name : pv.name + " pot"}</div>
+          <div style={{ display: "flex", alignItems: "flex-end", justifyContent: "space-between", gap: 10 }}>
+            <div>
+              <div style={{ fontSize: 30, fontWeight: 800, color: potWarn ? "#ffb84a" : "#e8eaf0", lineHeight: 1.15 }}>{fmt(pv.balance)}</div>
+              <div style={{ fontSize: 12.5, color: SUBTEXT }}>left</div>
+            </div>
+            <div style={{ textAlign: "right" }}>
+              <div style={{ fontSize: 20, fontWeight: 800, color: "#e8eaf0", lineHeight: 1.3 }}>{fmt(pv.month.fuel)}</div>
+              <div style={{ fontSize: 12.5, color: SUBTEXT }}>on fuel in {monthName}</div>
+            </div>
+          </div>
+          {pv.topup && pv.topup.amount > 0 && <div style={{ height: 10, background: "#1e2535", borderRadius: 5, overflow: "hidden", marginTop: 8 }} aria-label={"Fuel this month against the " + carPounds(pv.topup.amount) + " that goes in"}>
+            <div style={{ height: "100%", width: Math.max(2, Math.min(100, Math.round(pv.month.fuel / pv.topup.amount * 100))) + "%", background: pv.month.fuel > pv.topup.amount ? "#ffb84a" : CAR_COLOR, borderRadius: 5 }}/>
+          </div>}
+          <div style={{ ...small, marginTop: 8 }}>{[potLeft ? carCap(potLeft) + " left" : null, pv.topup ? carPounds(pv.topup.amount) + " goes in on " + carShortDay(pv.topup.next) : null].filter(Boolean).join(" · ")}</div>
+          {potWarn && <div style={{ fontSize: 13, color: "#ffb84a", marginTop: 4, lineHeight: 1.5 }}>{potWarn}</div>}
+          {pv.month.other > 0 && <div style={{ ...small, marginTop: 2 }}>And {fmt(pv.month.other)} on other things from the pot this month.</div>}
+          {pv.fills.length > 0 && <>
+            <div style={{ ...hdr, marginTop: 12, marginBottom: 2 }}>Fill-ups</div>
+            {(allFills ? pv.fills : pv.fills.slice(0, 4)).map((f, i, arr) => (
+              <div key={f.t + ":" + i} style={{ ...rowS, alignItems: "flex-start", borderBottom: i === arr.length - 1 && !(pv.fills.length > 4) ? "none" : rowS.borderBottom }}>
+                <span style={{ minWidth: 0 }}>
+                  <span style={{ display: "block", fontSize: 14.5, fontWeight: 700, color: "#e8eaf0" }}>{f.station}{f.town ? <span style={{ fontWeight: 600, color: SUBTEXT }}>{", " + f.town}</span> : null}</span>
+                  <span style={{ display: "block", fontSize: 12.5, color: SUBTEXT }}>{[new Date(f.t).toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short" }), f.litres ? "about " + Math.round(f.litres) + " litres" : null, f.pending ? "amount not final yet" : null].filter(Boolean).join(" · ")}</span>
+                </span>
+                <b style={{ color: "#e8eaf0", flexShrink: 0 }}>{fmt(f.pounds)}</b>
+              </div>
+            ))}
+            {pv.fills.length > 4 && <button onClick={() => { haptic(); setAllFills(v => !v); }} style={linkBtn}>{allFills ? "Show fewer" : "Show all " + pv.fills.length}</button>}
+          </>}
+          {pv.months.length > 0 && <>
+            <div style={{ ...hdr, marginTop: 12, marginBottom: 2 }}>Fuel each month</div>
+            {pv.months.slice(0, 3).map(m => (
+              <div key={m.key} style={rowS}><span style={{ color: SUBTEXT }}>{energyMonthName(m.key + "-01")}</span><b style={{ color: "#e8eaf0" }}>{fmt(m.fuel)}</b></div>
+            ))}
+            {pv.avg != null && <div style={{ ...rowS, borderBottom: "none" }}>
+              <span style={{ color: "#e8eaf0", fontWeight: 700 }}>Average</span>
+              <b style={{ color: pv.topup && pv.avg > pv.topup.amount + 0.5 ? "#ffb84a" : CAR_COLOR }}>{carPounds(Math.round(pv.avg))} a month</b>
+            </div>}
+            {pv.avg != null && pv.topup && <div style={small}>{pv.avg > pv.topup.amount + 0.5 ? "That's " + carPounds(Math.round(pv.avg - pv.topup.amount)) + " a month more than the " + carPounds(pv.topup.amount) + " going in."
+              : "Inside the " + carPounds(pv.topup.amount) + " going in each month."}</div>}
+          </>}
+          <div style={{ ...small, marginTop: 8 }}>From Monzo{pv.readAt ? ", checked " + agoText(pv.readAt) : ""}{pv.fills.some(f => f.litres) ? ". Litres are estimated from the price a litre" : ""}.</div>
+        </div>
+      )}
+
       {/* ── Fuel price: a station's live price from Fuel Finder (Glyn sets it up) ── */}
       {isOwner && linked && (
         <div style={card}>
@@ -7107,7 +7289,7 @@ function CarPage({ user, mfa, isOwner, onEnterCode, reloadTick, returned, onRetu
               </div>
             )}
           </> : !ffSt.configured ? <>
-            <div style={{ ...small, marginBottom: 8 }}>Use your station's live price from <b style={{ color: "#e8eaf0" }}>Fuel Finder</b>, the government's fuel prices. Sign in at <b style={{ color: "#e8eaf0" }}>developer.fuel-finder.service.gov.uk</b> with GOV.UK One Login, create an application, and paste its Client ID and secret here.</div>
+            <div style={{ ...small, marginBottom: 8 }}>Use your station's live price from <b style={{ color: "#e8eaf0" }}>Fuel Finder</b>, the government's fuel prices. Sign in at <a href="https://www.developer.fuel-finder.service.gov.uk/access-latest-fuelprices" target="_blank" rel="noopener noreferrer" style={{ color: "#8ec5ff", fontWeight: 700, wordBreak: "break-all" }}>www.developer.fuel-finder.service.gov.uk</a> with GOV.UK One Login, create an application, and paste its Client ID and secret here.</div>
             {!twoStep ? needCode("add the Fuel Finder keys") : <>
               <input value={ffKeys.id} onChange={e => { const v = e.target.value; setFfKeys(k => ({ ...k, id: v })); }} placeholder="Fuel Finder Client ID" autoCapitalize="none" autoCorrect="off" spellCheck={false} autoComplete="off" style={inp}/>
               <input value={ffKeys.secret} onChange={e => { const v = e.target.value; setFfKeys(k => ({ ...k, secret: v })); }} placeholder="Fuel Finder Client secret" autoCapitalize="none" autoCorrect="off" spellCheck={false} autoComplete="off" style={inp}/>
@@ -7182,9 +7364,9 @@ function CarPage({ user, mfa, isOwner, onEnterCode, reloadTick, returned, onRetu
             {CAR_COST_ROWS.filter(([k]) => Number(h.costs && h.costs[k]) > 0).map(([k, label]) => (
               <div key={k} style={rowS}><span style={{ color: SUBTEXT }}>{label}</span><b style={{ color: "#e8eaf0" }}>{fmt(Number(h.costs[k]))}</b></div>
             ))}
-            {cpm.fuelMonth != null && <div style={rowS}><span style={{ color: SUBTEXT }}>Fuel (at this pace)</span><b style={{ color: "#e8eaf0" }}>{fmt(cpm.fuelMonth)}</b></div>}
-            <div style={{ ...rowS, borderBottom: "none" }}><span style={{ color: "#e8eaf0", fontWeight: 700 }}>A month</span><b style={{ color: CAR_COLOR }}>{fmt(cpm.fixedMonth + (cpm.fuelMonth || 0))}</b></div>
-            <div style={{ ...small, marginTop: 4 }}>Finance, insurance and tax come from Policies; fuel from what the tank's used{price ? " at " + carPence(price) + " a litre" : ""}.</div>
+            {fuelMonth != null && <div style={rowS}><span style={{ color: SUBTEXT }}>{pv && pv.avg != null ? "Fuel (an average month)" : "Fuel (at this pace)"}</span><b style={{ color: "#e8eaf0" }}>{fmt(fuelMonth)}</b></div>}
+            <div style={{ ...rowS, borderBottom: "none" }}><span style={{ color: "#e8eaf0", fontWeight: 700 }}>A month</span><b style={{ color: CAR_COLOR }}>{fmt(cpm.fixedMonth + (fuelMonth || 0))}</b></div>
+            <div style={{ ...small, marginTop: 4 }}>Finance, insurance and tax come from Policies; fuel from {pv && pv.avg != null ? "what the Car pot's paid at the pump" : cpm.paid ? "what the Car pot's paid at the pump, and what's in the tank" : "what the tank's used" + (price ? " at " + carPence(price) + " a litre" : "")}.</div>
           </div>}
         </div>
       )}
@@ -10362,6 +10544,12 @@ const calcTimesheetTotals = days => {
            cl.locked != null ? (cl.locked ? "locked" : "unlocked") : null].filter(Boolean).join(", ") + ".");
       if (cd.mot || cd.tax) L.push("Car MOT due " + (cd.mot || "not known") + "; car tax due " + (cd.tax || "not known") + ".");
     }
+    const cpv = carPotView(carHome);   // the Car pot (v1.39.0)
+    if (cpv) L.push("Car pot (the joint Monzo pot the fuel is paid from): " + gbp(cpv.balance) + " left; " + gbp(cpv.month.fuel) + " on fuel so far this month over "
+      + cpv.month.fills + " fill-up" + (cpv.month.fills === 1 ? "" : "s")
+      + (cpv.months.length ? "; earlier months: " + cpv.months.slice(0, 3).map(m => energyMonthName(m.key + "-01") + " " + gbp(m.fuel)).join(", ") : "")
+      + (cpv.topup ? "; " + gbp(cpv.topup.amount) + " goes in on " + carShortDay(cpv.topup.next) : "")
+      + (cpv.fills[0] ? "; last fill-up " + gbp(cpv.fills[0].pounds) + " at " + cpv.fills[0].station + (cpv.fills[0].town ? ", " + cpv.fills[0].town : "") + " on " + carShortDay(cpv.fills[0].t) : "") + ".");
     if (gifts.length) L.push("Gifts: " + gifts.length + " people on the list; " + gifts.filter(g => g.christmas_year === giftYear).length + " ticked for Christmas " + giftYear
       + "; " + gbp(gifts.reduce((a, g) => a + giftSpent(g, giftYear), 0)) + " spent this year.");
     const mc = movePlan && movePlan.mc;
