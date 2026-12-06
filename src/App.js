@@ -974,7 +974,7 @@ function parseTierOverride(v) {
   if (typeof v === "object" && Number.isInteger(v.tierIdx)) return v.period === getCurrentPayPeriodKey() ? v.tierIdx : null;
   return null;
 }
-const APP_VERSION = "1.38.0";
+const APP_VERSION = "1.38.1";
 // What's new: after an update, a note of what's changed shows once on each phone (every version
 // since it was last opened; not on a new install), and again from Diag → App & Status.
 // Add an entry, newest first, with every update you'd notice. Each point is {b: bold start, t: the rest}.
@@ -983,6 +983,11 @@ const newsFor = (notes, isOwner) => notes
   .map(n => ({ ...n, items: n.items.filter(it => (!it.owner || isOwner) && (!it.partner || !isOwner)) }))
   .filter(n => n.items.length);
 const WHATS_NEW = [
+  { v: "1.38.1", date: "6 Dec 2026", items: [
+    { b: "Fuel price", t: " — the Car page can use your station's live price from Fuel Finder (the government's fuel prices), checked twice a day, for the cost to fill up and the cost per mile. Set it up on the Car page.", owner: true },
+    { b: "Fuel price", t: " — the Car page's fuel costs now use the live price at the station Glyn fills up at.", partner: true },
+    { b: "Car fixes", t: " — the first reading comes in a minute after connecting, locked or not now goes by the doors and boot, and the tank size can be picked: petrol, hybrid or plug-in." },
+  ] },
   { v: "1.38.0", date: "6 Dec 2026", items: [
     { b: "Car", t: " — a new section on Home for the Sportage: the miles this month and this year, fuel and range with the cost to fill up, real MPG and cost per mile, where it's parked and whether it's locked, tyre pressures and warnings, and MOT and tax countdowns. Open it to connect the car through Smartcar.", owner: true },
     { b: "Car", t: " — a new section on Home for the Sportage: the miles this month, fuel and range with the cost to fill up, real MPG and cost per mile, where it's parked and whether it's locked, tyre pressures and warnings, and MOT and tax countdowns. It fills in once Glyn connects the car.", partner: true },
@@ -6467,6 +6472,16 @@ const CAR_ERR = {
   bad_client_id: "That Client ID doesn't look right. Copy it again from API Credentials in Smartcar.",
   bad_app_id: "That Application ID doesn't look right. Copy it again from Smartcar, or leave it empty.",
   bad_secret: "That Client secret doesn't look right. Copy it again from API Credentials in Smartcar.",
+  app_id_needed: "Add the Application ID too. It's on your app's Configuration page in Smartcar.",
+  app_id_is_client: "That's the Client ID. The Application ID is a different code, on your app's Configuration page in Smartcar.",
+  ff_bad_id: "That Fuel Finder Client ID doesn't look right. Copy it again.",
+  ff_bad_secret: "That Fuel Finder Client secret doesn't look right. Copy it again.",
+  ff_keys: "Fuel Finder didn't accept those keys. Copy them again from your Fuel Finder application.",
+  ff_not_configured: "Add your Fuel Finder keys first.",
+  ff_bad_postcode: "Type a postcode or the start of one, like SA72.",
+  ff_bad_station: "That station didn't come through right. Search again and pick it.",
+  ff_busy: "Fuel Finder asked Vaulted to slow down. Try again in a minute.",
+  fuelfinder: "Couldn't reach Fuel Finder. Try again in a minute.",
   same_keys: "The Client ID and Client secret are the same. Copy the secret again.",
   keys_refused: "Smartcar didn't accept those keys. Copy the Client ID and secret again from API Credentials.",
   not_configured: "Add your Smartcar app's keys first.",
@@ -6510,6 +6525,12 @@ const carMiText = km => { const m = carMi(km); return m == null ? "–" : Math.r
 const carPsi = kpa => Number(kpa) * CAR_PSI_KPA;
 const carCap = s => (s ? s.charAt(0).toUpperCase() + s.slice(1) : s);
 const carPence = price => (Number(price) * 100).toFixed(1) + "p";
+// "TESCO PEMBROKE DOCK" → "Tesco Pembroke Dock".
+const carTitle = s => String(s || "").toLowerCase().replace(/(^|[\s'(&-])([a-z])/g, (m, a, b) => a + b.toUpperCase());
+// The 2023 Sportage's tank (Parkers): 54 litres petrol, 52 hybrid, 42 plug-in hybrid.
+const CAR_TANKS = [["Petrol", 54], ["Hybrid", 52], ["Plug-in", 42]];
+const carHasFigures = l => !!(l && (l.odometer_km != null || l.fuel_pct != null || l.fuel_l != null));
+const carLvText = s => (s === "GOOD" || s === "OK" ? "Good" : s === "WARN" ? "Weak" : s === "BAD" ? "Bad" : s ? carCap(s.toLowerCase()) : "");
 // An ISO day as {day, days from today} (negative once it's past), and how to say it.
 function carDue(isoDay, today) {
   if (!isoDay || !/^\d{4}-\d{2}-\d{2}$/.test(String(isoDay))) return null;
@@ -6706,7 +6727,12 @@ function CarPage({ user, mfa, isOwner, onEnterCode, reloadTick, returned, onRetu
   const [copied, setCopied] = useState(false);
   const [checking, setChecking] = useState(false);   // asking Smartcar and DVLA for anything newer
   const [showMore, setShowMore] = useState(false);   // the costs' working
+  const [ffKeys, setFfKeys] = useState({ id: "", secret: "", open: false });   // Fuel Finder's keys (v1.38.1)
+  const [ffQuery, setFfQuery] = useState("SA72");
+  const [ffList, setFfList] = useState(null);        // stations found for ffQuery
+  const [ffSure, setFfSure] = useState(false);       // Stop using tapped once
   const signRef = useRef("");
+  const retries = useRef(0);
   const today = localISO();
   const say = (ok, text, where) => setNote({ ok, text, where });
 
@@ -6736,6 +6762,7 @@ function CarPage({ user, mfa, isOwner, onEnterCode, reloadTick, returned, onRetu
     const jobs = [];
     if (st.linked && st.status === "ok") jobs.push(carCall("refresh"));
     if (st.dvla && st.dvla.configured) jobs.push(carCall("dvla_check"));
+    if (st.fuel && st.fuel.configured && st.fuel.node) jobs.push(carCall("fuel_check"));
     if (!jobs.length) return;
     setChecking(true);
     const rs = await Promise.all(jobs);
@@ -6745,6 +6772,12 @@ function CarPage({ user, mfa, isOwner, onEnterCode, reloadTick, returned, onRetu
     if (rs.some(r => r && !r.fresh && !r.error)) await Promise.all([loadHome(), loadHist(), loadStatus()]);
   }, [loadHome, loadHist, loadStatus]);
   useEffect(() => { loadPage(); }, [loadPage]);
+  // Connected but no reading yet (Smartcar can take a moment after Connect): look again in a minute, up to 3 times.
+  useEffect(() => {
+    if (!home || !home.linked || home.status !== "ok" || carHasFigures(home.latest) || retries.current >= 3) return;
+    const t = setTimeout(() => { retries.current++; loadPage(); }, 70000);
+    return () => clearTimeout(t);
+  }, [home, loadPage]);
   // Pull to refresh.
   const firstTick = useRef(reloadTick);
   useEffect(() => { if (reloadTick !== firstTick.current) loadPage(); }, [reloadTick, loadPage]);
@@ -6833,18 +6866,64 @@ function CarPage({ user, mfa, isOwner, onEnterCode, reloadTick, returned, onRetu
   };
   const savePrefs = async () => {
     if (busy || !prefs) return;
-    const raw = parseFloat(String(prefs.price).replace(/[£p\s]/gi, ""));
-    const price = Number.isFinite(raw) ? (raw > 10 ? raw / 100 : raw) : null;   // 142.9 (pence) or 1.429 (pounds)
+    // With a Fuel Finder station, its price stays; otherwise the price typed (142.9 in pence, or 1.429 in pounds).
+    let price = home && Number(home.fuel_price) > 0 ? Number(home.fuel_price) : null;
+    if (!(home && home.fuel_finder)) {
+      const priceTxt = String(prefs.price == null ? "" : prefs.price).trim();
+      const raw = parseFloat(priceTxt.replace(/[£p\s]/gi, ""));
+      price = priceTxt === "" ? null : Number.isFinite(raw) ? (raw > 10 ? raw / 100 : raw) : NaN;
+      if (price != null && !(price >= 0.5 && price <= 3.5)) { say(false, "Type the price for a litre, like 142.9p.", "fuel"); return; }
+    }
     const tankTxt = String(prefs.tank == null ? "" : prefs.tank).trim();
     const tank = tankTxt === "" ? null : parseFloat(tankTxt);
-    if (price == null || price < 0.5 || price > 3.5) { say(false, "Type the price for a litre, like 142.9p.", "fuel"); return; }
     if (tank != null && !(tank >= 20 && tank <= 150)) { say(false, "Type the tank size in litres, like 54, or leave it empty.", "fuel"); return; }
     haptic(); setBusy("prefs");
-    const { error } = await supabase.rpc("car_set_prefs", { p_price: Math.round(price * 1000) / 1000, p_tank: tank });
+    const { error } = await supabase.rpc("car_set_prefs", { p_price: price == null ? null : Math.round(price * 1000) / 1000, p_tank: tank });
     setBusy(null);
     if (error) { say(false, isNetworkError(error) ? CAR_ERR.network : CAR_ERR.server, "fuel"); return; }
     haptic("success"); setPrefs(null); setNote(null);
     await loadHome();
+  };
+  // Fuel Finder (v1.38.1): the keys, then the station.
+  const saveFfKeys = async () => {
+    if (busy) return;
+    haptic(); setNote(null); setBusy("ffkeys");
+    const r = await carCall("fuel_config", { clientId: ffKeys.id.trim(), clientSecret: ffKeys.secret.trim() });
+    setBusy(null);
+    if (r.error) { say(false, carErrText(r.error), "ff"); return; }
+    haptic("success");
+    setFfKeys({ id: "", secret: "", open: false });
+    say(true, "Fuel Finder's connected. Now find your station.", "ff");
+    await loadStatus();
+  };
+  const findStations = async () => {
+    if (busy) return;
+    haptic(); setNote(null); setFfList(null); setBusy("ffind");
+    const r = await carCall("fuel_find", { postcode: ffQuery });
+    setBusy(null);
+    if (r.error) { say(false, r.problem || carErrText(r.error), "ff"); return; }
+    const list = Array.isArray(r.stations) ? r.stations : [];
+    setFfList(list);
+    if (!list.length) say(false, "No stations found for " + ffQuery.trim().toUpperCase() + ". Try just the first part of the postcode.", "ff");
+  };
+  const pickStation = async x => {
+    if (busy) return;
+    haptic(); setNote(null); setBusy("fpick");
+    const r = await carCall("fuel_pick", { node: x.node, name: x.name, brand: x.brand, postcode: x.postcode, fuel: "E10" });
+    setBusy(null);
+    if (r.error && !r.picked) { say(false, r.problem || carErrText(r.error), "ff"); return; }
+    haptic("success"); setFfList(null);
+    say(r.price != null, r.price != null ? "Using " + carTitle(x.name) + ": " + Number(r.price).toFixed(1) + "p a litre for unleaded." : (r.problem || "Picked. Fuel Finder hasn't got a price for it yet, so Vaulted will keep checking."), "ff");
+    await Promise.all([loadStatus(), loadHome()]);
+  };
+  const forgetStation = async () => {
+    if (!ffSure) { haptic(); setFfSure(true); return; }
+    haptic(); setFfSure(false); setBusy("fforget");
+    const r = await carCall("fuel_forget");
+    setBusy(null);
+    if (r.error) { say(false, carErrText(r.error), "ff"); return; }
+    say(true, "Stopped. The last price stays until you change it.", "ff");
+    await Promise.all([loadStatus(), loadHome()]);
   };
   const copyRedirect = async () => {
     haptic();
@@ -6864,6 +6943,13 @@ function CarPage({ user, mfa, isOwner, onEnterCode, reloadTick, returned, onRetu
   const noteFor = where => note && note.where === where
     ? <div style={{ fontSize: 13.5, color: note.ok ? "#00c88c" : "#ff6b8a", margin: "8px 0 2px", lineHeight: 1.5 }}>{note.text}</div> : null;
   const codeBtn = <button onClick={() => { haptic(); onEnterCode(); }} style={mini}>Enter code</button>;
+  const keysOk = !!(keys.app.trim() && keys.id.trim() && keys.secret.trim());
+  const keyInputs = <>
+    <input value={keys.app} onChange={e => { const v = e.target.value; setKeys(k => ({ ...k, app: v })); }} placeholder="Application ID" autoCapitalize="none" autoCorrect="off" spellCheck={false} autoComplete="off" style={inp}/>
+    <input value={keys.id} onChange={e => { const v = e.target.value; setKeys(k => ({ ...k, id: v })); }} placeholder="Client ID" autoCapitalize="none" autoCorrect="off" spellCheck={false} autoComplete="off" style={inp}/>
+    <input value={keys.secret} onChange={e => { const v = e.target.value; setKeys(k => ({ ...k, secret: v })); }} placeholder="Client secret" autoCapitalize="none" autoCorrect="off" spellCheck={false} autoComplete="off" style={inp}/>
+    <button onClick={saveKeys} disabled={!!busy || !keysOk} style={{ ...bigBtn, width: "100%", opacity: busy === "keys" || !keysOk ? 0.6 : 1 }}>{busy === "keys" ? "Checking…" : "Save keys"}</button>
+  </>;
   const needCode = what => <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, marginBottom: 8 }}>
     <span style={small}>{mfa.hasFactor ? "Enter your two-step code to " + what + "." : "Two-step sign-in is needed: turn it on in Diag → Bank & two-step."}</span>{mfa.hasFactor && codeBtn}</div>;
 
@@ -6899,7 +6985,11 @@ function CarPage({ user, mfa, isOwner, onEnterCode, reloadTick, returned, onRetu
   const shownMonths = stats.months.filter((m, i) => m.km != null || stats.months.slice(0, i).some(x => x.km != null));
   const maxMonth = Math.max(1, ...shownMonths.map(m => m.km || 0));
   const tyreAt = (r, c) => (l && l.tyres ? l.tyres.find(t => t.r === r && t.c === c) : null);
-  const hasHealth = !!(l && ((l.tyres && l.tyres.length) || l.oil_pct != null || l.lv_pct != null || l.lv_status || warns.length || l.alerts || l.dtc_count != null));
+  const hasDiag = !!(l && (l.alerts || l.dtc_count != null || (l.tyres && l.tyres.length)));   // the car sends warnings at all
+  const hasHealth = !!(l && ((l.tyres && l.tyres.length) || l.oil_pct != null || l.lv_pct != null || l.lv_status || warns.length || hasDiag));
+  const ff = h.fuel_finder || null;                  // the station whose price is used (Fuel Finder)
+  const ffSt = st.fuel || {};
+  const ffName = ff && ff.station ? carTitle(ff.station.name || ff.station.brand || "the station") : null;
   const mapsUrl = l && l.lat != null && l.lng != null ? "https://www.google.com/maps/search/?api=1&query=" + l.lat + "," + l.lng : null;
   const sinceText = w => (!w ? "" : w.days >= 29.5 ? "Last 30 days" : "Since " + new Date(w.since).toLocaleDateString("en-GB", { day: "numeric", month: "short" }));
 
@@ -6927,16 +7017,13 @@ function CarPage({ user, mfa, isOwner, onEnterCode, reloadTick, returned, onRetu
               <button onClick={copyRedirect} disabled={!st.redirect} style={mini}>{copied ? "Copied" : "Copy"}</button>
             </div>
             <div style={{ ...small, marginBottom: 6 }}>3. Under Vehicle access, tick everything it lets you read: odometer, fuel, location, locks, tyres, oil, 12V battery and diagnostics.</div>
-            <div style={{ ...small, marginBottom: 10 }}>4. Copy the <b style={{ color: "#e8eaf0" }}>Client ID</b> and <b style={{ color: "#e8eaf0" }}>Client secret</b> from API Credentials (and the <b style={{ color: "#e8eaf0" }}>Application ID</b> if it's different) into the boxes below.</div>
+            <div style={{ ...small, marginBottom: 10 }}>4. Copy the <b style={{ color: "#e8eaf0" }}>Application ID</b> from the app's Configuration, and the <b style={{ color: "#e8eaf0" }}>Client ID</b> and <b style={{ color: "#e8eaf0" }}>Client secret</b> from API Credentials, into the boxes below.</div>
           </> : (
             <div style={{ ...small, marginBottom: 10 }}>The Smartcar keys are saved. Tap Connect the car, pick Kia and sign in with your Kia login.</div>
           )}
           {isOwner && (!configured || keys.open) && (
             !twoStep ? needCode("add the keys") : <>
-              <input value={keys.id} onChange={e => { const v = e.target.value; setKeys(k => ({ ...k, id: v })); }} placeholder="Client ID" autoCapitalize="none" autoCorrect="off" spellCheck={false} autoComplete="off" style={inp}/>
-              <input value={keys.secret} onChange={e => { const v = e.target.value; setKeys(k => ({ ...k, secret: v })); }} placeholder="Client secret" autoCapitalize="none" autoCorrect="off" spellCheck={false} autoComplete="off" style={inp}/>
-              <input value={keys.app} onChange={e => { const v = e.target.value; setKeys(k => ({ ...k, app: v })); }} placeholder="Application ID (if different)" autoCapitalize="none" autoCorrect="off" spellCheck={false} autoComplete="off" style={inp}/>
-              <button onClick={saveKeys} disabled={!!busy || !keys.id.trim() || !keys.secret.trim()} style={{ ...bigBtn, width: "100%", opacity: busy === "keys" || !keys.id.trim() || !keys.secret.trim() ? 0.6 : 1 }}>{busy === "keys" ? "Checking…" : "Save keys"}</button>
+              {keyInputs}
               <div style={{ ...small, marginTop: 8 }}>The keys are kept on Vaulted's server, not on this phone.</div>
             </>
           )}
@@ -6976,20 +7063,77 @@ function CarPage({ user, mfa, isOwner, onEnterCode, reloadTick, returned, onRetu
           {l.fuel_pct != null && <div style={{ height: 10, background: "#1e2535", borderRadius: 5, overflow: "hidden", marginTop: 8 }}><div style={{ height: "100%", width: Math.max(2, Math.round(l.fuel_pct)) + "%", background: fuelLow ? "#ffb84a" : CAR_COLOR, borderRadius: 5 }}/></div>}
           <div style={{ ...small, marginTop: 8 }}>{[fuelLeft != null ? fuelLeft.toFixed(1) + " litres in" : null, stats.tankL ? Math.round(stats.tankL) + " litre tank" + (Number(h.tank_l) > 0 ? "" : " (worked out)") : null].filter(Boolean).join(" · ")}</div>
           {fill != null && <div style={{ fontSize: 15, color: "#e8eaf0", marginTop: 6 }}>About <b>{fmt(fill)}</b> to fill up at {carPence(price)} a litre</div>}
+          {ff && ff.price != null && <div style={{ ...small, marginTop: 2 }}>Price from {ffName} on Fuel Finder{ff.price_at ? ", changed " + agoText(ff.price_at) : ""}.</div>}
+          {!stats.tankL && <div style={{ fontSize: 13, color: "#ffb84a", marginTop: 6, lineHeight: 1.5 }}>Kia only sends the fuel as a %, so set the tank size to see the litres and the cost to fill up.</div>}
           {prefs ? <div style={{ marginTop: 10 }}>
+            <div style={{ ...small, marginBottom: 6 }}>Tank size</div>
+            <div style={{ display: "flex", gap: 6, marginBottom: 10 }}>
+              {CAR_TANKS.map(([label, litres]) => {
+                const on = String(prefs.tank) === String(litres);
+                return <button key={label} onClick={() => { haptic(); setPrefs(p => ({ ...p, tank: String(litres) })); }} style={{ ...mini, flex: 1, padding: "9px 4px", textAlign: "center", background: on ? CAR_TINT : mini.background, border: "1px solid " + (on ? "rgba(255,140,74,0.6)" : "#2a3050"), color: on ? CAR_COLOR : mini.color }}>{label} {litres} L</button>;
+              })}
+            </div>
             <div style={{ display: "flex", gap: 8 }}>
-              <input value={prefs.price} onChange={e => { const v = e.target.value; setPrefs(p => ({ ...p, price: v })); }} placeholder="Price a litre, e.g. 142.9" inputMode="decimal" style={{ ...inp, flex: 2 }}/>
+              {!ff && <input value={prefs.price} onChange={e => { const v = e.target.value; setPrefs(p => ({ ...p, price: v })); }} placeholder="Price a litre, e.g. 142.9" inputMode="decimal" style={{ ...inp, flex: 2 }}/>}
               <input value={prefs.tank} onChange={e => { const v = e.target.value; setPrefs(p => ({ ...p, tank: v })); }} placeholder={stats.tankEst ? "Tank " + stats.tankEst + " L" : "Tank litres"} inputMode="decimal" style={{ ...inp, flex: 1 }}/>
             </div>
+            {ff && <div style={{ ...small, marginBottom: 8 }}>The price comes from {ffName} on Fuel Finder.</div>}
             <div style={{ display: "flex", gap: 8 }}>
               <button onClick={savePrefs} disabled={!!busy} style={{ ...bigBtn, flex: 1, padding: "11px", opacity: busy === "prefs" ? 0.6 : 1 }}>{busy === "prefs" ? "Saving…" : "Save"}</button>
               <button onClick={() => { haptic(); setPrefs(null); setNote(null); }} style={{ ...mini, padding: "11px 14px" }}>Cancel</button>
             </div>
-            <div style={{ ...small, marginTop: 6 }}>Leave the tank empty to work it out from the car's readings.</div>
           </div> : (
-            <button onClick={() => { haptic(); setPrefs({ price: price ? (price * 100).toFixed(1) : "", tank: Number(h.tank_l) > 0 ? String(Number(h.tank_l)) : "" }); }} style={linkBtn}>{price ? "Change fuel price" : "Set the fuel price for costs"}</button>
+            <button onClick={() => { haptic(); setPrefs({ price: price ? (price * 100).toFixed(1) : "", tank: Number(h.tank_l) > 0 ? String(Number(h.tank_l)) : "" }); }} style={linkBtn}>{!stats.tankL ? "Set the tank size" : !price ? "Set the fuel price" : ff ? "Change the tank size" : "Change the price or tank size"}</button>
           )}
           {noteFor("fuel")}
+        </div>
+      )}
+
+      {/* ── Fuel price: a station's live price from Fuel Finder (Glyn sets it up) ── */}
+      {isOwner && linked && (
+        <div style={card}>
+          <div style={hdr}>Fuel price</div>
+          {ff ? <>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", gap: 10 }}>
+              <span style={{ fontSize: 15, fontWeight: 700, color: "#e8eaf0", minWidth: 0 }}>{ffName}</span>
+              <b style={{ fontSize: 18, color: CAR_COLOR, flexShrink: 0 }}>{ff.price != null ? Number(ff.price).toFixed(1) + "p" : "–"}</b>
+            </div>
+            <div style={small}>{[ff.station && ff.station.postcode, ff.fuel === "E5" ? "super unleaded" : "unleaded", ff.checked_at ? "checked " + agoText(ff.checked_at) : null].filter(Boolean).join(" · ")}</div>
+            {ff.problem && <div style={{ fontSize: 13, color: "#ffb84a", marginTop: 4, lineHeight: 1.5 }}>{ff.problem}</div>}
+            {!twoStep ? <div style={{ marginTop: 8 }}>{needCode("change the station")}</div> : (
+              <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginTop: 10 }}>
+                <button onClick={() => { haptic(); setFfList(l0 => (l0 ? null : [])); }} style={mini}>{ffList ? "Keep this station" : "Change station"}</button>
+                <button onClick={forgetStation} disabled={!!busy} style={{ ...mini, color: "#ff6b8a" }}>{busy === "fforget" ? "Stopping…" : ffSure ? "Stop using it?" : "Stop using it"}</button>
+              </div>
+            )}
+          </> : !ffSt.configured ? <>
+            <div style={{ ...small, marginBottom: 8 }}>Use your station's live price from <b style={{ color: "#e8eaf0" }}>Fuel Finder</b>, the government's fuel prices. Sign in at <b style={{ color: "#e8eaf0" }}>developer.fuel-finder.service.gov.uk</b> with GOV.UK One Login, create an application, and paste its Client ID and secret here.</div>
+            {!twoStep ? needCode("add the Fuel Finder keys") : <>
+              <input value={ffKeys.id} onChange={e => { const v = e.target.value; setFfKeys(k => ({ ...k, id: v })); }} placeholder="Fuel Finder Client ID" autoCapitalize="none" autoCorrect="off" spellCheck={false} autoComplete="off" style={inp}/>
+              <input value={ffKeys.secret} onChange={e => { const v = e.target.value; setFfKeys(k => ({ ...k, secret: v })); }} placeholder="Fuel Finder Client secret" autoCapitalize="none" autoCorrect="off" spellCheck={false} autoComplete="off" style={inp}/>
+              <button onClick={saveFfKeys} disabled={!!busy || !ffKeys.id.trim() || !ffKeys.secret.trim()} style={{ ...bigBtn, width: "100%", opacity: busy === "ffkeys" || !ffKeys.id.trim() || !ffKeys.secret.trim() ? 0.6 : 1 }}>{busy === "ffkeys" ? "Checking…" : "Save Fuel Finder keys"}</button>
+            </>}
+          </> : <div style={small}>Find the station you fill up at.</div>}
+          {twoStep && ffSt.configured && (!ff || ffList) && <div style={{ marginTop: 10 }}>
+            <div style={{ display: "flex", gap: 8 }}>
+              <input value={ffQuery} onChange={e => { const v = e.target.value.toUpperCase(); setFfQuery(v); }} placeholder="Postcode, e.g. SA72" autoCapitalize="characters" autoCorrect="off" spellCheck={false} autoComplete="off" style={{ ...inp, flex: 1, marginBottom: 0 }}/>
+              <button onClick={findStations} disabled={!!busy || ffQuery.trim().length < 2} style={{ ...bigBtn, padding: "11px 14px", opacity: busy === "ffind" ? 0.6 : 1 }}>{busy === "ffind" ? "Looking…" : "Find"}</button>
+            </div>
+            {busy === "ffind" && <div style={{ ...small, marginTop: 8 }}>Looking through every UK station. This takes about a minute.</div>}
+            {busy === "fpick" && <div style={{ ...small, marginTop: 8 }}>Getting its price…</div>}
+            {ffList && ffList.length > 0 && <div style={{ marginTop: 8 }}>
+              {ffList.map(x => (
+                <button key={x.node} onClick={() => pickStation(x)} disabled={!!busy} style={{ display: "flex", width: "100%", justifyContent: "space-between", alignItems: "center", gap: 10, padding: "10px 0", background: "none", border: "none", borderBottom: "1px solid #1a1f2e", cursor: "pointer", fontFamily: "inherit", textAlign: "left" }}>
+                  <span style={{ minWidth: 0 }}>
+                    <span style={{ display: "block", fontSize: 14.5, fontWeight: 700, color: x.closed ? SUBTEXT : "#e8eaf0" }}>{carTitle(x.name || x.brand)}{x.closed ? " (closed)" : ""}</span>
+                    <span style={{ display: "block", fontSize: 12.5, color: SUBTEXT }}>{[x.brand && carTitle(x.brand), x.street && carTitle(x.street), x.postcode].filter(Boolean).join(" · ")}</span>
+                  </span>
+                  <LineIcon d={ICON.chevR} size={18} width={2}/>
+                </button>
+              ))}
+            </div>}
+          </div>}
+          {noteFor("ff")}
         </div>
       )}
 
@@ -7079,13 +7223,12 @@ function CarPage({ user, mfa, isOwner, onEnterCode, reloadTick, returned, onRetu
             </div>
           </>}
           {l.oil_pct != null && <div style={rowS}><span style={{ color: SUBTEXT }}>Oil life</span><b style={{ color: l.oil_pct <= CAR_OIL_LOW ? "#ffb84a" : "#e8eaf0" }}>{Math.round(l.oil_pct)}%</b></div>}
-          {(l.lv_pct != null || l.lv_status) && <div style={rowS}><span style={{ color: SUBTEXT }}>12V battery</span><b style={{ color: l.lv_status === "WARN" || l.lv_status === "BAD" ? "#ffb84a" : "#e8eaf0" }}>{[l.lv_pct != null ? Math.round(l.lv_pct) + "%" : null, l.lv_status ? carCap(l.lv_status.toLowerCase()) : null].filter(Boolean).join(" · ")}</b></div>}
-          <div style={{ ...rowS, borderBottom: "none" }}><span style={{ color: SUBTEXT }}>Warnings</span><b style={{ color: warns.length ? "#ffb84a" : "#00c88c", textAlign: "right" }}>{warns.length ? warns.join(", ") : "None"}</b></div>
+          {(l.lv_pct != null || l.lv_status) && <div style={{ ...rowS, borderBottom: hasDiag || warns.length ? rowS.borderBottom : "none" }}><span style={{ color: SUBTEXT }}>12V battery</span><b style={{ color: l.lv_status === "WARN" || l.lv_status === "BAD" ? "#ffb84a" : "#e8eaf0" }}>{[l.lv_pct != null ? Math.round(l.lv_pct) + "%" : null, carLvText(l.lv_status) || null].filter(Boolean).join(" · ")}</b></div>}
+          {(hasDiag || warns.length > 0) && <div style={{ ...rowS, borderBottom: "none" }}><span style={{ color: SUBTEXT }}>Warnings</span><b style={{ color: warns.length ? "#ffb84a" : "#00c88c", textAlign: "right" }}>{warns.length ? warns.join(", ") : "None"}</b></div>}
           {(l.alerts || []).filter(a => a.d).map(a => <div key={a.k} style={{ ...small, color: "#ffb84a" }}>{(CAR_DIAG[a.k] || a.k) + ": " + a.d}</div>)}
           {l.dtcs && l.dtcs.length > 0 && <div style={{ ...small, marginTop: 4 }}>Fault codes: {l.dtcs.map(x => x.code).join(", ")}. A garage can read what they mean.</div>}
         </div>
       )}
-      {linked && l && !hasHealth && <div style={{ ...small, margin: "0 4px 10px" }}>Kia hasn't sent tyre pressures or warnings through Smartcar yet. They'll show here if it does.</div>}
 
       {/* ── MOT and tax: from DVLA when it's set up, else Policies ── */}
       <div style={card}>
@@ -7140,12 +7283,7 @@ function CarPage({ user, mfa, isOwner, onEnterCode, reloadTick, returned, onRetu
               </div>
             )
           )}
-          {isOwner && twoStep && keys.open && <div style={{ marginTop: 10 }}>
-            <input value={keys.id} onChange={e => { const v = e.target.value; setKeys(k => ({ ...k, id: v })); }} placeholder="Client ID" autoCapitalize="none" autoCorrect="off" spellCheck={false} autoComplete="off" style={inp}/>
-            <input value={keys.secret} onChange={e => { const v = e.target.value; setKeys(k => ({ ...k, secret: v })); }} placeholder="Client secret" autoCapitalize="none" autoCorrect="off" spellCheck={false} autoComplete="off" style={inp}/>
-            <input value={keys.app} onChange={e => { const v = e.target.value; setKeys(k => ({ ...k, app: v })); }} placeholder="Application ID (if different)" autoCapitalize="none" autoCorrect="off" spellCheck={false} autoComplete="off" style={inp}/>
-            <button onClick={saveKeys} disabled={!!busy || !keys.id.trim() || !keys.secret.trim()} style={{ ...bigBtn, width: "100%", opacity: busy === "keys" || !keys.id.trim() || !keys.secret.trim() ? 0.6 : 1 }}>{busy === "keys" ? "Checking…" : "Save keys"}</button>
-          </div>}
+          {isOwner && twoStep && keys.open && <div style={{ marginTop: 10 }}>{keyInputs}</div>}
           {noteFor("connection")}
           {noteFor("connect")}
         </div>
