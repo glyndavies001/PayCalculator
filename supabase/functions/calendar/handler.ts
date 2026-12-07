@@ -49,6 +49,7 @@ const MAX_CALS = 12;                       // calendars read for the page
 const MAX_EVENTS = 400;
 const MAX_ITEMS = 200;                     // things pushed in one go
 const KEEP_PAST_DAYS = 400;                // pushed events this far back are forgotten (left in Google)
+const LOCK_MS = 120000;                    // a push, or making the Vaulted calendar, holds its lock at most this long
 export const FAMILIES = ["payday", "policy", "car"];
 export const REPEATS = { none: null, weekly: "RRULE:FREQ=WEEKLY", fortnightly: "RRULE:FREQ=WEEKLY;INTERVAL=2", monthly: "RRULE:FREQ=MONTHLY", yearly: "RRULE:FREQ=YEARLY" };
 
@@ -89,6 +90,15 @@ async function db(method, path, body, prefer) {
 const upsert = (table, rows, onConflict) => db("POST", `${table}?on_conflict=${onConflict}`, rows, "resolution=merge-duplicates,return=minimal");
 async function getLink() { const rows = await db("GET", "cal_links?id=eq.1&select=*"); return (rows && rows[0]) || null; }
 const putLink = patch => upsert("cal_links", [{ id: 1, ...patch, updated_at: iso(Date.now()) }], "id");
+// One at a time across every copy of this function (v1.40.1): two tabs or phones pushing at once put
+// everything in twice, and each could make a "Vaulted" calendar. A lock is a time in cal_links
+// (push_lock, make_lock), taken when it's empty or older than LOCK_MS, so one a crash left clears itself.
+async function takeLock(col) {
+  const now = Date.now();
+  const rows = await db("PATCH", `cal_links?id=eq.1&or=${enc(`(${col}.is.null,${col}.lt.${iso(now - LOCK_MS)})`)}`, { [col]: iso(now) }, "return=representation");
+  return Array.isArray(rows) && rows.length > 0;
+}
+const dropLock = col => db("PATCH", "cal_links?id=eq.1", { [col]: null }, "return=minimal").catch(() => {});
 
 export async function config() {
   const rows = await db("GET", "cal_config?select=key,value") || [];
@@ -341,22 +351,35 @@ async function readEvents(link, cfg) {
   if (vaultedGone) await dropVaulted(link, link.vaulted_cal);   // made again when it's next needed
   return events;
 }
-// The "Vaulted" calendar, made the first time it's needed (once, however many ask at the same time).
-// A new one starts with nothing pushed.
+// The "Vaulted" calendar, made the first time it's needed (once, however many ask at the same time,
+// here or in another copy of this function). A new one starts with nothing pushed.
 async function ensureVaulted(link, cfg) {
   if (link.vaulted_cal) return link.vaulted_cal;
   if (!link._making) link._making = makeVaulted(link, cfg).finally(() => { link._making = null; });
   return await link._making;
 }
 async function makeVaulted(link, cfg) {
-  const r = await call(link, cfg, "POST", "/calendars", { body: { summary: VAULTED_NAME, description: "Paydays, renewals and reminders from Vaulted.", timeZone: TZ } });
-  if (!r.ok || !r.data || !r.data.id) throw new Error(`make calendar ${r.status}`);
-  const id = String(r.data.id).slice(0, 300);
-  await db("DELETE", "cal_pushed?key=not.is.null", null, "return=minimal");
-  const calendars = [...(link.calendars || []).filter(c => !c.vaulted), { id, name: VAULTED_NAME, color: null, primary: false, vaulted: true, on: true }];
-  await putLink({ vaulted_cal: id, calendars });
-  Object.assign(link, { vaulted_cal: id, calendars });
-  return id;
+  const use = l => { Object.assign(link, { vaulted_cal: l.vaulted_cal, calendars: l.calendars }); return l.vaulted_cal; };
+  if (!(await takeLock("make_lock"))) {   // another copy is making it: use the one it makes
+    for (let i = 0; i < 15; i++) {
+      await sleep(1000);
+      const l = await getLink();
+      if (l && l.vaulted_cal) return use(l);
+    }
+    throw new Error("make calendar busy");
+  }
+  try {
+    const fresh = await getLink();   // made by another copy just now
+    if (fresh && fresh.vaulted_cal) return use(fresh);
+    const r = await call(link, cfg, "POST", "/calendars", { body: { summary: VAULTED_NAME, description: "Paydays, renewals and reminders from Vaulted.", timeZone: TZ } });
+    if (!r.ok || !r.data || !r.data.id) throw new Error(`make calendar ${r.status}`);
+    const id = String(r.data.id).slice(0, 300);
+    await db("DELETE", "cal_pushed?key=not.is.null", null, "return=minimal");
+    const calendars = [...(link.calendars || []).filter(c => !c.vaulted), { id, name: VAULTED_NAME, color: null, primary: false, vaulted: true, on: true }];
+    await putLink({ vaulted_cal: id, calendars });
+    Object.assign(link, { vaulted_cal: id, calendars });
+    return id;
+  } finally { await dropLock("make_lock"); }
 }
 // Forgets the Vaulted calendar when Google says it's gone (deleted in Google, or another account).
 async function dropVaulted(link, cal) {
@@ -433,10 +456,15 @@ export async function hashOf(item) {
   return Array.from(d.slice(0, 12), b => b.toString(16).padStart(2, "0")).join("");
 }
 // Puts the families sent into the Vaulted calendar: new ones added, changed ones moved or renamed, ones
-// no longer sent deleted (only those still to come: past ones are left as they were).
+// no longer sent deleted (only those still to come: past ones are left as they were). One push at a
+// time (v1.40.1): another one already going answers busy, and changes nothing.
 export async function push(link, cfg, families, rawItems) {
   const fams = [...new Set((Array.isArray(families) ? families : []).map(String))].filter(f => FAMILIES.includes(f));
   if (!fams.length) return { added: 0, changed: 0, deleted: 0, same: 0 };
+  if (!(await takeLock("push_lock"))) return { added: 0, changed: 0, deleted: 0, same: 0, busy: true };
+  try { return await pushLocked(link, cfg, fams, rawItems); } finally { await dropLock("push_lock"); }
+}
+async function pushLocked(link, cfg, fams, rawItems) {
   const seen = new Set();
   const items = (Array.isArray(rawItems) ? rawItems : []).slice(0, MAX_ITEMS * 2).map(itemOf)
     .filter(x => x && fams.includes(x.family) && !seen.has(x.key) && seen.add(x.key)).slice(0, MAX_ITEMS);
@@ -479,8 +507,30 @@ export async function push(link, cfg, families, rawItems) {
     await db("DELETE", `cal_pushed?key=eq.${enc(r.key)}`, null, "return=minimal");
     out.deleted++;
   });
+  out.swept = await sweep(link, cfg, today);
   await putLink({ pushed_at: stamp });
   return out;
+}
+// Events Vaulted pushed that aren't the copy on record: another copy of an item (two pushes at once,
+// before v1.40.1), or one still to come that it lost track of. Past ones it has let go of stay put.
+async function sweep(link, cfg, today) {
+  const cal = link.vaulted_cal;
+  if (!cal) return 0;
+  const r = await call(link, cfg, "GET", `/calendars/${enc(cal)}/events`, { query: { privateExtendedProperty: "vaulted=push", maxResults: "2500", fields: "items(id,start,extendedProperties/private)" } });
+  if (!r.ok || !r.data || !Array.isArray(r.data.items)) return 0;
+  const rows = (await db("GET", "cal_pushed?select=key,cal,event_id")) || [];
+  const onRecord = new Set(rows.filter(x => x.cal === cal).map(x => x.key));
+  const kept = new Set(rows.map(x => x.event_id));
+  let n = 0;
+  await pool(r.data.items, 4, async e => {
+    const vp = (e.extendedProperties && e.extendedProperties.private) || {};
+    if (vp.vaulted !== "push" || !e.id || kept.has(e.id)) return;
+    const day = String((e.start && (e.start.date || e.start.dateTime)) || "").slice(0, 10);
+    if (!onRecord.has(vp.key) && !(dayOk(day) && day >= today)) return;   // past and let go of
+    const d = await call(link, cfg, "DELETE", `/calendars/${enc(cal)}/events/${enc(e.id)}`);
+    if (d.ok || d.status === 404 || d.status === 410) n++;
+  });
+  return n;
 }
 
 // ── The scheduler, every 30 minutes ─────────────────────────────────────────

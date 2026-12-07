@@ -1,5 +1,4 @@
 import React, { useState, useMemo, useRef, useCallback, useEffect } from "react";
-import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, BarChart, Bar } from "recharts";
 import { createClient } from "@supabase/supabase-js";
 
 // Labels, captions and hints. No grey text anywhere in Vaulted: this is the one colour for it.
@@ -49,6 +48,13 @@ const AI_BILLING_URL = "https://platform.claude.com/settings/billing";
 const SUPABASE_URL = "https://yfbarahnwcrwewtpithb.supabase.co";
 const SUPABASE_KEY = "sb_publishable_ItUAbr04KIijWuO-JWgDNg_J5YCwaqK";
 const supabase = createClient(SUPABASE_URL, SUPABASE_KEY);
+
+// Charts (Recharts, about a quarter of the app's code) load the first time one is shown (v1.40.1), so a
+// launch doesn't have to; until then a space of the chart's height. draw(R) gets Recharts' components.
+const LazyChart = React.lazy(() => import("./charts"));
+function ChartBox({ height, children }) {
+  return <React.Suspense fallback={<div style={{ height }}/>}><LazyChart draw={children}/></React.Suspense>;
+}
 
 // Headers for /api/claude calls -- include the Supabase login token so the proxy
 // can reject anyone who isn't signed in.
@@ -873,6 +879,47 @@ const save = (key, val) => { try { localStorage.setItem(key, JSON.stringify(val)
 // A saved string, whether it was stored as JSON (via save) or as plain text.
 const loadText = (key) => { try { const v = localStorage.getItem(key) || ""; try { const j = JSON.parse(v); return typeof j === "string" ? j : v; } catch { return v; } } catch { return ""; } };
 
+// Launch from the last data (v1.40.1): what the full load last read from the server, kept on this
+// phone for each login, so Home shows straight away while the live read runs. Only shown: nothing is
+// saved, imported or sent on the strength of it (those wait for the live read, as before).
+const BOOT_V = 1;
+const BOOT_PREFIX = "vaulted_boot_";
+const BOOT_KEYS = ["payslips", "sBills", "gBills", "lLogs", "lSettings", "mTs", "discs", "scens", "appSettings", "role", "ss", "st", "gf", "sc", "accData"];
+// ss and accData use null for "nothing saved yet" and undefined for a failed read; the rest null for failed.
+const bootFailed = (k, v) => v === undefined || (v === null && k !== "ss" && k !== "accData");
+function readBoot(id) {
+  try {
+    const v = JSON.parse(localStorage.getItem(BOOT_PREFIX + id) || "null");
+    return v && v.v === BOOT_V && v.id === id && v.d && typeof v.d === "object" ? v.d : null;
+  } catch (e) { return null; }
+}
+// What a load read, over the last copy: a read that failed keeps what was saved before.
+function writeBoot(id, read) {
+  try {
+    const d = { ...(readBoot(id) || {}) };
+    for (const k of BOOT_KEYS) if (!bootFailed(k, read[k])) d[k] = read[k];
+    localStorage.setItem(BOOT_PREFIX + id, JSON.stringify({ v: BOOT_V, id, at: Date.now(), d }));
+  } catch (e) {}
+}
+function clearBoot() {
+  try {
+    for (let i = localStorage.length - 1; i >= 0; i--) { const k = localStorage.key(i); if (k && k.startsWith(BOOT_PREFIX)) localStorage.removeItem(k); }
+  } catch (e) {}
+}
+// Supabase's saved sign-in on this phone, read at once: the user, and the two-step level from its access
+// token. The session check itself waits on the network whenever the sign-in needs renewing.
+function savedSignIn() {
+  try {
+    const key = "sb-" + new URL(SUPABASE_URL).hostname.split(".")[0] + "-auth-token";
+    const s = JSON.parse(localStorage.getItem(key) || "null");
+    if (!s || !s.user || !s.user.id || typeof s.access_token !== "string") return null;
+    const p = JSON.parse(atob(s.access_token.split(".")[1].replace(/-/g, "+").replace(/_/g, "/")));
+    const verified = (s.user.factors || []).filter(f => f && f.status === "verified");
+    const totp = verified.find(f => f.factor_type === "totp");
+    return { user: s.user, level: p.aal || null, hasFactor: verified.length > 0, factorId: totp ? totp.id : null };
+  } catch (e) { return null; }
+}
+
 const fmt = n => "£" + Math.abs(Number(n)).toFixed(2).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
 // Signed variant: adjustments can be negative (a credit in that month).
 const fmtS = n => (Number(n) < 0 ? "−" : "") + fmt(n);
@@ -976,7 +1023,7 @@ function parseTierOverride(v) {
   if (typeof v === "object" && Number.isInteger(v.tierIdx)) return v.period === getCurrentPayPeriodKey() ? v.tierIdx : null;
   return null;
 }
-const APP_VERSION = "1.40.0";
+const APP_VERSION = "1.40.1";
 // What's new: after an update, a note of what's changed shows once on each phone (every version
 // since it was last opened; not on a new install), and again from Diag → App & Status.
 // Add an entry, newest first, with every update you'd notice. Each point is {b: bold start, t: the rest}.
@@ -985,6 +1032,11 @@ const newsFor = (notes, isOwner) => notes
   .map(n => ({ ...n, items: n.items.filter(it => (!it.owner || isOwner) && (!it.partner || !isOwner)) }))
   .filter(n => n.items.length);
 const WHATS_NEW = [
+  { v: "1.40.1", date: "7 Dec 2026", items: [
+    { b: "Opens faster", t: " — Vaulted opens straight onto Home with what it showed last time, then brings it up to date a moment later (it says Updating… at the top meanwhile). Its code stays on your phone between updates, and the charts load only when you open a page with one." },
+    { b: "Paying in early", t: " — a share paid into the joint account up to 2 weeks before payday now counts for that payday, for when pay comes early at Christmas. Until payday it shows as set aside for next month, not as money to spare." },
+    { b: "No doubled calendar events", t: " — paydays and renewals can't go into the Vaulted calendar twice any more, and the doubles already there are cleared up.", owner: true },
+  ] },
   { v: "1.40.0", date: "7 Dec 2026", items: [
     { b: "Calendar", t: " — a new section on Home with the next two weeks from your Google Calendar, and the next thing on its tile. Add reminders that repeat weekly, fortnightly, monthly or yearly. Set it up in Diag → Calendar.", owner: true },
     { b: "Vaulted calendar", t: " — Vaulted makes a calendar in your Google account with your reminders, paydays, policy renewals, the MOT and car tax, each with a reminder the evening before.", owner: true },
@@ -1461,15 +1513,15 @@ function CollapsibleChart({title,data,dataKey,color}) {
       </button>
       {open&&(
         <div style={{padding:"12px",background:"#111520"}}>
-          <ResponsiveContainer width="100%" height={130}>
-            <BarChart data={data} margin={{top:8,right:12,left:0,bottom:0}}>
-              <CartesianGrid strokeDasharray="3 3" stroke="#1e2535"/>
-              <XAxis dataKey="month" tick={{fill:SUBTEXT,fontSize:11}} tickLine={false} interval={chartEvery(data.length)} tickFormatter={chartMonth}/>
-              <YAxis tick={{fill:SUBTEXT,fontSize:11}} tickLine={false} tickFormatter={v=>"£"+v}/>
-              <Tooltip contentStyle={{background:"#1a1f2e",border:"1px solid #2a3050",borderRadius:6,color:"#e8eaf0",fontSize:12.5}} formatter={v=>fmt(v)}/>
-              <Bar dataKey={dataKey} fill={color} radius={[2,2,0,0]}/>
-            </BarChart>
-          </ResponsiveContainer>
+          <ChartBox height={130}>{R=>(<R.ResponsiveContainer width="100%" height={130}>
+            <R.BarChart data={data} margin={{top:8,right:12,left:0,bottom:0}}>
+              <R.CartesianGrid strokeDasharray="3 3" stroke="#1e2535"/>
+              <R.XAxis dataKey="month" tick={{fill:SUBTEXT,fontSize:11}} tickLine={false} interval={chartEvery(data.length)} tickFormatter={chartMonth}/>
+              <R.YAxis tick={{fill:SUBTEXT,fontSize:11}} tickLine={false} tickFormatter={v=>"£"+v}/>
+              <R.Tooltip contentStyle={{background:"#1a1f2e",border:"1px solid #2a3050",borderRadius:6,color:"#e8eaf0",fontSize:12.5}} formatter={v=>fmt(v)}/>
+              <R.Bar dataKey={dataKey} fill={color} radius={[2,2,0,0]}/>
+            </R.BarChart>
+          </R.ResponsiveContainer>)}</ChartBox>
         </div>
       )}
     </div>
@@ -1804,7 +1856,7 @@ function payInMonth(now, seen) {
   if (both(s0)) pd = next;
   else if (!s0 || !s0.fresh) { if (today > last) pd = next; }
   else if (now.getTime() - last.getTime() > 8 * DAY_MS) pd = next;
-  // Both paid in early for the next payday (from 3 days before it).
+  // Both paid in early for the next payday (from 2 weeks before it).
   if (pd === next && both(seen(next))) pd = getPayday(next.getFullYear(), next.getMonth() + 1);
   const fund = new Date(pd.getFullYear(), pd.getMonth() + 1, 1);
   const s = seen(pd);
@@ -1932,7 +1984,9 @@ function paidFromPot(txns) {
 // already shows it) stay in what's left. A bill with no payee yet, or a one-off from the Budget,
 // counts until a payment of the same amount leaves its account this pay month.
 // pay (Glyn's phone): {jointId, glyn, hollie (pence paid in since payday), want: {glyn, hollie}}.
-function budgetLeft({ accounts, bills, sched = [], match, txns = [], myId = null, pay = null, now = new Date() }) {
+// early: {jointId, glyn, hollie (pence already in for the coming payday), month}: next month's money,
+// set aside rather than counted as spare (v1.40.1).
+function budgetLeft({ accounts, bills, sched = [], match, txns = [], myId = null, pay = null, early = null, now = new Date() }) {
   const { start, next, st } = match.cyc;
   const fundMk = fundMonthKey(start);   // the Budget month this pay month's wage pays for
   const [fy, fm] = fundMk.split("-").map(Number);
@@ -1996,12 +2050,16 @@ function budgetLeft({ accounts, bills, sched = [], match, txns = [], myId = null
     const dueTotal = due.reduce((s, d) => s + d.amount, 0);
     const toCome = pay && a.account_id === pay.jointId ? come : [];
     const comeTotal = toCome.reduce((s, c) => s + c.amount, 0);
+    const aside = early && a.account_id === early.jointId
+      ? [["you", early.glyn], ["Hollie", early.hollie]].filter(([, v]) => Number(v) > 0).map(([who, amount]) => ({ who, amount: Number(amount) })) : [];
+    const asideTotal = aside.reduce((s, c) => s + c.amount, 0);
     const balance = Number(a.balance) || 0;
     // Through what's due in date order, shares to come counted first: the first payment it won't cover.
-    let run = balance + comeTotal, shortAt = null;
+    let run = balance + comeTotal - asideTotal, shortAt = null;
     for (const d of due) { run -= d.amount; if (run < 0 && !shortAt) shortAt = d; }
     return { id: a.account_id, type: a.type, label: BANK_LABEL[a.type], balance, due, dueTotal, come: toCome, comeTotal,
-      left: balance + comeTotal - dueTotal, shortAt, unlisted, taken };
+      aside, asideTotal, asideMonth: aside.length ? early.month : null,
+      left: balance + comeTotal - asideTotal - dueTotal, shortAt, unlisted, taken };
   });
 }
 // ── Monzo Flex (v1.32.0) ──────────────────────────────────────────────────────
@@ -2481,12 +2539,17 @@ function overdraftStatus(txns, account, mk, now = new Date()) {
   }
   return { state: "due", date: pd, od: true };
 }
-// The payday transfers into the joint account: everything of £100 or more from each of you,
-// from 3 days before payday to a week after. With `want` (each share, pence), a smaller transfer
-// that makes up some or all of what a share is still short counts too ("+50p to top it up"), until
-// 3 days before the next payday; smaller ones for anything else don't.
+// The payday transfers into the joint account: everything of £100 or more from each of you, from
+// 2 weeks before payday (JOINT_EARLY_DAYS, v1.40.1: pay comes early at Christmas) to a week after,
+// though never before the last payday's week after has ended, so no transfer counts for two paydays.
+// With `want` (each share, pence), a smaller transfer that makes up some or all of what a share is
+// still short counts too ("+50p to top it up"), from 3 days before payday until 3 days before the
+// next one; smaller ones for anything else don't.
+const JOINT_EARLY_DAYS = 14;
 function paydayTransfers(txns, jointId, payday, now = new Date(), want = null) {
-  const from = payday.getTime() - 3 * DAY_MS, to = Math.min(now.getTime(), payday.getTime() + 8 * DAY_MS);
+  const prev = getPayday(payday.getFullYear(), payday.getMonth() - 1);
+  const from = Math.max(payday.getTime() - JOINT_EARLY_DAYS * DAY_MS, prev.getTime() + 8 * DAY_MS + 1);
+  const smallFrom = payday.getTime() - 3 * DAY_MS, to = Math.min(now.getTime(), payday.getTime() + 8 * DAY_MS);
   const next = getPayday(payday.getFullYear(), payday.getMonth() + 1);
   const topTo = Math.min(now.getTime(), next.getTime() - 3 * DAY_MS);
   const out = { glyn: 0, hollie: 0, when: {} };
@@ -2496,9 +2559,9 @@ function paydayTransfers(txns, jointId, payday, now = new Date(), want = null) {
     const ms = txWhen(t).getTime();
     const n = String(t.counterparty || t.description || "").trim().toLowerCase();
     const k = /^glyn\b/.test(n) ? "glyn" : /^hollie\b/.test(n) ? "hollie" : null;
-    if (!k || ms < from) continue;
-    if (Number(t.amount) >= 10000) { if (ms <= to) { out[k] += Number(t.amount); out.when[k] = txWhen(t); } }
-    else if (want && ms <= topTo) small.push({ k, amount: Number(t.amount), ms });
+    if (!k) continue;
+    if (Number(t.amount) >= 10000) { if (ms >= from && ms <= to) { out[k] += Number(t.amount); out.when[k] = txWhen(t); } }
+    else if (want && ms >= smallFrom && ms <= topTo) small.push({ k, amount: Number(t.amount), ms });
   }
   // Top-ups, oldest first: each that fits in what that share is still short (1p either way).
   for (const s of small.sort((a, b) => a.ms - b.ms))
@@ -2612,7 +2675,8 @@ function LoginScreen({ onLogin }) {
   );
 }
 
-function SyncIndicator({ onClick, label }) {
+// updating: showing the copy saved on this phone while the launch's live read runs (v1.40.1).
+function SyncIndicator({ onClick, label, updating = false }) {
   const [pending, setPending] = useState(0);
   const [online, setOnline] = useState(navigator.onLine);
   const [dbErr, setDbErr] = useState(lastDbError);
@@ -2635,9 +2699,9 @@ function SyncIndicator({ onClick, label }) {
     };
   }, []);
 
-  const color = (!online || dbErr) ? "#ff4a6a" : pending > 0 ? "#ffb84a" : "#00c88c";
-  const title = dbErr ? "Sync error -- see Diagnostics" : !online ? "Offline" : pending > 0 ? `Saving ${pending}...` : "Synced";
-  const word = dbErr ? "Sync error" : !online ? "Offline" : pending > 0 ? "Saving…" : "Synced";
+  const color = (!online || dbErr) ? "#ff4a6a" : pending > 0 ? "#ffb84a" : updating ? "#4a9eff" : "#00c88c";
+  const title = dbErr ? "Sync error -- see Diagnostics" : !online ? "Offline" : pending > 0 ? `Saving ${pending}...` : updating ? "Updating..." : "Synced";
+  const word = dbErr ? "Sync error" : !online ? "Offline" : pending > 0 ? "Saving…" : updating ? "Updating…" : "Synced";
 
   return (
     <div onClick={onClick} title={title} style={{display:"flex",alignItems:"center",gap:6,cursor:"pointer",padding:"6px",margin:"-6px"}}>
@@ -3328,13 +3392,16 @@ function MoneySummary({ left, payday, onPayday, stats }) {
       {rows.filter(r => r.comeTotal > 0).map(r => (
         <div key={"c" + r.id} data-come="1" style={small}>+ {fmt(pounds(r.comeTotal))} from {r.come.map(c => c.who).join(" and ")}, not in yet{rows.length > 1 ? " (" + r.label + ")" : ""}</div>
       ))}
+      {rows.filter(r => r.asideTotal > 0).map(r => (
+        <div key={"a" + r.id} data-aside="1" style={small}>− {fmt(pounds(r.asideTotal))} set aside for {r.asideMonth ? r.asideMonth.toLocaleDateString("en-GB", { month: "long" }) : "next month"} ({r.aside.map(c => c.who).join(" and ")} paid in early){rows.length > 1 ? " (" + r.label + ")" : ""}</div>
+      ))}
       {main && <button onClick={() => { haptic(); setOpen(o => !o); }} aria-expanded={open} style={{ display: "block", background: "none", border: "none", padding: "8px 0 0", margin: 0, color: "#4a9eff", fontSize: 13, cursor: "pointer", fontFamily: "inherit", textAlign: "left" }}>
         {open ? "▾" : "▸"} {n ? `${n} Budget payment${n === 1 ? "" : "s"} still to go` : "Nothing in your Budget left to go out before payday"}
       </button>}
       {open && rows.map(r => (
         <div key={"d" + r.id} style={{ marginTop: 6 }}>
           {rows.length > 1 && <div style={{ fontSize: 12, color: SUBTEXT, fontWeight: 700, textTransform: "uppercase", letterSpacing: 0.5, margin: "6px 0 2px" }}>{r.label}</div>}
-          <div style={small}>{fmtS(pounds(r.balance))} now − {fmt(pounds(r.dueTotal))} still to go</div>
+          <div style={small}>{fmtS(pounds(r.balance))} now − {fmt(pounds(r.dueTotal))} still to go{r.asideTotal > 0 ? " − " + fmt(pounds(r.asideTotal)) + " set aside" : ""}</div>
           {r.unlisted > 0 && <div data-unlisted="1" style={small}>{fmt(pounds(r.unlisted))} already taken that Monzo hasn't listed yet{r.taken.length ? " (" + r.taken.map(d => d.name).join(", ") + ")" : ""}, so not counted again</div>}
           {r.due.map(d => (
             <div key={d.key} style={{ display: "flex", justifyContent: "space-between", gap: 8, fontSize: 13, padding: "3px 0" }}>
@@ -5364,39 +5431,39 @@ function EnergyPage({ user, mfa, onEnterCode, isOwner }) {
   const liveChart = (list, height) => livePoints.length < 2
     ? <div style={{ ...small, padding: "6px 0" }}>The live graph fills in while this page is open.</div>
     : (
-      <ResponsiveContainer width="100%" height={height}>
-        <LineChart data={livePoints} margin={{ top: 6, right: 4, left: 0, bottom: 0 }}>
-          <CartesianGrid stroke="#1e2535" vertical={false}/>
-          <XAxis dataKey="t" type="number" domain={[nowMs - ENERGY_TRAIL_MS, nowMs]} ticks={[nowMs - ENERGY_TRAIL_MS, nowMs - ENERGY_TRAIL_MS / 2, nowMs]}
+      <ChartBox height={height}>{R=>(<R.ResponsiveContainer width="100%" height={height}>
+        <R.LineChart data={livePoints} margin={{ top: 6, right: 4, left: 0, bottom: 0 }}>
+          <R.CartesianGrid stroke="#1e2535" vertical={false}/>
+          <R.XAxis dataKey="t" type="number" domain={[nowMs - ENERGY_TRAIL_MS, nowMs]} ticks={[nowMs - ENERGY_TRAIL_MS, nowMs - ENERGY_TRAIL_MS / 2, nowMs]}
             tickFormatter={t => (nowMs - t < 30000 ? "now" : Math.round((nowMs - t) / 60000) + " min ago")} {...axis}/>
-          <YAxis tickFormatter={w => (w >= 1000 ? (w / 1000).toFixed(1) + "k" : Math.round(w))} width={40} {...axis}/>
-          <Tooltip {...tip} cursor={{ stroke: "#2a3050" }} labelFormatter={t => new Date(t).toLocaleTimeString("en-GB")} formatter={(v, id) => [wattsText(Number(v) || 0), nameOf(id)]}/>
-          {list.map(id => <Line key={id} dataKey={id} stroke={colourOf(id)} strokeWidth={2} dot={false} isAnimationActive={false} connectNulls/>)}
-        </LineChart>
-      </ResponsiveContainer>
+          <R.YAxis tickFormatter={w => (w >= 1000 ? (w / 1000).toFixed(1) + "k" : Math.round(w))} width={40} {...axis}/>
+          <R.Tooltip {...tip} cursor={{ stroke: "#2a3050" }} labelFormatter={t => new Date(t).toLocaleTimeString("en-GB")} formatter={(v, id) => [wattsText(Number(v) || 0), nameOf(id)]}/>
+          {list.map(id => <R.Line key={id} dataKey={id} stroke={colourOf(id)} strokeWidth={2} dot={false} isAnimationActive={false} connectNulls/>)}
+        </R.LineChart>
+      </R.ResponsiveContainer>)}</ChartBox>
     );
   const hourChart = (list, height) => (
-    <ResponsiveContainer width="100%" height={height}>
-      <BarChart data={hourData} margin={{ top: 6, right: 4, left: 0, bottom: 0 }}>
-        <CartesianGrid stroke="#1e2535" vertical={false}/>
-        <XAxis dataKey="label" interval={5} {...axis}/>
-        <YAxis tickFormatter={kTick} width={40} {...axis}/>
-        <Tooltip {...tip} cursor={{ fill: "rgba(74,158,255,0.08)" }} formatter={(v, id) => [kwhText(Number(v) || 0), nameOf(id)]}/>
-        {list.map(id => <Bar key={id} dataKey={id} stackId="a" fill={colourOf(id)} isAnimationActive={false}/>)}
-      </BarChart>
-    </ResponsiveContainer>
+    <ChartBox height={height}>{R=>(<R.ResponsiveContainer width="100%" height={height}>
+      <R.BarChart data={hourData} margin={{ top: 6, right: 4, left: 0, bottom: 0 }}>
+        <R.CartesianGrid stroke="#1e2535" vertical={false}/>
+        <R.XAxis dataKey="label" interval={5} {...axis}/>
+        <R.YAxis tickFormatter={kTick} width={40} {...axis}/>
+        <R.Tooltip {...tip} cursor={{ fill: "rgba(74,158,255,0.08)" }} formatter={(v, id) => [kwhText(Number(v) || 0), nameOf(id)]}/>
+        {list.map(id => <R.Bar key={id} dataKey={id} stackId="a" fill={colourOf(id)} isAnimationActive={false}/>)}
+      </R.BarChart>
+    </R.ResponsiveContainer>)}</ChartBox>
   );
   const daysChart = (list, rest, height) => (
-    <ResponsiveContainer width="100%" height={height}>
-      <BarChart data={dayData} margin={{ top: 6, right: 4, left: 0, bottom: 0 }}>
-        <CartesianGrid stroke="#1e2535" vertical={false}/>
-        <XAxis dataKey="label" interval={6} {...axis}/>
-        <YAxis tickFormatter={kTick} width={40} {...axis}/>
-        <Tooltip {...tip} cursor={{ fill: "rgba(74,158,255,0.08)" }} labelFormatter={(l, p) => (p && p[0] ? energyDayLabel(p[0].payload.day) : l)} formatter={(v, id) => [kwhText(Number(v) || 0), nameOf(id)]}/>
-        {list.map(id => <Bar key={id} dataKey={id} stackId="a" fill={colourOf(id)} isAnimationActive={false}/>)}
-        {rest && <Bar dataKey="rest" stackId="a" fill={ENERGY_REST} isAnimationActive={false}/>}
-      </BarChart>
-    </ResponsiveContainer>
+    <ChartBox height={height}>{R=>(<R.ResponsiveContainer width="100%" height={height}>
+      <R.BarChart data={dayData} margin={{ top: 6, right: 4, left: 0, bottom: 0 }}>
+        <R.CartesianGrid stroke="#1e2535" vertical={false}/>
+        <R.XAxis dataKey="label" interval={6} {...axis}/>
+        <R.YAxis tickFormatter={kTick} width={40} {...axis}/>
+        <R.Tooltip {...tip} cursor={{ fill: "rgba(74,158,255,0.08)" }} labelFormatter={(l, p) => (p && p[0] ? energyDayLabel(p[0].payload.day) : l)} formatter={(v, id) => [kwhText(Number(v) || 0), nameOf(id)]}/>
+        {list.map(id => <R.Bar key={id} dataKey={id} stackId="a" fill={colourOf(id)} isAnimationActive={false}/>)}
+        {rest && <R.Bar dataKey="rest" stackId="a" fill={ENERGY_REST} isAnimationActive={false}/>}
+      </R.BarChart>
+    </R.ResponsiveContainer>)}</ChartBox>
   );
 
   const usageRows = (from, to) => (
@@ -5647,15 +5714,15 @@ function EnergyPage({ user, mfa, onEnterCode, isOwner }) {
             {gasFull.length > 1 && (
               <div style={card}>
                 <div style={hdr}>Last 30 days</div>
-                <ResponsiveContainer width="100%" height={170}>
-                  <BarChart data={gasData} margin={{ top: 6, right: 4, left: 0, bottom: 0 }}>
-                    <CartesianGrid stroke="#1e2535" vertical={false}/>
-                    <XAxis dataKey="label" interval={6} {...axis}/>
-                    <YAxis tickFormatter={kTick} width={40} {...axis}/>
-                    <Tooltip {...tip} cursor={{ fill: "rgba(255,159,67,0.08)" }} labelFormatter={(l, p) => (p && p[0] ? energyDayLabel(p[0].payload.day) : l)} formatter={v => [kwhText(Number(v) || 0) + (gasRate ? " · " + gasMoney(Number(v) || 0) : ""), "Gas"]}/>
-                    <Bar dataKey="gas" fill="#ff9f43" isAnimationActive={false}/>
-                  </BarChart>
-                </ResponsiveContainer>
+                <ChartBox height={170}>{R=>(<R.ResponsiveContainer width="100%" height={170}>
+                  <R.BarChart data={gasData} margin={{ top: 6, right: 4, left: 0, bottom: 0 }}>
+                    <R.CartesianGrid stroke="#1e2535" vertical={false}/>
+                    <R.XAxis dataKey="label" interval={6} {...axis}/>
+                    <R.YAxis tickFormatter={kTick} width={40} {...axis}/>
+                    <R.Tooltip {...tip} cursor={{ fill: "rgba(255,159,67,0.08)" }} labelFormatter={(l, p) => (p && p[0] ? energyDayLabel(p[0].payload.day) : l)} formatter={v => [kwhText(Number(v) || 0) + (gasRate ? " · " + gasMoney(Number(v) || 0) : ""), "Gas"]}/>
+                    <R.Bar dataKey="gas" fill="#ff9f43" isAnimationActive={false}/>
+                  </R.BarChart>
+                </R.ResponsiveContainer>)}</ChartBox>
               </div>
             )}
             {!gasRate && (
@@ -8090,9 +8157,14 @@ export default function App() {
   const takePolicyOpen=useCallback(()=>setPolicyOpenReq(null),[]);
   const [isOwner,setIsOwner]=useState(true);   // false = partner (Hollie): restricted view
   const [roleKnown,setRoleKnown]=useState(false);   // isOwner is right (it's true until the role loads)
-  const [user,setUser]=useState(null);
-  const [authLoading,setAuthLoading]=useState(true);
+  // A launch with this login's data saved on the phone opens straight on it (v1.40.1): the saved
+  // sign-in gives the user and two-step level without waiting on the session check.
+  const boot=useRef(undefined);
+  if(boot.current===undefined){const s=savedSignIn();boot.current=s&&readBoot(s.user.id)?s:null;}
+  const [user,setUser]=useState(()=>boot.current?boot.current.user:null);
+  const [authLoading,setAuthLoading]=useState(()=>!boot.current);
   const [dataLoading,setDataLoading]=useState(true);   // cleared once the first load finishes
+  const [bootShown,setBootShown]=useState(false);      // showing the saved data while that load runs
   const [history,setHistory]=useState([]);
   const [sharedBills,setSharedBills]=useState([]);
   const [glynBills,setGlynBills]=useState([]);
@@ -8217,11 +8289,13 @@ export default function App() {
     const keepUser = (next) => setUser(prev => (prev && next && prev.id === next.id) ? prev : (next || null));
     supabase.auth.getSession().then(({ data: { session } }) => {
       bootSignedIn.current = !!session;   // already signed in = not a new install (What's new)
+      if (!session) clearBoot();          // no sign-in after all: the saved data goes too
       keepUser(session?.user);
       setAuthLoading(false);
       checkExpiry(session);
     });
     const { data: { subscription } } = supabase.auth.onAuthStateChange((event, session) => {
+      if (event === "SIGNED_OUT") clearBoot();
       keepUser(session?.user);
       checkExpiry(session);
     });
@@ -8236,17 +8310,29 @@ export default function App() {
   // -- Two-step and bank (Monzo) ---------------------------------------------
   // mfa.need = two-step is on for this login but this phone hasn't had a code yet (a new phone,
   // or after signing out). "Not now" opens the app with bank details hidden.
-  const [mfa,setMfa]=useState({checked:false,level:null,hasFactor:false,factorId:null,need:false,skipped:false});
+  // A launch with saved data starts from the saved sign-in's two-step level, so it opens straight away.
+  const [mfa,setMfa]=useState(()=>{
+    const b=boot.current;
+    return b?{checked:true,level:b.level,hasFactor:b.hasFactor,factorId:b.factorId,need:b.hasFactor&&b.level!=="aal2",skipped:false}
+      :{checked:false,level:null,hasFactor:false,factorId:null,need:false,skipped:false};
+  });
+  // What this phone knows goes on screen first, so the app doesn't wait on the server (v1.40.1); then
+  // it's asked fresh from the server, in case two-step was turned on from another phone.
   const checkMfa=useCallback(async()=>{
-    let level=null,hasFactor=false,factorId=null;
+    let level=null,hasFactor=false;
     try{
       const a=await supabase.auth.mfa.getAuthenticatorAssuranceLevel();
       if(a&&a.data){level=a.data.currentLevel;hasFactor=a.data.nextLevel==="aal2";}
-      // Asked fresh from the server, in case two-step was turned on from another phone.
-      const f=await Promise.race([supabase.auth.mfa.listFactors(),new Promise(r=>setTimeout(()=>r(null),4000))]);
-      if(f&&f.data&&!f.error){const v=f.data.totp||[];hasFactor=v.length>0;factorId=v[0]?v[0].id:null;}
     }catch(e){}
-    setMfa(m=>({checked:true,level,hasFactor,factorId,need:hasFactor&&level!=="aal2"&&!m.skipped,skipped:m.skipped}));
+    const put=(has,id)=>setMfa(m=>{
+      const next={checked:true,level,hasFactor:has,factorId:id===undefined?m.factorId:id,need:has&&level!=="aal2"&&!m.skipped,skipped:m.skipped};
+      return Object.keys(next).every(k=>next[k]===m[k])?m:next;
+    });
+    put(hasFactor);
+    try{
+      const f=await Promise.race([supabase.auth.mfa.listFactors(),new Promise(r=>setTimeout(()=>r(null),4000))]);
+      if(f&&f.data&&!f.error){const v=f.data.totp||[];put(v.length>0,v[0]?v[0].id:null);}
+    }catch(e){}
   },[]);
   const [bank,setBank]=useState({accounts:[],pots:[],txns:[],potHist:[],link:null});
   const bankSyncAt=useRef(0);
@@ -8563,10 +8649,12 @@ export default function App() {
     if(!user||!isOwner||!roleKnown||dataLoading||!calHome||!calHome.linked||calHome.status!=="ok"||calPushing.current)return;
     const sent=calPushItems({policies:policyList,carHome,today:localISO()});
     const h=calHash(sent);
+    // v: one push straight after v1.40.1 arrives, so the server clears out the doubled events then.
     const last=load(SK.calPush,null);
-    if(last&&last.h===h&&Date.now()-(Number(last.at)||0)<20*3600000)return;
+    if(last&&last.h===h&&last.v===2&&Date.now()-(Number(last.at)||0)<20*3600000)return;
     calPushing.current=true;
-    calCall("push",sent).then(r=>{if(r&&r.status==="ok"&&!r.error)save(SK.calPush,{h,at:Date.now()});}).finally(()=>{calPushing.current=false;});
+    // busy: another tab or phone is pushing right now (v1.40.1), so this one tries again next time.
+    calCall("push",sent).then(r=>{if(r&&r.status==="ok"&&!r.error&&!r.busy)save(SK.calPush,{h,at:Date.now(),v:2});}).finally(()=>{calPushing.current=false;});
   },[user,isOwner,roleKnown,dataLoading,calHome,policyList,carHome,paydays]);
   const [carSeen,setCarSeen]=useState(()=>{const v=load(SK.carSeen,[]);return Array.isArray(v)?v:[];});
 
@@ -8616,8 +8704,76 @@ export default function App() {
   const accReadyRef = useRef(false);
   const accWrites = useRef(0);
 
-  // The first load shows the loading screen; refreshes (pull down, or coming back
-  // to the app) update in place without it.
+  // Puts what a load read on screen. live: it came from the server just now. Otherwise it's the copy
+  // saved on this phone at the last load (a launch, v1.40.1), which is only shown: saving the pay-period
+  // rollover, the timesheet reset and tidy, accReady (imports) and sharedOk/personalOk (the Monzo and
+  // Move writes) only follow a live read.
+  const applyLoaded = (r, { live, accSeq = 0 }) => {
+    const { payslips, sBills, gBills, lLogs, lSettings, mTs, discs, scens, appSettings, role, ss, st, gf, sc, accData } = r;
+    // A null from any fetch means it failed: keep what's on screen, never blank it.
+    if (role) { setIsOwner(role === "owner"); setRoleKnown(true); }
+    if (payslips) setHistory(sortH(payslips));
+    if (sBills) { setSharedBills(sBills.map(mapSharedBillRow)); if (live) sharedOk.current = true; }
+    if (gBills) { setGlynBills(gBills.map(mapGlynBillRow)); if (live) personalOk.current = true; }
+    if (lLogs) setLeaveLogs(lLogs);
+    if (lSettings) setLeaveSettings(lSettings);
+    if (mTs) setMonthlyTs(mTs);
+    if (discs) setDiscrepancies(discs);
+    if (scens) setScenarios(scens);
+    if (appSettings) {
+      if (appSettings.calc_inputs) {
+        const rolled = applyPeriodRollover(appSettings.calc_inputs);
+        setCi(rolled);
+        // New pay period detected: persist the reset so it sticks across reloads.
+        if (live && rolled !== appSettings.calc_inputs) db.saveAppSettings(user.id, { calc_inputs: rolled });
+      }
+      setTierOverride(parseTierOverride(appSettings.tier_override));
+      if (Array.isArray(appSettings.cards)) setCards(appSettings.cards);
+      if (appSettings.notes) setNotes(appSettings.notes);
+      if (appSettings.dismissed_discrepancies) setDismissedDiscs(appSettings.dismissed_discrepancies);
+      const cd = appSettings.cats_data || {};
+      if (cd.cats) setCats(cd.cats);
+      if (cd.billCats) setBillCats(cd.billCats);
+      if (cd.glynCats) setGlynCats(cd.glynCats);
+      if (cd.glynBillCats) setGlynBillCats(cd.glynBillCats);
+      if (cd.billTags) setBillTags(cd.billTags);
+      if (cd.glynBillTags) setGlynBillTags(cd.glynBillTags);
+    }
+    if (ss) applySharedSettings(ss);
+    else if (ss === null) { setMoveMissing(false); setMovePlan(p => p || {}); }   // no row yet
+    if (st) setSettlements(st);
+    if (gf) setGifts(gf);
+    if (sc) setScheduledBills(sc);
+
+    // Timesheet hours: start afresh in a new pay period, otherwise keep only this
+    // period's days and feed their hours to the Pay Calc. Not if this phone saved hours
+    // while this was loading: what's on screen is newer than what was read.
+    if (accData !== undefined) {
+      if (accData && accData.data && accWrites.current === accSeq) {
+        if (shouldResetTimesheet(accData.lastUpload)) {
+          const empty = {otHrs:0,weekendOtHrs:0,weeks:[],days:[],lastUpload:null};
+          accumulatedRef.current = empty;
+          setAccumulated(empty);
+          setTsLastUpload(null);
+          if (live) db.saveAccumulator(user.id, empty, null);
+          setCMany({ otHrs:0, weekendOtHrs:0, holidayHrs:0, stdHrs:getCurrentMonthHours() });
+        } else {
+          const t = currentPeriodTotals(accData.data.days);
+          const cleaned = { ...accData.data, days: t.days, otHrs: t.otHrs, weekendOtHrs: t.weekendOtHrs };
+          accumulatedRef.current = cleaned;
+          setAccumulated(cleaned);
+          setTsLastUpload(accData.lastUpload);
+          setCMany({ otHrs: t.otHrs, weekendOtHrs: t.weekendOtHrs, holidayHrs: t.holidayHrs });
+          // Persist the cleaned accumulator so a previous period's days don't linger.
+          if (live && t.days.length !== (accData.data.days || []).length) db.saveAccumulator(user.id, cleaned, accData.lastUpload);
+        }
+      }
+      // Read (or nothing saved yet): timesheets can import now (a live read only).
+      if (live) { accReadyRef.current = true; setAccReady(true); }
+    }
+  };
+  // The first load shows the loading screen (or the saved copy, on a launch); refreshes (pull down,
+  // or coming back to the app) update in place without it. Each one saves what it read for next time.
   const loadAllData = async ({ silent = false } = {}) => {
     if (!user) return;
     if (!silent) setDataLoading(true);
@@ -8632,69 +8788,9 @@ export default function App() {
         db.getSettlements(), db.getGifts(), db.getScheduledBills(),
         db.getAccumulator(user.id),
       ]);
-      // A null from any fetch means it failed: keep what's on screen, never blank it.
-      if (role) { setIsOwner(role === "owner"); setRoleKnown(true); }
-      if (payslips) setHistory(sortH(payslips));
-      if (sBills) { setSharedBills(sBills.map(mapSharedBillRow)); sharedOk.current = true; }
-      if (gBills) { setGlynBills(gBills.map(mapGlynBillRow)); personalOk.current = true; }
-      if (lLogs) setLeaveLogs(lLogs);
-      if (lSettings) setLeaveSettings(lSettings);
-      if (mTs) setMonthlyTs(mTs);
-      if (discs) setDiscrepancies(discs);
-      if (scens) setScenarios(scens);
-      if (appSettings) {
-        if (appSettings.calc_inputs) {
-          const rolled = applyPeriodRollover(appSettings.calc_inputs);
-          setCi(rolled);
-          // New pay period detected: persist the reset so it sticks across reloads.
-          if (rolled !== appSettings.calc_inputs) db.saveAppSettings(user.id, { calc_inputs: rolled });
-        }
-        setTierOverride(parseTierOverride(appSettings.tier_override));
-        if (Array.isArray(appSettings.cards)) setCards(appSettings.cards);
-        if (appSettings.notes) setNotes(appSettings.notes);
-        if (appSettings.dismissed_discrepancies) setDismissedDiscs(appSettings.dismissed_discrepancies);
-        const cd = appSettings.cats_data || {};
-        if (cd.cats) setCats(cd.cats);
-        if (cd.billCats) setBillCats(cd.billCats);
-        if (cd.glynCats) setGlynCats(cd.glynCats);
-        if (cd.glynBillCats) setGlynBillCats(cd.glynBillCats);
-        if (cd.billTags) setBillTags(cd.billTags);
-        if (cd.glynBillTags) setGlynBillTags(cd.glynBillTags);
-      }
-      if (ss) applySharedSettings(ss);
-      else if (ss === null) { setMoveMissing(false); setMovePlan(p => p || {}); }   // no row yet
-      if (st) setSettlements(st);
-      if (gf) setGifts(gf);
-      if (sc) setScheduledBills(sc);
-
-      // Timesheet hours: start afresh in a new pay period, otherwise keep only this
-      // period's days and feed their hours to the Pay Calc. Not if this phone saved hours
-      // while this was loading: what's on screen is newer than what was read.
-      if (accData !== undefined) {
-        if (accData && accData.data && accWrites.current === accSeq) {
-          if (shouldResetTimesheet(accData.lastUpload)) {
-            const empty = {otHrs:0,weekendOtHrs:0,weeks:[],days:[],lastUpload:null};
-            accumulatedRef.current = empty;
-            setAccumulated(empty);
-            setTsLastUpload(null);
-            db.saveAccumulator(user.id, empty, null);
-            setCMany({ otHrs:0, weekendOtHrs:0, holidayHrs:0, stdHrs:getCurrentMonthHours() });
-          } else {
-            const t = currentPeriodTotals(accData.data.days);
-            const cleaned = { ...accData.data, days: t.days, otHrs: t.otHrs, weekendOtHrs: t.weekendOtHrs };
-            accumulatedRef.current = cleaned;
-            setAccumulated(cleaned);
-            setTsLastUpload(accData.lastUpload);
-            setCMany({ otHrs: t.otHrs, weekendOtHrs: t.weekendOtHrs, holidayHrs: t.holidayHrs });
-            // Persist the cleaned accumulator so a previous period's days don't linger.
-            if (t.days.length !== (accData.data.days || []).length) db.saveAccumulator(user.id, cleaned, accData.lastUpload);
-          }
-        }
-        // Read (or nothing saved yet): timesheets can import now.
-        accReadyRef.current = true;
-        setAccReady(true);
-      }
-
+      const read = { payslips, sBills, gBills, lLogs, lSettings, mTs, discs, scens, appSettings, role, ss, st, gf, sc, accData };
+      applyLoaded(read, { live: true, accSeq });
+      writeBoot(user.id, read);
       if (silent && loadBankRef.current) loadBankRef.current();
       if (!silent) await requestAndSaveNotifPerm();
     } catch(e) { console.error("Data load error:", e); }
@@ -8702,6 +8798,14 @@ export default function App() {
   };
   const loadRef = useRef(null);
   loadRef.current = loadAllData;
+  // A launch with this login's data saved on the phone (v1.40.1): it's on screen before the first paint,
+  // while the full load runs and replaces it.
+  React.useLayoutEffect(() => {
+    const b = boot.current;
+    const d = b && user && user.id === b.user.id ? readBoot(b.user.id) : null;
+    if (!d) return;
+    try { applyLoaded(d, { live: false }); setBootShown(true); } catch (e) { console.error("Saved data:", e); }
+  }, []);
   // Quiet refresh, always using the latest state.
   const refreshAll = useCallback(() => { setPolicyTick(t => t + 1); return loadRef.current ? loadRef.current({ silent: true }) : Promise.resolve(); }, []);
 
@@ -8709,7 +8813,7 @@ export default function App() {
   React.useEffect(() => {
     accReadyRef.current = false;
     setAccReady(false);
-    if (!user) return;
+    if (!user) { setBootShown(false); return; }
     loadRef.current({ silent: false });
   }, [user]);
 
@@ -8895,6 +8999,7 @@ export default function App() {
       } catch(e) {}
     }
     await supabase.auth.signOut();
+    clearBoot();   // the data saved for launching goes with the sign-in
     setUser(null); setHistory([]);
   };
 
@@ -10811,13 +10916,16 @@ const calcTimesheetTotals = days => {
     const nm=it=>String(it.key||"").startsWith("g:")?"Glyn's bill":it.name;
     const left=jr?{next:localISO(bankLeft.next),balance:jr.balance,dueTotal:jr.dueTotal,left:jr.left,comeTotal:jr.comeTotal,
       come:jr.come.map(c=>({who:c.who==="you"?"Glyn":c.who,amount:c.amount})),unlisted:jr.unlisted||0,taken:jr.taken.map(nm),
+      ...(jr.asideTotal>0?{asideTotal:jr.asideTotal,aside:jr.aside.map(c=>({who:c.who==="you"?"Glyn":c.who,amount:c.amount})),asideMonth:localISO(jr.asideMonth)}:{}),
       due:jr.due.map(d=>({n:nm(d),a:d.amount,d:d.due?localISO(d.due):null,...(d.late?{l:1}:{}),...(d.pot?{p:d.pot}:{})})),
       short:jr.shortAt?{n:nm(jr.shortAt),a:jr.shortAt.amount,d:jr.shortAt.due?localISO(jr.shortAt.due):null}:null}:null;
     // joint: who's paid into the joint account this payday, against the shares; pots: the joint pots.
     const joint=jointPay?{payday:localISO(jointPay.payday),month:localISO(jointPay.month),glyn:jointPay.glyn,hollie:jointPay.hollie,
       want:jointPay.want,late:jointPay.late?1:0}:null;
-    // ahead: from a week before payday, who's paid in for the coming one so far (v1.30.0).
-    const ahead=jointAheadPay?{payday:localISO(jointAheadPay.payday),glyn:jointAheadPay.glyn,hollie:jointAheadPay.hollie}:null;
+    // ahead: from a week before payday, who's paid in for the coming one so far (v1.30.0); earlier
+    // too once someone has paid in early for it (v1.40.1).
+    const nextIn=jointAheadPay||jointEarly;
+    const ahead=nextIn?{payday:localISO(nextIn.payday),glyn:nextIn.glyn,hollie:nextIn.hollie}:null;
     const pots=jointPots?jointPots.map(p=>({n:p.name,b:p.balance})):null;
     const body={v:1,by:user.id,mk:bankMatch.mk,ticks,house:hp.length?{total:hp.reduce((s,p)=>s+(Number(p.balance)||0),0),n:hp.length}:null,
       pay:ownPay?ownPay.pay:null,left,joint,ahead,pots};
@@ -10889,13 +10997,23 @@ const calcTimesheetTotals = days => {
     const tr=paydayTransfers(bank.txns,jointPay.jointId,pd,new Date(nowTick),want);
     return {jointId:jointPay.jointId,payday:pd,month,glyn:tr.glyn,hollie:tr.hollie,want,late:false,ahead:true};
   })();
+  // Shares already in for the coming payday, from 2 weeks before it (v1.40.1: Hollie's December pay
+  // comes on the 18th): next month's money, so What's really left sets it aside rather than counting
+  // it as spare, and the share cards show it's in.
+  const jointEarly=(()=>{
+    if(!jointPay)return null;
+    const pd=jointNext.cyc.next;
+    const {month,want}=jointWant(pd);
+    const tr=paydayTransfers(bank.txns,jointPay.jointId,pd,new Date(nowTick),want);
+    return tr.glyn>0||tr.hollie>0?{jointId:jointPay.jointId,payday:pd,month,glyn:tr.glyn,hollie:tr.hollie,want}:null;
+  })();
   // What's really left in each account before payday: the balance less the Budget bills still to
   // go out of it, plus any share not in the joint account yet.
   const bankLeft=(()=>{
     if(!bank.accounts.length||!bankMatch||!bankMatch.cyc)return null;
     const rows=budgetLeft({accounts:bank.accounts,
       bills:[...sharedBills.map(b=>({ref:"s:"+b.id,b,shared:true})),...glynBills.map(b=>({ref:"g:"+b.id,b,shared:false}))],
-      sched:scheduledBills,match:bankMatch,txns:bank.txns,myId,pay:jointPay,now:new Date(nowTick)});
+      sched:scheduledBills,match:bankMatch,txns:bank.txns,myId,pay:jointPay,early:jointEarly,now:new Date(nowTick)});
     const updated=bank.accounts.reduce((m,a)=>!m||(a.updated_at&&a.updated_at>m)?a.updated_at:m,null);
     return {rows,next:bankMatch.cyc.next,updated};
   })();
@@ -10908,6 +11026,7 @@ const calcTimesheetTotals = days => {
     if(!(next.getTime()>nowTick))return null;
     const row={id:"joint",type:"uk_retail_joint",label:BANK_LABEL.uk_retail_joint,balance:L.balance,dueTotal:L.dueTotal,left:L.left,
       comeTotal:L.comeTotal||0,come:(L.come||[]).map(c=>({...c,who:c.who==="Hollie"?"you":c.who})),unlisted:L.unlisted||0,
+      asideTotal:L.asideTotal||0,aside:(L.aside||[]).map(c=>({...c,who:c.who==="Hollie"?"you":c.who})),asideMonth:L.asideMonth?new Date(L.asideMonth+"T00:00:00"):null,
       taken:(L.taken||[]).map(n=>({name:n})),
       shortAt:L.short?{name:L.short.n,amount:L.short.a,due:L.short.d?new Date(L.short.d+"T12:00:00"):null}:null,
       due:(L.due||[]).map((d,i)=>({key:"j"+i,name:d.n,amount:d.a,due:d.d?new Date(d.d+"T12:00:00"):null,late:!!d.l,pot:d.p||null}))};
@@ -10941,7 +11060,7 @@ const calcTimesheetTotals = days => {
     const t=shareTarget(jointNext,cur,me);
     const {month,want}=jointWant(t.pd);
     if(!(want[me]>0))return null;
-    const early=t.owe?null:isOwner?jointAheadPay:(S&&S.ahead&&S.ahead.payday===localISO(t.pd)?S.ahead:null);
+    const early=t.owe?null:isOwner?(jointAheadPay||jointEarly):(S&&S.ahead&&S.ahead.payday===localISO(t.pd)?S.ahead:null);
     return {...t,month,want:want[me],got:early?Number(early[me])||0:0};
   })();
 
@@ -11039,7 +11158,7 @@ const calcTimesheetTotals = days => {
   }
 
   // Data loading - show skeleton matching dashboard shape
-  if (dataLoading || !mfa.checked) {
+  if ((dataLoading && !bootShown) || !mfa.checked) {
     const skBox = { background:"#141824", borderRadius:12, border:"1px solid #1e2535", animation:"pulse 1.5s ease-in-out infinite" };
     return (
       <div style={{minHeight:"100vh",background:"#0d0f14",color:"#e8eaf0",fontFamily:"'DM Sans','Segoe UI',sans-serif",paddingBottom:80}}>
@@ -11144,7 +11263,8 @@ const calcTimesheetTotals = days => {
       L.push("", "What's really left until payday (the Monzo balance less the Budget payments still to go out):");
       left.rows.forEach(r => {
         L.push("- " + r.label + ": " + gbp(pounds(r.left)) + " left (balance " + gbp(pounds(r.balance)) + ", " + gbp(pounds(r.dueTotal)) + " still to go"
-          + (r.comeTotal > 0 ? "; " + gbp(pounds(r.comeTotal)) + " expected from " + r.come.map(c => c.who).join(" and ") : "") + ")");
+          + (r.comeTotal > 0 ? "; " + gbp(pounds(r.comeTotal)) + " expected from " + r.come.map(c => c.who).join(" and ") : "")
+          + (r.asideTotal > 0 ? "; " + gbp(pounds(r.asideTotal)) + " already paid in early by " + r.aside.map(c => c.who).join(" and ") + " for next month, set aside" : "") + ")");
         r.due.forEach(d => L.push("  - " + (d.due ? day(d.due) : "no date") + ": " + d.name + " " + gbp(pounds(d.amount))));
       });
     } else L.push("", "Monzo balances aren't available on this phone right now.");
@@ -11252,7 +11372,7 @@ const calcTimesheetTotals = days => {
             </div>
           )}
           <div style={{display:"flex",alignItems:"center",gap:10,flexShrink:0}}>
-            <SyncIndicator label={tab==="Home"} onClick={()=>goTab("Diag")}/>
+            <SyncIndicator label={tab==="Home"} updating={dataLoading&&bootShown} onClick={()=>goTab("Diag")}/>
             <button aria-label="Ask Vaulted" onClick={openChat} style={{width:44,height:44,borderRadius:12,background:"#141824",border:"1px solid #1e2535",display:"flex",alignItems:"center",justifyContent:"center",cursor:"pointer",padding:0}}>
               <LineIcon d={ICON.chat}/>
             </button>
@@ -12402,15 +12522,15 @@ const calcTimesheetTotals = days => {
                       }}>{r}</button>
                     ))}
                   </div>
-                  <ResponsiveContainer width="100%" height={160}>
-                    <LineChart data={chartData} margin={{top:8,right:12,left:0,bottom:0}}>
-                      <CartesianGrid strokeDasharray="3 3" stroke="#1e2535"/>
-                      <XAxis dataKey="month" tick={{fill:SUBTEXT,fontSize:11}} tickLine={false} interval={chartEvery(chartData.length)} tickFormatter={chartMonth}/>
-                      <YAxis tick={{fill:SUBTEXT,fontSize:11}} tickLine={false} tickFormatter={v=>"£"+v}/>
-                      <Tooltip contentStyle={{background:"#1a1f2e",border:"1px solid #2a3050",borderRadius:6,color:"#e8eaf0",fontSize:12.5}} formatter={v=>fmt(v)}/>
-                      <Line type="monotone" dataKey="net" stroke="#4a9eff" strokeWidth={2} dot={false} name="Net Pay"/>
-                    </LineChart>
-                  </ResponsiveContainer>
+                  <ChartBox height={160}>{R=>(<R.ResponsiveContainer width="100%" height={160}>
+                    <R.LineChart data={chartData} margin={{top:8,right:12,left:0,bottom:0}}>
+                      <R.CartesianGrid strokeDasharray="3 3" stroke="#1e2535"/>
+                      <R.XAxis dataKey="month" tick={{fill:SUBTEXT,fontSize:11}} tickLine={false} interval={chartEvery(chartData.length)} tickFormatter={chartMonth}/>
+                      <R.YAxis tick={{fill:SUBTEXT,fontSize:11}} tickLine={false} tickFormatter={v=>"£"+v}/>
+                      <R.Tooltip contentStyle={{background:"#1a1f2e",border:"1px solid #2a3050",borderRadius:6,color:"#e8eaf0",fontSize:12.5}} formatter={v=>fmt(v)}/>
+                      <R.Line type="monotone" dataKey="net" stroke="#4a9eff" strokeWidth={2} dot={false} name="Net Pay"/>
+                    </R.LineChart>
+                  </R.ResponsiveContainer>)}</ChartBox>
                 </div>
               )}
             </div>
