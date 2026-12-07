@@ -384,6 +384,8 @@ const SK = {
   spotifyNotice:"vaulted_spotify_notice",// Home: the "sign in to Spotify again soon" reminder hidden for this sign-in
   carHome:      "vaulted_car_home",      // Car: the last car_home answer, so Home's tile and the page show straight away
   carSeen:      "vaulted_car_seen",      // Home: car alerts hidden on this phone (each comes back when it changes)
+  calHome:      "vaulted_cal_home",      // Calendar: the last cal_home answer, so Home's tile and the page show straight away
+  calPush:      "vaulted_cal_push",      // Calendar: what this phone last sent to the Vaulted calendar, and when
   // Below kept for backward compat - falls back to defaults if missing
   collapsed:    "vaulted_cat_collapsed", // which category cards are folded (device-local)
   billSort:     "vaulted_bill_sort",      // how bills are ordered inside a category
@@ -974,7 +976,7 @@ function parseTierOverride(v) {
   if (typeof v === "object" && Number.isInteger(v.tierIdx)) return v.period === getCurrentPayPeriodKey() ? v.tierIdx : null;
   return null;
 }
-const APP_VERSION = "1.39.1";
+const APP_VERSION = "1.40.0";
 // What's new: after an update, a note of what's changed shows once on each phone (every version
 // since it was last opened; not on a new install), and again from Diag → App & Status.
 // Add an entry, newest first, with every update you'd notice. Each point is {b: bold start, t: the rest}.
@@ -983,6 +985,13 @@ const newsFor = (notes, isOwner) => notes
   .map(n => ({ ...n, items: n.items.filter(it => (!it.owner || isOwner) && (!it.partner || !isOwner)) }))
   .filter(n => n.items.length);
 const WHATS_NEW = [
+  { v: "1.40.0", date: "7 Dec 2026", items: [
+    { b: "Calendar", t: " — a new section on Home with the next two weeks from your Google Calendar, and the next thing on its tile. Add reminders that repeat weekly, fortnightly, monthly or yearly. Set it up in Diag → Calendar.", owner: true },
+    { b: "Vaulted calendar", t: " — Vaulted makes a calendar in your Google account with your reminders, paydays, policy renewals, the MOT and car tax, each with a reminder the evening before.", owner: true },
+    { b: "Live car updates", t: " — once Smartcar's webhook is set up in Diag → Car, the car reports in within minutes of each drive, not once a day.", owner: true },
+    { b: "Car settings", t: " — the connection, tank size, fuel station and DVLA have moved to Diag → Car, so the Car page is just the car.", owner: true },
+    { b: "Faster car updates", t: " — the Car page can now update within minutes of each drive.", partner: true },
+  ] },
   { v: "1.39.1", date: "6 Dec 2026", items: [
     { b: "Tidier Car page", t: " — most of the explaining text has gone, and the list of fill-ups stays closed until you tap it." },
   ] },
@@ -1234,9 +1243,9 @@ function verCmp(a, b) {
 // Home has the sections: Finance (its pages are tabs inside it; it opens on Overview), then Policies,
 // Energy, Gifts and Move, which open straight to their page. Diag is the ⚙️ at the top of every page.
 // Spotify (v1.36.0) is Glyn's only: never in Hollie's lists, and only shown once his role has loaded.
-// Car (v1.38.0) is both of theirs: it's a shared car.
+// Car (v1.38.0) is both of theirs: it's a shared car. Calendar (v1.40.0) is Glyn's only, like Spotify.
 const FINANCE_TABS = ["Overview","Budget","Pay Calc","Settle Up","Timesheet","Payslips"];
-const SECTION_TABS = ["Policies","Energy","Car","Gifts","Move","Spotify"];
+const SECTION_TABS = ["Calendar","Policies","Energy","Car","Gifts","Move","Spotify"];
 // Hollie's Finance tabs and sections, and every page she can open.
 const PARTNER_FINANCE_TABS = ["Overview","Budget","Pay Calc","Settle Up","Cards"];   // Cards: Hollie's only (v1.35.0)
 const PARTNER_SECTION_TABS = ["Energy","Car","Gifts","Move"];
@@ -3123,6 +3132,7 @@ const ICON = {
   card: "M3 5h18a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2z M1 10h22 M5 15h4",
   music: "M9 18V5l12-2v13 M3 18a3 3 0 1 0 6 0a3 3 0 1 0-6 0z M15 16a3 3 0 1 0 6 0a3 3 0 1 0-6 0z",
   car: "M19 17h2c.6 0 1-.4 1-1v-3c0-.9-.7-1.7-1.5-1.9C18.7 10.6 16 10 16 10s-1.3-1.4-2.2-2.3c-.5-.4-1.1-.7-1.8-.7H5c-.6 0-1.1.4-1.4.9l-1.4 2.9A3.7 3.7 0 0 0 2 12v4c0 .6.4 1 1 1h2 M9 17h6 M5 17a2 2 0 1 0 4 0a2 2 0 1 0-4 0z M15 17a2 2 0 1 0 4 0a2 2 0 1 0-4 0z",
+  calendar: "M8 2v4 M16 2v4 M5 4h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2z M3 10h18 M8 14h.01 M12 14h.01 M16 14h.01 M8 18h.01 M12 18h.01",
 };
 function LineIcon({ d, size = 20, color = SUBTEXT, width = 1.9 }) {
   return (
@@ -3140,6 +3150,7 @@ const SECTION_LOOK = {
   Move:     { icon: ICON.home,   color: "#00c88c", tint: "rgba(0,200,140,0.14)" },
   Spotify:  { icon: ICON.music,  color: "#1ed760", tint: "rgba(30,215,96,0.14)" },
   Car:      { icon: ICON.car,    color: "#ff8c4a", tint: "rgba(255,140,74,0.14)" },
+  Calendar: { icon: ICON.calendar, color: "#4ad0e0", tint: "rgba(74,208,224,0.14)" },
 };
 // Finance's pages, as tabs under the top bar (two rows when the hidden ones are shown).
 function FinanceTabs({ tabs, tab, onGo }) {
@@ -3257,7 +3268,7 @@ function SectionTiles({ tiles, onGo }) {
     <div data-sections="1" style={{ display: "grid", gridTemplateColumns: "repeat(2, minmax(0, 1fr))", gap: 10, marginBottom: 12 }}>
       {tiles.map((s, i) => {
         const look = SECTION_LOOK[s.t] || SECTION_LOOK.Policies;
-        const wide = tiles.length % 2 === 1 && i === tiles.length - 1;
+        const wide = tiles.length % 2 === 1 && i === 0;   // an odd one out goes full width at the top (Calendar, v1.40.0)
         return (
           <button key={s.t} onClick={() => onGo(s.t)} style={{
             gridColumn: wide ? "1 / -1" : "auto", minWidth: 0, minHeight: wide ? 64 : 76, background: "#141824", border: "1px solid #1e2535",
@@ -6498,6 +6509,7 @@ const CAR_ERR = {
   busy: "Smartcar asked Vaulted to slow down. Try again in a minute.",
   limit: "Smartcar's monthly allowance for the car is used up. Readings start again next month.",
   reauth: "Smartcar has lost access to the car. Connect it again.",
+  bad_amt: "That doesn't look like the Application Management Token. Copy it again from the app's Configuration page in Smartcar.",
   bad_reg: "That number plate doesn't look right.",
   bad_dvla_key: "That DVLA API key doesn't look right. Copy it again from DVLA's email.",
   dvla_key: "DVLA didn't accept that API key.",
@@ -6841,31 +6853,17 @@ function carAlerts(h, { now = Date.now(), today = localISO(), isOwner = false, p
   return out.sort((a, b) => rank(a) - rank(b));
 }
 
-function CarPage({ user, mfa, isOwner, onEnterCode, reloadTick, returned, onReturnTaken }) {
-  const twoStep = mfa.level === "aal2";
+function CarPage({ isOwner, reloadTick, onSettings }) {
   const [state, setState] = useState("loading");     // loading | ready | missing | error
   const [home, setHome] = useState(() => { const v = load(SK.carHome, null); return v && typeof v === "object" && !Array.isArray(v) ? v : null; });
   const [hist, setHist] = useState(null);            // car_history rows
   const [status, setStatus] = useState(null);        // from the car function: the setup, no secrets
-  const [busy, setBusy] = useState(null);
-  const [note, setNote] = useState(null);            // {ok, text, where}
-  const [keys, setKeys] = useState({ app: "", id: "", secret: "", open: false });
-  const [dvlaForm, setDvlaForm] = useState({ reg: "", key: "", open: false });
-  const [prefs, setPrefs] = useState(null);          // {price, tank} while the fuel price is being changed
-  const [signingIn, setSigningIn] = useState(false);
-  const [sure, setSure] = useState(false);           // Disconnect tapped once
-  const [copied, setCopied] = useState(false);
+  const [note, setNote] = useState(null);            // {ok, text}
   const [checking, setChecking] = useState(false);   // asking Smartcar and DVLA for anything newer
   const [showMore, setShowMore] = useState(false);   // the costs' working
-  const [ffKeys, setFfKeys] = useState({ id: "", secret: "", open: false });   // Fuel Finder's keys (v1.38.1)
-  const [ffQuery, setFfQuery] = useState("SA72");
-  const [ffList, setFfList] = useState(null);        // stations found for ffQuery
-  const [ffSure, setFfSure] = useState(false);       // Stop using tapped once
   const [fillsOpen, setFillsOpen] = useState(false); // the Car pot's fill-ups, closed until tapped (v1.39.1)
-  const signRef = useRef("");
   const retries = useRef(0);
   const today = localISO();
-  const say = (ok, text, where) => setNote({ ok, text, where });
 
   const loadHome = useCallback(async () => {
     const { data, error } = await jwtRetry(() => supabase.rpc("car_home"));
@@ -6899,7 +6897,7 @@ function CarPage({ user, mfa, isOwner, onEnterCode, reloadTick, returned, onRetu
     const rs = await Promise.all(jobs);
     setChecking(false);
     const bad = rs.find(r => r && r.problem);
-    if (bad) say(false, bad.problem, "top");
+    if (bad) setNote({ ok: false, text: bad.problem });
     if (rs.some(r => r && !r.fresh && !r.error)) await Promise.all([loadHome(), loadHist(), loadStatus()]);
   }, [loadHome, loadHist, loadStatus]);
   useEffect(() => { loadPage(); }, [loadPage]);
@@ -6912,177 +6910,16 @@ function CarPage({ user, mfa, isOwner, onEnterCode, reloadTick, returned, onRetu
   // Pull to refresh.
   const firstTick = useRef(reloadTick);
   useEffect(() => { if (reloadTick !== firstTick.current) loadPage(); }, [reloadTick, loadPage]);
-
-  // Back from Smartcar in this window (pop-ups blocked).
-  useEffect(() => {
-    if (!returned) return;
-    onReturnTaken();
-    if (returned === "linked") { say(true, "The car's connected.", "top"); loadPage(); }
-    else say(false, CAR_RETURN[returned] || CAR_RETURN.error, "connect");
-  }, [returned, onReturnTaken, loadPage]);
-  // Smartcar is open in another tab: watch for the car to be connected, and look for it on Smartcar when
-  // this tab comes back (in case Smartcar ended on its own page).
-  useEffect(() => {
-    if (!signingIn) return;
-    let stop = false, running = false, timer = null, tries = 0;
-    const tick = async find => {
-      if (stop || running) return;
-      running = true; clearTimeout(timer);
-      let st;
-      try { st = await carCall(find ? "find" : "status"); } finally { running = false; }
-      if (stop) return;
-      tries++;
-      const done = find ? !!(st && st.linked)
-        : !!(st && !st.error && st.linked && st.status === "ok" && ((st.linkedAt || "") + (st.lastPoll || "")) !== signRef.current);
-      if (done) { setSigningIn(false); haptic("success"); say(true, "The car's connected.", "top"); loadPage(); return; }
-      if (tries >= 200) { setSigningIn(false); say(false, "Connecting didn't finish. Tap Connect the car to try again.", "connect"); return; }
-      timer = setTimeout(() => tick(false), 3000);
-    };
-    tick(false);
-    const onVis = () => { if (!document.hidden) tick(true); };
-    document.addEventListener("visibilitychange", onVis);
-    return () => { stop = true; clearTimeout(timer); document.removeEventListener("visibilitychange", onVis); };
-  }, [signingIn, loadPage]);
-
-  // ── Actions ──
-  const saveKeys = async () => {
-    if (busy) return;
-    haptic(); setNote(null); setBusy("keys");
-    const r = await carCall("config", { appId: keys.app.trim(), clientId: keys.id.trim(), clientSecret: keys.secret.trim() });
-    setBusy(null);
-    if (r.error) { say(false, carErrText(r.error), "connect"); return; }
-    haptic("success");
-    setKeys({ app: "", id: "", secret: "", open: false });
-    say(true, "Keys saved. Now tap Connect the car.", "connect");
-    await loadStatus();
-  };
-  const connect = async () => {
-    if (busy) return;
-    haptic(); setNote(null); setBusy("link");
-    const r = await carCall("link");
-    setBusy(null);
-    if (!r.url) { say(false, carErrText(r.error), "connect"); return; }
-    signRef.current = ((status && status.linkedAt) || "") + ((status && status.lastPoll) || "");
-    const w = window.open(r.url, "_blank");
-    if (w) { try { w.opener = null; } catch (e) {} setSigningIn(true); return; }
-    window.location.href = r.url;   // pop-ups blocked: connect in this window instead
-  };
-  const findCar = async () => {
-    if (busy) return;
-    haptic(); setNote(null); setBusy("find");
-    const r = await carCall("find");
-    setBusy(null);
-    if (r.linked) { setSigningIn(false); haptic("success"); say(true, "Found it. The car's connected.", "top"); loadPage(); return; }
-    say(false, r.problem || (r.error ? carErrText(r.error) : "Smartcar hasn't got a car for Vaulted yet. Tap Connect the car first."), "connect");
-  };
-  const disconnect = async () => {
-    if (!sure) { haptic(); setSure(true); return; }
-    haptic(); setSure(false); setBusy("unlink");
-    const r = await carCall("unlink");
-    setBusy(null);
-    if (r.error) { say(false, carErrText(r.error), "connection"); return; }
-    say(true, "Disconnected. The readings so far are kept.", "connect");
-    await Promise.all([loadStatus(), loadHome()]);
-  };
-  const saveDvla = async () => {
-    if (busy) return;
-    haptic(); setNote(null); setBusy("dvla");
-    const r = await carCall("dvla", { reg: dvlaForm.reg, key: dvlaForm.key.trim() });
-    setBusy(null);
-    if (r.error) { say(false, r.problem || carErrText(r.error), "dvla"); return; }
-    haptic("success");
-    setDvlaForm({ reg: "", key: "", open: false });
-    say(true, "Checked with DVLA. It'll check again every day.", "dvla");
-    await Promise.all([loadStatus(), loadHome()]);
-  };
-  const savePrefs = async () => {
-    if (busy || !prefs) return;
-    // With a Fuel Finder station, its price stays; otherwise the price typed (142.9 in pence, or 1.429 in pounds).
-    let price = home && Number(home.fuel_price) > 0 ? Number(home.fuel_price) : null;
-    if (!(home && home.fuel_finder)) {
-      const priceTxt = String(prefs.price == null ? "" : prefs.price).trim();
-      const raw = parseFloat(priceTxt.replace(/[£p\s]/gi, ""));
-      price = priceTxt === "" ? null : Number.isFinite(raw) ? (raw > 10 ? raw / 100 : raw) : NaN;
-      if (price != null && !(price >= 0.5 && price <= 3.5)) { say(false, "Type the price for a litre, like 142.9p.", "fuel"); return; }
-    }
-    const tankTxt = String(prefs.tank == null ? "" : prefs.tank).trim();
-    const tank = tankTxt === "" ? null : parseFloat(tankTxt);
-    if (tank != null && !(tank >= 20 && tank <= 150)) { say(false, "Type the tank size in litres, like 54, or leave it empty.", "fuel"); return; }
-    haptic(); setBusy("prefs");
-    const { error } = await supabase.rpc("car_set_prefs", { p_price: price == null ? null : Math.round(price * 1000) / 1000, p_tank: tank });
-    setBusy(null);
-    if (error) { say(false, isNetworkError(error) ? CAR_ERR.network : CAR_ERR.server, "fuel"); return; }
-    haptic("success"); setPrefs(null); setNote(null);
-    await loadHome();
-  };
-  // Fuel Finder (v1.38.1): the keys, then the station.
-  const saveFfKeys = async () => {
-    if (busy) return;
-    haptic(); setNote(null); setBusy("ffkeys");
-    const r = await carCall("fuel_config", { clientId: ffKeys.id.trim(), clientSecret: ffKeys.secret.trim() });
-    setBusy(null);
-    if (r.error) { say(false, carErrText(r.error), "ff"); return; }
-    haptic("success");
-    setFfKeys({ id: "", secret: "", open: false });
-    say(true, "Fuel Finder's connected. Now find your station.", "ff");
-    await loadStatus();
-  };
-  const findStations = async () => {
-    if (busy) return;
-    haptic(); setNote(null); setFfList(null); setBusy("ffind");
-    const r = await carCall("fuel_find", { postcode: ffQuery });
-    setBusy(null);
-    if (r.error) { say(false, r.problem || carErrText(r.error), "ff"); return; }
-    const list = Array.isArray(r.stations) ? r.stations : [];
-    setFfList(list);
-    if (!list.length) say(false, "No stations found for " + ffQuery.trim().toUpperCase() + ". Try just the first part of the postcode.", "ff");
-  };
-  const pickStation = async x => {
-    if (busy) return;
-    haptic(); setNote(null); setBusy("fpick");
-    const r = await carCall("fuel_pick", { node: x.node, name: x.name, brand: x.brand, postcode: x.postcode, fuel: "E10" });
-    setBusy(null);
-    if (r.error && !r.picked) { say(false, r.problem || carErrText(r.error), "ff"); return; }
-    haptic("success"); setFfList(null);
-    say(r.price != null, r.price != null ? "Using " + carTitle(x.name) + ": " + Number(r.price).toFixed(1) + "p a litre for unleaded." : (r.problem || "Picked. Fuel Finder hasn't got a price for it yet, so Vaulted will keep checking."), "ff");
-    await Promise.all([loadStatus(), loadHome()]);
-  };
-  const forgetStation = async () => {
-    if (!ffSure) { haptic(); setFfSure(true); return; }
-    haptic(); setFfSure(false); setBusy("fforget");
-    const r = await carCall("fuel_forget");
-    setBusy(null);
-    if (r.error) { say(false, carErrText(r.error), "ff"); return; }
-    say(true, "Stopped. The last price stays until you change it.", "ff");
-    await Promise.all([loadStatus(), loadHome()]);
-  };
-  const copyRedirect = async () => {
-    haptic();
-    try { await navigator.clipboard.writeText(status.redirect); setCopied(true); setTimeout(() => setCopied(false), 2000); } catch (e) {}
-  };
+  const settings = () => { haptic(); if (onSettings) onSettings(); };
 
   // ── Styles (as Energy) ──
   const card = { background: "#141824", borderRadius: 12, border: "1px solid #1e2535", padding: "13px 14px", marginBottom: 10 };
   const hdr = { fontSize: 11.5, color: SUBTEXT, fontWeight: 700, letterSpacing: 1, textTransform: "uppercase", marginBottom: 6 };
   const small = { fontSize: 13, color: SUBTEXT, lineHeight: 1.5 };
-  const mini = { background: "#1e2535", border: "1px solid #2a3050", borderRadius: 7, color: "#8ec5ff", fontSize: 12.5, fontWeight: 700, padding: "7px 11px", cursor: "pointer", whiteSpace: "nowrap", flexShrink: 0, fontFamily: "inherit" };
   const bigBtn = { background: "#1a3a5a", border: "1px solid #2a5a8a", borderRadius: 10, color: "#8ec5ff", fontSize: 15, fontWeight: 700, padding: "13px", cursor: "pointer", fontFamily: "inherit" };
   const carBtn = { ...bigBtn, background: CAR_TINT, border: "1px solid rgba(255,140,74,0.5)", color: CAR_COLOR };
-  const inp = { width: "100%", boxSizing: "border-box", background: "#0d1117", border: "1px solid #2a3050", borderRadius: 8, color: "#e8eaf0", fontSize: 15, padding: "12px 14px", marginBottom: 10, fontFamily: "inherit" };
-  const linkBtn = { background: "transparent", border: "none", color: "#8ec5ff", fontSize: 13.5, fontWeight: 700, padding: "10px 0 2px", cursor: "pointer", fontFamily: "inherit" };
+  const linkBtn = { background: "transparent", border: "none", color: "#8ec5ff", fontSize: 13.5, fontWeight: 700, padding: "10px 0 2px", cursor: "pointer", fontFamily: "inherit", textAlign: "left" };
   const rowS = { display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, padding: "8px 0", borderBottom: "1px solid #1a1f2e", fontSize: 14.5 };
-  const noteFor = where => note && note.where === where
-    ? <div style={{ fontSize: 13.5, color: note.ok ? "#00c88c" : "#ff6b8a", margin: "8px 0 2px", lineHeight: 1.5 }}>{note.text}</div> : null;
-  const codeBtn = <button onClick={() => { haptic(); onEnterCode(); }} style={mini}>Enter code</button>;
-  const keysOk = !!(keys.app.trim() && keys.id.trim() && keys.secret.trim());
-  const keyInputs = <>
-    <input value={keys.app} onChange={e => { const v = e.target.value; setKeys(k => ({ ...k, app: v })); }} placeholder="Application ID" autoCapitalize="none" autoCorrect="off" spellCheck={false} autoComplete="off" style={inp}/>
-    <input value={keys.id} onChange={e => { const v = e.target.value; setKeys(k => ({ ...k, id: v })); }} placeholder="Client ID" autoCapitalize="none" autoCorrect="off" spellCheck={false} autoComplete="off" style={inp}/>
-    <input value={keys.secret} onChange={e => { const v = e.target.value; setKeys(k => ({ ...k, secret: v })); }} placeholder="Client secret" autoCapitalize="none" autoCorrect="off" spellCheck={false} autoComplete="off" style={inp}/>
-    <button onClick={saveKeys} disabled={!!busy || !keysOk} style={{ ...bigBtn, width: "100%", opacity: busy === "keys" || !keysOk ? 0.6 : 1 }}>{busy === "keys" ? "Checking…" : "Save keys"}</button>
-  </>;
-  const needCode = what => <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, marginBottom: 8 }}>
-    <span style={small}>{mfa.hasFactor ? "Enter your two-step code to " + what + "." : "Two-step sign-in is needed: turn it on in Diag → Bank & two-step."}</span>{mfa.hasFactor && codeBtn}</div>;
 
   if (state !== "ready") {
     const box = (body, extra) => <div style={{ ...card, textAlign: "center", padding: "22px 14px", lineHeight: 1.55 }}><div style={{ marginBottom: 8, display: "flex", justifyContent: "center" }}><LineIcon d={ICON.car} size={28} color={CAR_COLOR}/></div>{body}{extra}</div>;
@@ -7095,7 +6932,6 @@ function CarPage({ user, mfa, isOwner, onEnterCode, reloadTick, returned, onRetu
   // ── What there is to show ──
   const h = home || {};
   const st = status || {};
-  const configured = !!st.configured;
   const linked = !!h.linked || !!st.linked;
   const reauth = linked && (h.status === "reauth" || st.status === "reauth");
   const l = h.latest || null;
@@ -7123,17 +6959,15 @@ function CarPage({ user, mfa, isOwner, onEnterCode, reloadTick, returned, onRetu
   const tyreAt = (r, c) => (l && l.tyres ? l.tyres.find(t => t.r === r && t.c === c) : null);
   const hasDiag = !!(l && (l.alerts || l.dtc_count != null || (l.tyres && l.tyres.length)));   // the car sends warnings at all
   const hasHealth = !!(l && ((l.tyres && l.tyres.length) || l.oil_pct != null || l.lv_pct != null || l.lv_status || warns.length || hasDiag));
-  const ff = h.fuel_finder || null;                  // the station whose price is used (Fuel Finder)
-  const ffSt = st.fuel || {};
-  const ffName = ff && ff.station ? carTitle(ff.station.name || ff.station.brand || "the station") : null;
   const mapsUrl = l && l.lat != null && l.lng != null ? "https://www.google.com/maps/search/?api=1&query=" + l.lat + "," + l.lng : null;
   const sinceText = w => (!w ? "" : w.days >= 29.5 ? "Last 30 days" : "Since " + new Date(w.since).toLocaleDateString("en-GB", { day: "numeric", month: "short" }));
+  const problem = linked && !reauth ? st.problem || h.problem || null : null;
 
   return (
     <div style={{ overflowX: "hidden" }}>
-      {note && note.where === "top" && <div style={{ ...card, borderColor: note.ok ? "#1a4030" : "#5a1a2a", color: note.ok ? "#00c88c" : "#ff6b8a", fontSize: 13.5, fontWeight: 600 }}>{note.text}</div>}
+      {note && <div style={{ ...card, borderColor: note.ok ? "#1a4030" : "#5a1a2a", color: note.ok ? "#00c88c" : "#ff6b8a", fontSize: 13.5, fontWeight: 600 }}>{note.text}</div>}
 
-      {/* ── Connect: the Smartcar app's keys, then Connect (or again, when Smartcar's lost access) ── */}
+      {/* ── Not connected (or Smartcar's lost access): the setup's in Diag → Car (v1.40.0) ── */}
       {(!linked || reauth) && (
         <div style={{ ...card, borderColor: reauth ? "#ffb84a" : "#1e2535" }}>
           <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 8 }}>
@@ -7142,38 +6976,10 @@ function CarPage({ user, mfa, isOwner, onEnterCode, reloadTick, returned, onRetu
           </div>
           {!isOwner ? (
             <div style={small}>{reauth ? "Smartcar has lost access to the car. Glyn can connect it again from his phone." : "See the mileage, fuel, where it's parked and more once Glyn connects the car from his phone."}</div>
-          ) : reauth ? (
-            <div style={{ ...small, marginBottom: 10 }}>Smartcar has lost access to the car, so new readings aren't coming in. Connect it again with your Kia login.</div>
-          ) : !configured ? <>
-            <div style={{ ...small, marginBottom: 8 }}>Vaulted reads the car through Smartcar (free for one car). First:</div>
-            <div style={{ ...small, marginBottom: 6 }}>1. Sign up at <b style={{ color: "#e8eaf0" }}>dashboard.smartcar.com</b> and make an app.</div>
-            <div style={{ ...small, marginBottom: 6 }}>2. In its Configuration, add this redirect URI:</div>
-            <div style={{ display: "flex", gap: 8, alignItems: "center", marginBottom: 8 }}>
-              <div style={{ flex: 1, minWidth: 0, background: "#0d1117", border: "1px solid #2a3050", borderRadius: 8, padding: "9px 10px", fontSize: 12, color: "#e8eaf0", wordBreak: "break-all", lineHeight: 1.4 }}>{st.redirect || "…"}</div>
-              <button onClick={copyRedirect} disabled={!st.redirect} style={mini}>{copied ? "Copied" : "Copy"}</button>
-            </div>
-            <div style={{ ...small, marginBottom: 6 }}>3. Under Vehicle access, tick everything it lets you read: odometer, fuel, location, locks, tyres, oil, 12V battery and diagnostics.</div>
-            <div style={{ ...small, marginBottom: 10 }}>4. Copy the <b style={{ color: "#e8eaf0" }}>Application ID</b> from the app's Configuration, and the <b style={{ color: "#e8eaf0" }}>Client ID</b> and <b style={{ color: "#e8eaf0" }}>Client secret</b> from API Credentials, into the boxes below.</div>
-          </> : (
-            <div style={{ ...small, marginBottom: 10 }}>The Smartcar keys are saved. Tap Connect the car, pick Kia and sign in with your Kia login.</div>
-          )}
-          {isOwner && (!configured || keys.open) && (
-            !twoStep ? needCode("add the keys") : <>
-              {keyInputs}
-              <div style={{ ...small, marginTop: 8 }}>The keys are kept on Vaulted's server, not on this phone.</div>
-            </>
-          )}
-          {isOwner && configured && !keys.open && (
-            !twoStep ? needCode("connect the car") : <>
-              <button onClick={connect} disabled={!!busy || signingIn} style={{ ...carBtn, width: "100%", opacity: busy === "link" ? 0.6 : 1 }}>{signingIn ? "Waiting for Smartcar…" : busy === "link" ? "Opening Smartcar…" : reauth ? "Connect again" : "Connect the car"}</button>
-              {signingIn && <div style={{ ...small, marginTop: 8 }}>Pick Kia, sign in and agree in the Smartcar tab, then come back here. <button onClick={() => setSigningIn(false)} style={{ ...mini, marginLeft: 6 }}>Stop</button></div>}
-              <div style={{ display: "flex", gap: 14, flexWrap: "wrap" }}>
-                <button onClick={findCar} disabled={!!busy} style={linkBtn}>{busy === "find" ? "Looking…" : "Find my car"}</button>
-                {!reauth && <button onClick={() => { haptic(); setKeys(k => ({ ...k, open: true })); }} style={{ ...linkBtn, color: SUBTEXT, fontWeight: 600 }}>Change keys</button>}
-              </div>
-            </>
-          )}
-          {noteFor("connect")}
+          ) : <>
+            <div style={{ ...small, marginBottom: 10 }}>{reauth ? "Smartcar has lost access to the car, so new readings aren't coming in." : "See the mileage, fuel, where it's parked and more."}</div>
+            <button onClick={settings} style={{ ...carBtn, width: "100%" }}>{reauth ? "Connect again in Car settings" : "Set up in Car settings"}</button>
+          </>}
         </div>
       )}
 
@@ -7184,6 +6990,7 @@ function CarPage({ user, mfa, isOwner, onEnterCode, reloadTick, returned, onRetu
           <span style={{ flex: 1, minWidth: 0 }}>
             <span style={{ display: "block", fontSize: 16, fontWeight: 800, color: "#e8eaf0" }}>{name}{year ? " · " + year : ""}{h.reg ? <span style={{ fontSize: 13, fontWeight: 700, color: "#ffd84a", marginLeft: 8 }}>{h.reg}</span> : null}</span>
             <span style={{ display: "block", fontSize: 12.5, color: SUBTEXT, marginTop: 2 }}>{checking ? "Checking for anything newer…" : h.latest_at ? "Reported in " + agoText(h.latest_at) : "Waiting for the car to report in"}</span>
+            {problem && <span style={{ display: "block", fontSize: 12.5, color: "#ffb84a", marginTop: 2, lineHeight: 1.45 }}>{problem}</span>}
           </span>
         </div>
       )}
@@ -7199,27 +7006,7 @@ function CarPage({ user, mfa, isOwner, onEnterCode, reloadTick, returned, onRetu
           {l.fuel_pct != null && <div style={{ height: 10, background: "#1e2535", borderRadius: 5, overflow: "hidden", marginTop: 8 }}><div style={{ height: "100%", width: Math.max(2, Math.round(l.fuel_pct)) + "%", background: fuelLow ? "#ffb84a" : CAR_COLOR, borderRadius: 5 }}/></div>}
           {fuelLeft != null && <div style={{ ...small, marginTop: 8 }}>{Math.round(fuelLeft) + " litres in"}</div>}
           {fill != null && fill >= 1 && <div style={{ fontSize: 15, color: "#e8eaf0", marginTop: 6 }}>About <b>{fmt(fill)}</b> to fill up at {carPence(price)} a litre</div>}
-          {!stats.tankL && <div style={{ fontSize: 13, color: "#ffb84a", marginTop: 6, lineHeight: 1.5 }}>Set the tank size to see the litres and the cost to fill up.</div>}
-          {prefs ? <div style={{ marginTop: 10 }}>
-            <div style={{ ...small, marginBottom: 6 }}>Tank size</div>
-            <div style={{ display: "flex", gap: 6, marginBottom: 10 }}>
-              {CAR_TANKS.map(([label, litres]) => {
-                const on = String(prefs.tank) === String(litres);
-                return <button key={label} onClick={() => { haptic(); setPrefs(p => ({ ...p, tank: String(litres) })); }} style={{ ...mini, flex: 1, padding: "9px 4px", textAlign: "center", background: on ? CAR_TINT : mini.background, border: "1px solid " + (on ? "rgba(255,140,74,0.6)" : "#2a3050"), color: on ? CAR_COLOR : mini.color }}>{label} {litres} L</button>;
-              })}
-            </div>
-            <div style={{ display: "flex", gap: 8 }}>
-              {!ff && <input value={prefs.price} onChange={e => { const v = e.target.value; setPrefs(p => ({ ...p, price: v })); }} placeholder="Price a litre, e.g. 142.9" inputMode="decimal" style={{ ...inp, flex: 2 }}/>}
-              <input value={prefs.tank} onChange={e => { const v = e.target.value; setPrefs(p => ({ ...p, tank: v })); }} placeholder={stats.tankEst ? "Tank " + stats.tankEst + " L" : "Tank litres"} inputMode="decimal" style={{ ...inp, flex: 1 }}/>
-            </div>
-            <div style={{ display: "flex", gap: 8 }}>
-              <button onClick={savePrefs} disabled={!!busy} style={{ ...bigBtn, flex: 1, padding: "11px", opacity: busy === "prefs" ? 0.6 : 1 }}>{busy === "prefs" ? "Saving…" : "Save"}</button>
-              <button onClick={() => { haptic(); setPrefs(null); setNote(null); }} style={{ ...mini, padding: "11px 14px" }}>Cancel</button>
-            </div>
-          </div> : (
-            <button onClick={() => { haptic(); setPrefs({ price: price ? (price * 100).toFixed(1) : "", tank: Number(h.tank_l) > 0 ? String(Number(h.tank_l)) : "" }); }} style={linkBtn}>{!stats.tankL ? "Set the tank size" : !price ? "Set the fuel price" : ff ? "Change the tank size" : "Change the price or tank size"}</button>
-          )}
-          {noteFor("fuel")}
+          {!stats.tankL && isOwner && <button onClick={settings} style={linkBtn}>Set the tank size to see the litres and the cost to fill up</button>}
         </div>
       )}
 
@@ -7269,53 +7056,6 @@ function CarPage({ user, mfa, isOwner, onEnterCode, reloadTick, returned, onRetu
               </div>
             ))}
           </>}
-        </div>
-      )}
-
-      {/* ── Fuel price: a station's live price from Fuel Finder (Glyn sets it up) ── */}
-      {isOwner && linked && (
-        <div style={card}>
-          <div style={hdr}>Fuel price</div>
-          {ff ? <>
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", gap: 10 }}>
-              <span style={{ fontSize: 15, fontWeight: 700, color: "#e8eaf0", minWidth: 0 }}>{ffName}</span>
-              <b style={{ fontSize: 18, color: CAR_COLOR, flexShrink: 0 }}>{ff.price != null ? Number(ff.price).toFixed(1) + "p" : "–"}</b>
-            </div>
-            {ff.problem && <div style={{ fontSize: 13, color: "#ffb84a", marginTop: 4, lineHeight: 1.5 }}>{ff.problem}</div>}
-            {!twoStep ? <div style={{ marginTop: 8 }}>{needCode("change the station")}</div> : (
-              <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginTop: 10 }}>
-                <button onClick={() => { haptic(); setFfList(l0 => (l0 ? null : [])); }} style={mini}>{ffList ? "Keep this station" : "Change station"}</button>
-                <button onClick={forgetStation} disabled={!!busy} style={{ ...mini, color: "#ff6b8a" }}>{busy === "fforget" ? "Stopping…" : ffSure ? "Stop using it?" : "Stop using it"}</button>
-              </div>
-            )}
-          </> : !ffSt.configured ? <>
-            <div style={{ ...small, marginBottom: 8 }}>Use your station's live price from <b style={{ color: "#e8eaf0" }}>Fuel Finder</b>, the government's fuel prices. Sign in at <a href="https://www.developer.fuel-finder.service.gov.uk/access-latest-fuelprices" target="_blank" rel="noopener noreferrer" style={{ color: "#8ec5ff", fontWeight: 700, wordBreak: "break-all" }}>www.developer.fuel-finder.service.gov.uk</a> with GOV.UK One Login, create an application, and paste its Client ID and secret here.</div>
-            {!twoStep ? needCode("add the Fuel Finder keys") : <>
-              <input value={ffKeys.id} onChange={e => { const v = e.target.value; setFfKeys(k => ({ ...k, id: v })); }} placeholder="Fuel Finder Client ID" autoCapitalize="none" autoCorrect="off" spellCheck={false} autoComplete="off" style={inp}/>
-              <input value={ffKeys.secret} onChange={e => { const v = e.target.value; setFfKeys(k => ({ ...k, secret: v })); }} placeholder="Fuel Finder Client secret" autoCapitalize="none" autoCorrect="off" spellCheck={false} autoComplete="off" style={inp}/>
-              <button onClick={saveFfKeys} disabled={!!busy || !ffKeys.id.trim() || !ffKeys.secret.trim()} style={{ ...bigBtn, width: "100%", opacity: busy === "ffkeys" || !ffKeys.id.trim() || !ffKeys.secret.trim() ? 0.6 : 1 }}>{busy === "ffkeys" ? "Checking…" : "Save Fuel Finder keys"}</button>
-            </>}
-          </> : <div style={small}>Find the station you fill up at.</div>}
-          {twoStep && ffSt.configured && (!ff || ffList) && <div style={{ marginTop: 10 }}>
-            <div style={{ display: "flex", gap: 8 }}>
-              <input value={ffQuery} onChange={e => { const v = e.target.value.toUpperCase(); setFfQuery(v); }} placeholder="Postcode, e.g. SA72" autoCapitalize="characters" autoCorrect="off" spellCheck={false} autoComplete="off" style={{ ...inp, flex: 1, marginBottom: 0 }}/>
-              <button onClick={findStations} disabled={!!busy || ffQuery.trim().length < 2} style={{ ...bigBtn, padding: "11px 14px", opacity: busy === "ffind" ? 0.6 : 1 }}>{busy === "ffind" ? "Looking…" : "Find"}</button>
-            </div>
-            {busy === "ffind" && <div style={{ ...small, marginTop: 8 }}>Looking through every UK station. This takes about a minute.</div>}
-            {busy === "fpick" && <div style={{ ...small, marginTop: 8 }}>Getting its price…</div>}
-            {ffList && ffList.length > 0 && <div style={{ marginTop: 8 }}>
-              {ffList.map(x => (
-                <button key={x.node} onClick={() => pickStation(x)} disabled={!!busy} style={{ display: "flex", width: "100%", justifyContent: "space-between", alignItems: "center", gap: 10, padding: "10px 0", background: "none", border: "none", borderBottom: "1px solid #1a1f2e", cursor: "pointer", fontFamily: "inherit", textAlign: "left" }}>
-                  <span style={{ minWidth: 0 }}>
-                    <span style={{ display: "block", fontSize: 14.5, fontWeight: 700, color: x.closed ? SUBTEXT : "#e8eaf0" }}>{carTitle(x.name || x.brand)}{x.closed ? " (closed)" : ""}</span>
-                    <span style={{ display: "block", fontSize: 12.5, color: SUBTEXT }}>{[x.brand && carTitle(x.brand), x.street && carTitle(x.street), x.postcode].filter(Boolean).join(" · ")}</span>
-                  </span>
-                  <LineIcon d={ICON.chevR} size={18} width={2}/>
-                </button>
-              ))}
-            </div>}
-          </div>}
-          {noteFor("ff")}
         </div>
       )}
 
@@ -7427,40 +7167,912 @@ function CarPage({ user, mfa, isOwner, onEnterCode, reloadTick, returned, onRetu
           );
         })}
         {st.dvla && st.dvla.problem && <div style={{ fontSize: 13, color: "#ffb84a", marginTop: 4, lineHeight: 1.5 }}>{st.dvla.problem}</div>}
-        {isOwner && (
-          !(st.dvla && st.dvla.configured) || dvlaForm.open ? <div style={{ borderTop: "1px solid #1a1f2e", marginTop: 10, paddingTop: 10 }}>
-            {!(st.dvla && st.dvla.configured) && <div style={{ ...small, marginBottom: 8 }}>Add the API key from DVLA's email and the number plate.</div>}
-            {!twoStep ? needCode("add the DVLA key") : <>
-              <input value={dvlaForm.reg} onChange={e => { const v = e.target.value.toUpperCase(); setDvlaForm(f => ({ ...f, reg: v })); }} placeholder={st.dvla && st.dvla.reg ? st.dvla.reg : "Number plate"} autoCapitalize="characters" autoCorrect="off" spellCheck={false} autoComplete="off" style={inp}/>
-              <input value={dvlaForm.key} onChange={e => { const v = e.target.value; setDvlaForm(f => ({ ...f, key: v })); }} placeholder={st.dvla && st.dvla.configured ? "DVLA API key (leave empty to keep)" : "DVLA API key"} autoCapitalize="none" autoCorrect="off" spellCheck={false} autoComplete="off" style={inp}/>
-              <div style={{ display: "flex", gap: 8 }}>
-                <button onClick={saveDvla} disabled={!!busy || !dvlaForm.reg.trim() || (!dvlaForm.key.trim() && !(st.dvla && st.dvla.configured))} style={{ ...bigBtn, flex: 1, opacity: busy === "dvla" || !dvlaForm.reg.trim() ? 0.6 : 1 }}>{busy === "dvla" ? "Checking…" : "Check with DVLA"}</button>
-                {dvlaForm.open && <button onClick={() => { haptic(); setDvlaForm({ reg: "", key: "", open: false }); }} style={{ ...mini, padding: "11px 14px" }}>Cancel</button>}
-              </div>
-            </>}
-          </div> : <button onClick={() => { haptic(); setDvlaForm({ reg: (st.dvla && st.dvla.reg) || "", key: "", open: true }); }} style={linkBtn}>Change number plate or DVLA key</button>
-        )}
-        {noteFor("dvla")}
       </div>
 
-      {/* ── The connection ── */}
-      {linked && !reauth && (
-        <div style={card}>
-          <div style={hdr}>Connection</div>
-          <div style={small}>Connected through Smartcar{st.linkedAt ? " since " + new Date(st.linkedAt).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" }) : ""}{st.lastPoll ? " · checked " + agoText(st.lastPoll) : ""}.</div>
-          {st.calls >= st.callsSoft && <div style={{ ...small, color: "#ffb84a" }}>{st.calls} Smartcar checks this month — slowing down to stay inside the free allowance.</div>}
-          {st.problem && <div style={{ fontSize: 13, color: "#ffb84a", marginTop: 4, lineHeight: 1.5 }}>{st.problem}</div>}
-          {isOwner && (
-            !twoStep ? <div style={{ marginTop: 8 }}>{needCode("disconnect or change the keys")}</div> : (
-              <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginTop: 10 }}>
-                <button onClick={() => { haptic(); setKeys(k => ({ ...k, open: !k.open })); }} style={mini}>{keys.open ? "Keep the keys" : "Change keys"}</button>
-                <button onClick={disconnect} disabled={!!busy} style={{ ...mini, color: "#ff6b8a" }}>{busy === "unlink" ? "Disconnecting…" : sure ? "Disconnect?" : "Disconnect"}</button>
+      {/* ── Glyn: the car's settings live in Diag → Car (v1.40.0) ── */}
+      {isOwner && linked && !reauth && <button onClick={settings} style={{ ...linkBtn, display: "block", margin: "0 auto 8px", padding: "8px 12px" }}>Car settings</button>}
+    </div>
+  );
+}
+
+// ── Car settings (v1.40.0): Diag → Car, Glyn's only ──────────────────────────
+// The Smartcar connection and its webhook (live updates), the tank size, the fuel station (Fuel Finder)
+// and DVLA: moved off the Car page, so that's just the car. Changing any of them needs two-step, except
+// the tank size and price (car_set_prefs).
+function CarSettings({ mfa, onEnterCode, returned, onReturnTaken }) {
+  const twoStep = mfa.level === "aal2";
+  const [home, setHome] = useState(() => { const v = load(SK.carHome, null); return v && typeof v === "object" && !Array.isArray(v) ? v : null; });
+  const [status, setStatus] = useState(null);        // from the car function: the setup, no secrets
+  const [failed, setFailed] = useState(false);
+  const [busy, setBusy] = useState(null);
+  const [note, setNote] = useState(null);            // {ok, text, where}
+  const [keys, setKeys] = useState({ app: "", id: "", secret: "", open: false });
+  const [dvlaForm, setDvlaForm] = useState({ reg: "", key: "", open: false });
+  const [prefs, setPrefs] = useState(null);          // {price, tank} while being changed
+  const [signingIn, setSigningIn] = useState(false);
+  const [sure, setSure] = useState(false);           // Disconnect tapped once
+  const [copied, setCopied] = useState(null);        // which address was just copied: "redirect" | "hook"
+  const [ffKeys, setFfKeys] = useState({ id: "", secret: "", open: false });   // Fuel Finder's keys (v1.38.1)
+  const [ffQuery, setFfQuery] = useState("SA72");
+  const [ffList, setFfList] = useState(null);        // stations found for ffQuery
+  const [ffSure, setFfSure] = useState(false);       // Stop using tapped once
+  const [hook, setHook] = useState({ amt: "", open: false });   // Smartcar's Application Management Token (v1.40.0)
+  const signRef = useRef("");
+  const say = (ok, text, where) => setNote({ ok, text, where });
+
+  const loadHome = useCallback(async () => {
+    const { data, error } = await jwtRetry(() => supabase.rpc("car_home"));
+    if (!error && data) { setHome(data); save(SK.carHome, data); }
+  }, []);
+  const loadStatus = useCallback(async () => {
+    const st = await carCall("status");
+    if (st.error) setFailed(true); else { setStatus(st); setFailed(false); }
+    return st;
+  }, []);
+  const loadAll = useCallback(() => Promise.all([loadHome(), loadStatus()]), [loadHome, loadStatus]);
+  useEffect(() => { loadAll(); }, [loadAll]);
+
+  // Back from Smartcar in this window (pop-ups blocked).
+  useEffect(() => {
+    if (!returned) return;
+    onReturnTaken();
+    if (returned === "linked") { say(true, "The car's connected.", "connect"); loadAll(); }
+    else say(false, CAR_RETURN[returned] || CAR_RETURN.error, "connect");
+  }, [returned, onReturnTaken, loadAll]);
+  // Smartcar is open in another tab: watch for the car to be connected, and look for it on Smartcar when
+  // this tab comes back (in case Smartcar ended on its own page).
+  useEffect(() => {
+    if (!signingIn) return;
+    let stop = false, running = false, timer = null, tries = 0;
+    const tick = async find => {
+      if (stop || running) return;
+      running = true; clearTimeout(timer);
+      let st;
+      try { st = await carCall(find ? "find" : "status"); } finally { running = false; }
+      if (stop) return;
+      tries++;
+      const done = find ? !!(st && st.linked)
+        : !!(st && !st.error && st.linked && st.status === "ok" && ((st.linkedAt || "") + (st.lastPoll || "")) !== signRef.current);
+      if (done) { setSigningIn(false); haptic("success"); say(true, "The car's connected.", "connect"); loadAll(); return; }
+      if (tries >= 200) { setSigningIn(false); say(false, "Connecting didn't finish. Tap Connect the car to try again.", "connect"); return; }
+      timer = setTimeout(() => tick(false), 3000);
+    };
+    tick(false);
+    const onVis = () => { if (!document.hidden) tick(true); };
+    document.addEventListener("visibilitychange", onVis);
+    return () => { stop = true; clearTimeout(timer); document.removeEventListener("visibilitychange", onVis); };
+  }, [signingIn, loadAll]);
+
+  // ── Actions ──
+  const saveKeys = async () => {
+    if (busy) return;
+    haptic(); setNote(null); setBusy("keys");
+    const r = await carCall("config", { appId: keys.app.trim(), clientId: keys.id.trim(), clientSecret: keys.secret.trim() });
+    setBusy(null);
+    if (r.error) { say(false, carErrText(r.error), "connect"); return; }
+    haptic("success");
+    setKeys({ app: "", id: "", secret: "", open: false });
+    say(true, "Keys saved. Now tap Connect the car.", "connect");
+    await loadStatus();
+  };
+  const connect = async () => {
+    if (busy) return;
+    haptic(); setNote(null); setBusy("link");
+    const r = await carCall("link");
+    setBusy(null);
+    if (!r.url) { say(false, carErrText(r.error), "connect"); return; }
+    signRef.current = ((status && status.linkedAt) || "") + ((status && status.lastPoll) || "");
+    const w = window.open(r.url, "_blank");
+    if (w) { try { w.opener = null; } catch (e) {} setSigningIn(true); return; }
+    window.location.href = r.url;   // pop-ups blocked: connect in this window instead
+  };
+  const findCar = async () => {
+    if (busy) return;
+    haptic(); setNote(null); setBusy("find");
+    const r = await carCall("find");
+    setBusy(null);
+    if (r.linked) { setSigningIn(false); haptic("success"); say(true, "Found it. The car's connected.", "connect"); loadAll(); return; }
+    say(false, r.problem || (r.error ? carErrText(r.error) : "Smartcar hasn't got a car for Vaulted yet. Tap Connect the car first."), "connect");
+  };
+  const disconnect = async () => {
+    if (!sure) { haptic(); setSure(true); return; }
+    haptic(); setSure(false); setBusy("unlink");
+    const r = await carCall("unlink");
+    setBusy(null);
+    if (r.error) { say(false, carErrText(r.error), "connect"); return; }
+    say(true, "Disconnected. The readings so far are kept.", "connect");
+    await loadAll();
+  };
+  const saveHook = async () => {
+    if (busy) return;
+    haptic(); setNote(null); setBusy("hook");
+    const r = await carCall("hook_key", { amt: hook.amt.trim() });
+    setBusy(null);
+    if (r.error) { say(false, carErrText(r.error), "hook"); return; }
+    haptic("success");
+    setHook({ amt: "", open: false });
+    say(true, "Saved. Now add the webhook in Smartcar and tap Verify.", "hook");
+    await loadStatus();
+  };
+  const saveDvla = async () => {
+    if (busy) return;
+    haptic(); setNote(null); setBusy("dvla");
+    const r = await carCall("dvla", { reg: dvlaForm.reg, key: dvlaForm.key.trim() });
+    setBusy(null);
+    if (r.error) { say(false, r.problem || carErrText(r.error), "dvla"); return; }
+    haptic("success");
+    setDvlaForm({ reg: "", key: "", open: false });
+    say(true, "Checked with DVLA. It'll check again every day.", "dvla");
+    await loadAll();
+  };
+  const savePrefs = async () => {
+    if (busy || !prefs) return;
+    const h = home || {};
+    // With a Fuel Finder station, its price stays; otherwise the price typed (142.9 in pence, or 1.429 in pounds).
+    let price = Number(h.fuel_price) > 0 ? Number(h.fuel_price) : null;
+    if (!h.fuel_finder) {
+      const priceTxt = String(prefs.price == null ? "" : prefs.price).trim();
+      const raw = parseFloat(priceTxt.replace(/[£p\s]/gi, ""));
+      price = priceTxt === "" ? null : Number.isFinite(raw) ? (raw > 10 ? raw / 100 : raw) : NaN;
+      if (price != null && !(price >= 0.5 && price <= 3.5)) { say(false, "Type the price for a litre, like 142.9p.", "fuel"); return; }
+    }
+    const tankTxt = String(prefs.tank == null ? "" : prefs.tank).trim();
+    const tank = tankTxt === "" ? null : parseFloat(tankTxt);
+    if (tank != null && !(tank >= 20 && tank <= 150)) { say(false, "Type the tank size in litres, like 52, or leave it empty.", "fuel"); return; }
+    haptic(); setBusy("prefs");
+    const { error } = await supabase.rpc("car_set_prefs", { p_price: price == null ? null : Math.round(price * 1000) / 1000, p_tank: tank });
+    setBusy(null);
+    if (error) { say(false, isNetworkError(error) ? CAR_ERR.network : CAR_ERR.server, "fuel"); return; }
+    haptic("success"); setPrefs(null); setNote(null);
+    await loadHome();
+  };
+  // Fuel Finder (v1.38.1): the keys, then the station.
+  const saveFfKeys = async () => {
+    if (busy) return;
+    haptic(); setNote(null); setBusy("ffkeys");
+    const r = await carCall("fuel_config", { clientId: ffKeys.id.trim(), clientSecret: ffKeys.secret.trim() });
+    setBusy(null);
+    if (r.error) { say(false, carErrText(r.error), "ff"); return; }
+    haptic("success");
+    setFfKeys({ id: "", secret: "", open: false });
+    say(true, "Fuel Finder's connected. Now find your station.", "ff");
+    await loadStatus();
+  };
+  const findStations = async () => {
+    if (busy) return;
+    haptic(); setNote(null); setFfList(null); setBusy("ffind");
+    const r = await carCall("fuel_find", { postcode: ffQuery });
+    setBusy(null);
+    if (r.error) { say(false, r.problem || carErrText(r.error), "ff"); return; }
+    const list = Array.isArray(r.stations) ? r.stations : [];
+    setFfList(list);
+    if (!list.length) say(false, "No stations found for " + ffQuery.trim().toUpperCase() + ". Try just the first part of the postcode.", "ff");
+  };
+  const pickStation = async x => {
+    if (busy) return;
+    haptic(); setNote(null); setBusy("fpick");
+    const r = await carCall("fuel_pick", { node: x.node, name: x.name, brand: x.brand, postcode: x.postcode, fuel: "E10" });
+    setBusy(null);
+    if (r.error && !r.picked) { say(false, r.problem || carErrText(r.error), "ff"); return; }
+    haptic("success"); setFfList(null);
+    say(r.price != null, r.price != null ? "Using " + carTitle(x.name) + ": " + Number(r.price).toFixed(1) + "p a litre for unleaded." : (r.problem || "Picked. Fuel Finder hasn't got a price for it yet, so Vaulted will keep checking."), "ff");
+    await loadAll();
+  };
+  const forgetStation = async () => {
+    if (!ffSure) { haptic(); setFfSure(true); return; }
+    haptic(); setFfSure(false); setBusy("fforget");
+    const r = await carCall("fuel_forget");
+    setBusy(null);
+    if (r.error) { say(false, carErrText(r.error), "ff"); return; }
+    say(true, "Stopped. The last price stays until you change it.", "ff");
+    await loadAll();
+  };
+  const copy = async (which, text) => {
+    haptic();
+    try { await navigator.clipboard.writeText(text); setCopied(which); setTimeout(() => setCopied(c => (c === which ? null : c)), 2000); } catch (e) {}
+  };
+
+  // ── Styles (as Bank & two-step) ──
+  const box = { background: "#111520", border: "1px solid #1e2535", borderRadius: 8, padding: "11px 12px", marginBottom: 10 };
+  const hd = { fontSize: 13.5, fontWeight: 700, color: "#e8eaf0", marginBottom: 4 };
+  const small = { fontSize: 13, color: SUBTEXT, lineHeight: 1.55 };
+  const warn = { fontSize: 13, color: "#ffb84a", marginTop: 4, lineHeight: 1.5 };
+  const mini = { background: "#1e2535", border: "1px solid #2a3050", borderRadius: 7, color: "#8ec5ff", fontSize: 12.5, fontWeight: 700, padding: "7px 11px", cursor: "pointer", whiteSpace: "nowrap", flexShrink: 0, fontFamily: "inherit" };
+  const bigBtn = { background: "#1a3a5a", border: "1px solid #2a5a8a", borderRadius: 10, color: "#8ec5ff", fontSize: 15, fontWeight: 700, padding: "12px", cursor: "pointer", fontFamily: "inherit" };
+  const carBtn = { ...bigBtn, background: CAR_TINT, border: "1px solid rgba(255,140,74,0.5)", color: CAR_COLOR };
+  const inp = { width: "100%", boxSizing: "border-box", background: "#0d1117", border: "1px solid #2a3050", borderRadius: 8, color: "#e8eaf0", fontSize: 15, padding: "11px 12px", marginBottom: 8, fontFamily: "inherit" };
+  const btnRow = { display: "flex", flexWrap: "wrap", gap: 6, marginTop: 10 };
+  const addr = { flex: 1, minWidth: 0, background: "#0d1117", border: "1px solid #2a3050", borderRadius: 8, padding: "9px 10px", fontSize: 12, color: "#e8eaf0", wordBreak: "break-all", lineHeight: 1.4 };
+  const noteFor = where => note && note.where === where
+    ? <div style={{ fontSize: 13.5, color: note.ok ? "#00c88c" : "#ff6b8a", margin: "8px 0 2px", lineHeight: 1.5 }}>{note.text}</div> : null;
+  const needCode = what => <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, marginTop: 8 }}>
+    <span style={small}>{mfa.hasFactor ? "Enter your two-step code to " + what + "." : "Two-step sign-in is needed: turn it on in Bank & two-step."}</span>
+    {mfa.hasFactor && <button onClick={() => { haptic(); onEnterCode(); }} style={mini}>Enter code</button>}</div>;
+  const copyRow = (which, text) => <div style={{ display: "flex", gap: 8, alignItems: "center", margin: "6px 0 8px" }}>
+    <div style={addr}>{text || "…"}</div><button onClick={() => copy(which, text)} disabled={!text} style={mini}>{copied === which ? "Copied" : "Copy"}</button></div>;
+
+  if (!status) return <div style={small}>{failed ? <>Couldn't load the car's settings. <button onClick={() => { haptic(); setFailed(false); loadAll(); }} style={mini}>Try again</button></> : "Loading…"}</div>;
+
+  const h = home || {};
+  const st = status;
+  const configured = !!st.configured;
+  const linked = !!st.linked;
+  const reauth = linked && st.status === "reauth";
+  const name = [st.make, st.model].filter(Boolean).map(s => carCap(String(s).toLowerCase())).join(" ") || "The car";
+  const keysOk = !!(keys.app.trim() && keys.id.trim() && keys.secret.trim());
+  const wh = st.webhook || {};
+  const ff = h.fuel_finder || null;                  // the station whose price is used (Fuel Finder)
+  const ffSt = st.fuel || {};
+  const ffName = ff && ff.station ? carTitle(ff.station.name || ff.station.brand || "the station") : null;
+  const price = Number(h.fuel_price) > 0 ? Number(h.fuel_price) : null;
+  const tankL = Number(h.tank_l) > 0 ? Number(h.tank_l) : null;
+  const dv = st.dvla || {};
+
+  return (
+    <div>
+      {/* ── Smartcar: the app's keys, Connect, and the connection ── */}
+      <div style={box}>
+        <div style={hd}>🚗 Smartcar</div>
+        <div style={{ fontSize: 15, fontWeight: 700, color: reauth ? "#ffb84a" : linked ? "#e8eaf0" : SUBTEXT }}>{!linked ? "Not connected" : reauth ? "Smartcar's lost access to the car" : name + (st.year ? " · " + st.year : "")}</div>
+        {linked && !reauth && <div style={small}>Connected{st.linkedAt ? " since " + new Date(st.linkedAt).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" }) : ""}{st.lastPoll ? " · checked " + agoText(st.lastPoll) : ""}</div>}
+        {linked && st.calls >= st.callsSoft && <div style={warn}>{st.calls} Smartcar checks this month — slowing down to stay inside the free allowance.</div>}
+        {linked && st.problem && <div style={warn}>{st.problem}</div>}
+        {!configured && <>
+          <div style={{ ...small, marginTop: 8 }}>1. Sign up at <b style={{ color: "#e8eaf0" }}>dashboard.smartcar.com</b> and make an app.</div>
+          <div style={small}>2. In its Configuration, add this redirect URI:</div>
+          {copyRow("redirect", st.redirect)}
+          <div style={small}>3. Under Vehicle access, tick everything it lets you read.</div>
+          <div style={small}>4. Paste the <b style={{ color: "#e8eaf0" }}>Application ID</b> (Configuration) and the <b style={{ color: "#e8eaf0" }}>Client ID</b> and <b style={{ color: "#e8eaf0" }}>secret</b> (API Credentials) here.</div>
+        </>}
+        {(!configured || keys.open) && (!twoStep ? needCode("add the keys") : <div style={{ marginTop: 10 }}>
+          <input value={keys.app} onChange={e => { const v = e.target.value; setKeys(k => ({ ...k, app: v })); }} placeholder="Application ID" autoCapitalize="none" autoCorrect="off" spellCheck={false} autoComplete="off" style={inp}/>
+          <input value={keys.id} onChange={e => { const v = e.target.value; setKeys(k => ({ ...k, id: v })); }} placeholder="Client ID" autoCapitalize="none" autoCorrect="off" spellCheck={false} autoComplete="off" style={inp}/>
+          <input value={keys.secret} onChange={e => { const v = e.target.value; setKeys(k => ({ ...k, secret: v })); }} placeholder="Client secret" autoCapitalize="none" autoCorrect="off" spellCheck={false} autoComplete="off" style={inp}/>
+          <div style={{ display: "flex", gap: 8 }}>
+            <button onClick={saveKeys} disabled={!!busy || !keysOk} style={{ ...bigBtn, flex: 1, opacity: busy === "keys" || !keysOk ? 0.6 : 1 }}>{busy === "keys" ? "Checking…" : "Save keys"}</button>
+            {keys.open && <button onClick={() => { haptic(); setKeys({ app: "", id: "", secret: "", open: false }); }} style={{ ...mini, padding: "11px 14px" }}>Cancel</button>}
+          </div>
+        </div>)}
+        {configured && !keys.open && (!twoStep ? needCode("connect or change the car") : <>
+          {(!linked || reauth) && <button onClick={connect} disabled={!!busy || signingIn} style={{ ...carBtn, width: "100%", marginTop: 10, opacity: busy === "link" ? 0.6 : 1 }}>{signingIn ? "Waiting for Smartcar…" : busy === "link" ? "Opening Smartcar…" : reauth ? "Connect again" : "Connect the car"}</button>}
+          {signingIn && <div style={{ ...small, marginTop: 8 }}>Pick Kia, sign in and agree in the Smartcar tab, then come back here. <button onClick={() => setSigningIn(false)} style={{ ...mini, marginLeft: 6 }}>Stop</button></div>}
+          <div style={btnRow}>
+            {(!linked || reauth) && <button onClick={findCar} disabled={!!busy} style={mini}>{busy === "find" ? "Looking…" : "Find my car"}</button>}
+            <button onClick={() => { haptic(); setNote(null); setKeys(k => ({ ...k, open: true })); }} style={mini}>Change keys</button>
+            {linked && <button onClick={disconnect} disabled={!!busy} style={{ ...mini, color: "#ff6b8a" }}>{busy === "unlink" ? "Disconnecting…" : sure ? "Disconnect?" : "Disconnect"}</button>}
+          </div>
+        </>)}
+        {noteFor("connect")}
+      </div>
+
+      {/* ── Live updates: Smartcar's webhook (v1.40.0) ── */}
+      {configured && (
+        <div style={box}>
+          <div style={hd}>⚡ Live updates</div>
+          <div style={{ fontSize: 15, fontWeight: 700, color: wh.lastAt ? "#00c88c" : wh.keySaved ? "#ffb84a" : SUBTEXT }}>{wh.lastAt ? "On" : wh.keySaved ? "Waiting for Smartcar" : "Off"}</div>
+          <div style={small}>{wh.lastAt ? "Last update from the car " + agoText(wh.lastAt) + "." : "Without them, Smartcar only reads the car about once a day."}</div>
+          {(!wh.keySaved || hook.open) && <>
+            <div style={{ ...small, marginTop: 8 }}>1. In Smartcar's dashboard, open Integrations and add a Webhook: trigger "odometer changes", tick every signal, turn on "subscribe all vehicles", and use this callback URL:</div>
+            {copyRow("hook", wh.url)}
+            <div style={small}>2. Paste the <b style={{ color: "#e8eaf0" }}>Application Management Token</b> (the app's Configuration page) here and save, then tap Verify in Smartcar.</div>
+            {!twoStep ? needCode("add the token") : <div style={{ marginTop: 10 }}>
+              <input value={hook.amt} onChange={e => { const v = e.target.value; setHook(x => ({ ...x, amt: v })); }} placeholder="Application Management Token" autoCapitalize="none" autoCorrect="off" spellCheck={false} autoComplete="off" style={inp}/>
+              <div style={{ display: "flex", gap: 8 }}>
+                <button onClick={saveHook} disabled={!!busy || !hook.amt.trim()} style={{ ...bigBtn, flex: 1, opacity: busy === "hook" || !hook.amt.trim() ? 0.6 : 1 }}>{busy === "hook" ? "Saving…" : "Save token"}</button>
+                {hook.open && <button onClick={() => { haptic(); setHook({ amt: "", open: false }); }} style={{ ...mini, padding: "11px 14px" }}>Cancel</button>}
               </div>
-            )
+            </div>}
+          </>}
+          {wh.keySaved && !hook.open && <div style={btnRow}>
+            <button onClick={() => copy("hook", wh.url)} style={mini}>{copied === "hook" ? "Copied" : "Copy the URL"}</button>
+            <button onClick={() => { haptic(); setNote(null); setHook({ amt: "", open: true }); }} style={mini}>Change the token</button>
+          </div>}
+          {noteFor("hook")}
+        </div>
+      )}
+
+      {/* ── Tank size (and the price, without a Fuel Finder station) ── */}
+      <div style={box}>
+        <div style={hd}>⛽ {ff ? "Tank size" : "Tank size and fuel price"}</div>
+        {prefs ? <>
+          <div style={{ display: "flex", gap: 6, margin: "6px 0 10px" }}>
+            {CAR_TANKS.map(([label, litres]) => {
+              const on = String(prefs.tank) === String(litres);
+              return <button key={label} onClick={() => { haptic(); setPrefs(p => ({ ...p, tank: String(litres) })); }} style={{ ...mini, flex: 1, padding: "9px 4px", textAlign: "center", background: on ? CAR_TINT : mini.background, border: "1px solid " + (on ? "rgba(255,140,74,0.6)" : "#2a3050"), color: on ? CAR_COLOR : mini.color }}>{label} {litres} L</button>;
+            })}
+          </div>
+          <div style={{ display: "flex", gap: 8 }}>
+            {!ff && <input value={prefs.price} onChange={e => { const v = e.target.value; setPrefs(p => ({ ...p, price: v })); }} placeholder="Price a litre, e.g. 142.9" inputMode="decimal" style={{ ...inp, flex: 2 }}/>}
+            <input value={prefs.tank} onChange={e => { const v = e.target.value; setPrefs(p => ({ ...p, tank: v })); }} placeholder="Tank litres" inputMode="decimal" style={{ ...inp, flex: 1 }}/>
+          </div>
+          <div style={{ display: "flex", gap: 8 }}>
+            <button onClick={savePrefs} disabled={!!busy} style={{ ...bigBtn, flex: 1, opacity: busy === "prefs" ? 0.6 : 1 }}>{busy === "prefs" ? "Saving…" : "Save"}</button>
+            <button onClick={() => { haptic(); setPrefs(null); setNote(null); }} style={{ ...mini, padding: "11px 14px" }}>Cancel</button>
+          </div>
+        </> : <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10 }}>
+          <span style={{ fontSize: 15, fontWeight: 700, color: tankL ? "#e8eaf0" : "#ffb84a" }}>{tankL ? tankL + " litres" : "Tank size not set"}{!ff && price ? " · " + carPence(price) + " a litre" : ""}</span>
+          <button onClick={() => { haptic(); setNote(null); setPrefs({ price: price ? (price * 100).toFixed(1) : "", tank: tankL ? String(tankL) : "" }); }} style={mini}>Change</button>
+        </div>}
+        {noteFor("fuel")}
+      </div>
+
+      {/* ── Fuel station: its live price from Fuel Finder (v1.38.1) ── */}
+      <div style={box}>
+        <div style={hd}>🏷️ Fuel station</div>
+        {ff ? <>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", gap: 10 }}>
+            <span style={{ fontSize: 15, fontWeight: 700, color: "#e8eaf0", minWidth: 0 }}>{ffName}</span>
+            <b style={{ fontSize: 17, color: CAR_COLOR, flexShrink: 0 }}>{ff.price != null ? Number(ff.price).toFixed(1) + "p" : "–"}</b>
+          </div>
+          {ff.problem && <div style={warn}>{ff.problem}</div>}
+          {!twoStep ? needCode("change the station") : (
+            <div style={btnRow}>
+              <button onClick={() => { haptic(); setFfList(l0 => (l0 ? null : [])); }} style={mini}>{ffList ? "Keep this station" : "Change station"}</button>
+              <button onClick={forgetStation} disabled={!!busy} style={{ ...mini, color: "#ff6b8a" }}>{busy === "fforget" ? "Stopping…" : ffSure ? "Stop using it?" : "Stop using it"}</button>
+            </div>
           )}
-          {isOwner && twoStep && keys.open && <div style={{ marginTop: 10 }}>{keyInputs}</div>}
-          {noteFor("connection")}
-          {noteFor("connect")}
+        </> : !ffSt.configured ? <>
+          <div style={small}>Use your station's live price from Fuel Finder. Sign in at <a href="https://www.developer.fuel-finder.service.gov.uk/access-latest-fuelprices" target="_blank" rel="noopener noreferrer" style={{ color: "#8ec5ff", fontWeight: 700, wordBreak: "break-all" }}>www.developer.fuel-finder.service.gov.uk</a> with GOV.UK One Login, create an application, and paste its Client ID and secret here.</div>
+          {!twoStep ? needCode("add the Fuel Finder keys") : <div style={{ marginTop: 10 }}>
+            <input value={ffKeys.id} onChange={e => { const v = e.target.value; setFfKeys(k => ({ ...k, id: v })); }} placeholder="Fuel Finder Client ID" autoCapitalize="none" autoCorrect="off" spellCheck={false} autoComplete="off" style={inp}/>
+            <input value={ffKeys.secret} onChange={e => { const v = e.target.value; setFfKeys(k => ({ ...k, secret: v })); }} placeholder="Fuel Finder Client secret" autoCapitalize="none" autoCorrect="off" spellCheck={false} autoComplete="off" style={inp}/>
+            <button onClick={saveFfKeys} disabled={!!busy || !ffKeys.id.trim() || !ffKeys.secret.trim()} style={{ ...bigBtn, width: "100%", opacity: busy === "ffkeys" || !ffKeys.id.trim() || !ffKeys.secret.trim() ? 0.6 : 1 }}>{busy === "ffkeys" ? "Checking…" : "Save Fuel Finder keys"}</button>
+          </div>}
+        </> : <div style={small}>Find the station you fill up at.</div>}
+        {twoStep && ffSt.configured && (!ff || ffList) && <div style={{ marginTop: 10 }}>
+          <div style={{ display: "flex", gap: 8 }}>
+            <input value={ffQuery} onChange={e => { const v = e.target.value.toUpperCase(); setFfQuery(v); }} placeholder="Postcode, e.g. SA72" autoCapitalize="characters" autoCorrect="off" spellCheck={false} autoComplete="off" style={{ ...inp, flex: 1, marginBottom: 0 }}/>
+            <button onClick={findStations} disabled={!!busy || ffQuery.trim().length < 2} style={{ ...bigBtn, padding: "11px 14px", opacity: busy === "ffind" ? 0.6 : 1 }}>{busy === "ffind" ? "Looking…" : "Find"}</button>
+          </div>
+          {busy === "ffind" && <div style={{ ...small, marginTop: 8 }}>Looking through every UK station. This takes about a minute.</div>}
+          {busy === "fpick" && <div style={{ ...small, marginTop: 8 }}>Getting its price…</div>}
+          {ffList && ffList.length > 0 && <div style={{ marginTop: 8 }}>
+            {ffList.map(x => (
+              <button key={x.node} onClick={() => pickStation(x)} disabled={!!busy} style={{ display: "flex", width: "100%", justifyContent: "space-between", alignItems: "center", gap: 10, padding: "10px 0", background: "none", border: "none", borderBottom: "1px solid #1a1f2e", cursor: "pointer", fontFamily: "inherit", textAlign: "left" }}>
+                <span style={{ minWidth: 0 }}>
+                  <span style={{ display: "block", fontSize: 14.5, fontWeight: 700, color: x.closed ? SUBTEXT : "#e8eaf0" }}>{carTitle(x.name || x.brand)}{x.closed ? " (closed)" : ""}</span>
+                  <span style={{ display: "block", fontSize: 12.5, color: SUBTEXT }}>{[x.brand && carTitle(x.brand), x.street && carTitle(x.street), x.postcode].filter(Boolean).join(" · ")}</span>
+                </span>
+                <LineIcon d={ICON.chevR} size={18} width={2}/>
+              </button>
+            ))}
+          </div>}
+        </div>}
+        {noteFor("ff")}
+      </div>
+
+      {/* ── DVLA: the tax and MOT, from the number plate ── */}
+      <div style={box}>
+        <div style={hd}>🔩 MOT and tax (DVLA)</div>
+        {dv.configured && !dvlaForm.open
+          ? <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10 }}>
+              <span style={{ minWidth: 0 }}>
+                <span style={{ display: "block", fontSize: 15, fontWeight: 700, color: "#ffd84a" }}>{dv.reg || "–"}</span>
+                {dv.at && <span style={{ display: "block", fontSize: 12.5, color: SUBTEXT }}>Checked {agoText(dv.at)}</span>}
+              </span>
+              {twoStep && <button onClick={() => { haptic(); setNote(null); setDvlaForm({ reg: dv.reg || "", key: "", open: true }); }} style={mini}>Change</button>}
+            </div>
+          : !dv.configured && <div style={small}>Add the API key from DVLA's email and the number plate.</div>}
+        {dv.problem && <div style={warn}>{dv.problem}</div>}
+        {(!dv.configured || dvlaForm.open) && (!twoStep ? needCode("add the DVLA key") : <div style={{ marginTop: 10 }}>
+          <input value={dvlaForm.reg} onChange={e => { const v = e.target.value.toUpperCase(); setDvlaForm(f => ({ ...f, reg: v })); }} placeholder={dv.reg || "Number plate"} autoCapitalize="characters" autoCorrect="off" spellCheck={false} autoComplete="off" style={inp}/>
+          <input value={dvlaForm.key} onChange={e => { const v = e.target.value; setDvlaForm(f => ({ ...f, key: v })); }} placeholder={dv.configured ? "DVLA API key (leave empty to keep)" : "DVLA API key"} autoCapitalize="none" autoCorrect="off" spellCheck={false} autoComplete="off" style={inp}/>
+          <div style={{ display: "flex", gap: 8 }}>
+            <button onClick={saveDvla} disabled={!!busy || !dvlaForm.reg.trim() || (!dvlaForm.key.trim() && !dv.configured)} style={{ ...bigBtn, flex: 1, opacity: busy === "dvla" || !dvlaForm.reg.trim() ? 0.6 : 1 }}>{busy === "dvla" ? "Checking…" : "Check with DVLA"}</button>
+            {dvlaForm.open && <button onClick={() => { haptic(); setDvlaForm({ reg: "", key: "", open: false }); }} style={{ ...mini, padding: "11px 14px" }}>Cancel</button>}
+          </div>
+        </div>)}
+        {noteFor("dvla")}
+      </div>
+    </div>
+  );
+}
+
+// ── Calendar (v1.40.0, Glyn only) ────────────────────────────────────────────
+// His Google calendars on Home's tile and the Calendar page, through the calendar function (Google's
+// keys and his sign-in stay on the server). cal_home() has what was last read, so the tile and the page
+// show straight away; the page asks Google for the latest when it opens. Reminders added here go in a
+// "Vaulted" calendar in his Google account, along with paydays, renewals, the MOT and car tax, which
+// this phone sends when they change (and once a day anyway).
+const CAL_COLOR = "#4ad0e0";
+const CAL_TINT = "rgba(74,208,224,0.14)";
+const CAL_DAYS = 14;
+const CAL_ERR = {
+  network: "No connection. Try again when you're back online.",
+  owner_only: "Only Glyn can use the calendar.",
+  two_step: "Enter your two-step code first.",
+  bad_client_id: "That Client ID doesn't look right. It ends in .apps.googleusercontent.com.",
+  bad_secret: "That Client secret doesn't look right. Copy it again from Google Cloud.",
+  keys_refused: "Google didn't accept those keys. Copy the Client ID and secret again.",
+  not_configured: "Add the Google keys first.",
+  bad_title: "Give it a name.",
+  bad_date: "Pick a date.",
+  bad_time: "That time doesn't look right.",
+  bad_repeat: "Pick how often it repeats.",
+  bad_remind: "Pick when to be reminded.",
+  bad_id: "That reminder didn't come through right. Pull down to refresh.",
+  not_reminder: "Only reminders added in Vaulted can be deleted here.",
+  not_found: "That reminder's already gone.",
+  too_many: "That's too many calendars. Pick 12 or fewer.",
+  google: "Couldn't reach Google. Try again in a minute.",
+  signin: "Please sign in again.",
+  server: "Something went wrong on the server. Try again in a minute.",
+};
+const calErrText = e => CAL_ERR[e] || CAL_ERR.server;
+const CAL_RETURN = {
+  linked: "Google Calendar's connected.",
+  cancelled: "Connecting Google Calendar was cancelled.",
+  expired: "That took too long or was already used. Tap Connect to try again.",
+  scopes: "Google needs every box ticked. Tap Connect again and tick them all.",
+  error: "Connecting Google Calendar didn't work. Please try again.",
+};
+const CAL_REPEATS = [["none", "Once"], ["weekly", "Weekly"], ["fortnightly", "Fortnightly"], ["monthly", "Monthly"], ["yearly", "Yearly"]];
+const CAL_REMIND_DAY = [[360, "6pm the day before"], [900, "9am the day before"], [null, "None"]];
+const CAL_REMIND_TIME = [[10, "10 min before"], [60, "1 hour before"], [1440, "A day before"], [null, "None"]];
+async function calCall(action, extra = {}) {
+  try {
+    const { data, error } = await supabase.functions.invoke("calendar", { body: { action, ...extra } });
+    if (error) {
+      let body = null;
+      try { if (error.context && typeof error.context.json === "function") body = await error.context.json(); } catch (e) {}
+      return { error: (body && body.error) || "network", problem: (body && body.problem) || null };
+    }
+    return data || {};
+  } catch (e) { return { error: "network" }; }
+}
+const calCached = () => { const v = load(SK.calHome, null); return v && typeof v === "object" && !Array.isArray(v) ? v : null; };
+// Home's tile (Glyn only): cal_home(), kept on the phone so it shows straight away.
+function useCalHome(user, on, tick) {
+  const [data, setData] = useState(calCached);
+  useEffect(() => {
+    if (!user || !on) return;
+    let live = true;
+    jwtRetry(() => supabase.rpc("cal_home")).then(({ data: d, error }) => {
+      if (!live || error || !d) return;
+      setData(d); save(SK.calHome, d);
+    }).catch(() => {});
+    return () => { live = false; };
+  }, [user, on, tick]);
+  return on ? data : null;
+}
+// The days an event is on (UK time): an all-day one on each day it covers, a timed one on the day it starts.
+function calDaysOf(x) {
+  if (!x || !x.s) return [];
+  if (x.all) {
+    const end = x.e && x.e > x.s ? x.e : isoAddDays(x.s, 1);
+    const out = [];
+    for (let d = x.s, i = 0; d < end && i < 60; d = isoAddDays(d, 1), i++) out.push(d);
+    return out;
+  }
+  const t = new Date(x.s);
+  return isNaN(t) ? [] : [localISO(t)];
+}
+const calTime = s => { const t = new Date(s); return isNaN(t) ? "" : t.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" }); };
+const calShortDate = day => new Date(day + "T12:00:00").toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short" });
+function calDayWord(day, today) {
+  const n = isoDaysBetween(today, day);
+  return n === 0 ? "Today" : n === 1 ? "Tomorrow" : calShortDate(day);
+}
+// When, for the list: "All day", "19:00 – 20:00", or the end's day too when it runs past midnight.
+function calWhen(x) {
+  if (x.all) return "All day";
+  const a = calTime(x.s), e = x.e && x.e !== x.s ? new Date(x.e) : null;
+  if (!e || isNaN(e)) return a;
+  const sameDay = localISO(e) === localISO(new Date(x.s));
+  return a + " – " + (sameDay ? calTime(x.e) : calShortDate(localISO(e)) + " " + calTime(x.e));
+}
+const calOrder = (a, b) => Number(b.all) - Number(a.all) || (Date.parse(a.s) || 0) - (Date.parse(b.s) || 0) || String(a.t).localeCompare(String(b.t));
+// The days ahead with something on, today first: [{day, items}], all-day ones first, then by time.
+function calAgenda(events, today, days = CAL_DAYS) {
+  const last = isoAddDays(today, days - 1), by = new Map();
+  for (const x of Array.isArray(events) ? events : []) {
+    for (const d of calDaysOf(x)) {
+      if (d < today || d > last) continue;
+      if (!by.has(d)) by.set(d, []);
+      by.get(d).push(x);
+    }
+  }
+  return [...by.entries()].sort((a, b) => (a[0] < b[0] ? -1 : 1)).map(([day, items]) => ({ day, items: items.sort(calOrder) }));
+}
+// The next thing still to come: an all-day one counts all day, a timed one until it ends.
+function calNext(h, now = Date.now()) {
+  if (!h || !h.linked || !Array.isArray(h.events)) return null;
+  const today = localISO(new Date(now));
+  let best = null;
+  for (const x of h.events) {
+    if (!x || !x.s) continue;
+    let day;
+    if (x.all) { day = calDaysOf(x).find(d => d >= today); if (!day) continue; }
+    else {
+      const start = Date.parse(x.s), end = Date.parse(x.e || x.s);
+      if (!Number.isFinite(start) || !(Math.max(start, end || 0) > now)) continue;
+      day = start < now ? today : localISO(new Date(start));
+    }
+    const k = day + (x.all ? "0" : "1") + String(x.all ? 0 : Date.parse(x.s)).padStart(15, "0");
+    if (!best || k < best.k) best = { k, x, day };
+  }
+  return best;
+}
+function calTileLine(h, now = Date.now()) {
+  if (!h) return "Your Google Calendar";
+  if (!h.linked) return "Connect Google Calendar";
+  if (h.status === "reauth") return "Connect Google Calendar again";
+  const n = calNext(h, now);
+  if (!n) return "Nothing in the next 2 weeks";
+  return calDayWord(n.day, localISO(new Date(now))) + (n.x.all ? "" : " " + calTime(n.x.s)) + " · " + n.x.t;
+}
+const calLower = s => (s ? s.charAt(0).toLowerCase() + s.slice(1) : "");
+// What goes in the Vaulted calendar from this phone: the next 6 paydays, each policy's "time to act" day
+// and its end, and the MOT and car tax (DVLA's dates when it's set up, else Policies'). Only days still
+// to come; a family that isn't loaded yet is left out, so the server leaves its events alone.
+function calPushItems({ policies, carHome, today }) {
+  const items = [], families = ["payday"];
+  const [y, m] = today.split("-").map(Number);
+  for (let i = 0, n = 0; i < 8 && n < 6; i++) {
+    const day = localISO(getPayday(y, m - 1 + i));
+    if (day < today) continue;
+    items.push({ key: "payday:" + day, family: "payday", title: "💷 Payday", date: day, remind: null });
+    n++;
+  }
+  if (Array.isArray(policies)) {
+    families.push("policy");
+    for (const p of policies) {
+      if (!p || p.archived || !p.id || !p.end_date || p.kind === "mot" || p.kind === "cartax") continue;
+      const k = policyKindOf(p), rule = POLICY_RULES[k.rule] || null, name = policyLabel(p);
+      if (rule) {
+        const act = isoAddDays(p.end_date, -rule.days);
+        if (act >= today) items.push({ key: "policy:" + p.id + ":act", family: "policy", title: k.e + " " + name + ": " + calLower(rule.now), date: act, remind: 360 });
+      }
+      if (p.end_date >= today) items.push({ key: "policy:" + p.id + ":end", family: "policy", title: k.e + " " + name + " " + calLower(policyEndWord(p)), date: p.end_date, remind: 360 });
+    }
+  }
+  if (carHome && typeof carHome === "object") {
+    families.push("car");
+    const d = carDates(carHome);
+    const add = (key, title, date) => { if (date && date >= today) items.push({ key, family: "car", title, date, remind: 360 }); };
+    if (d.mot) { add("car:mot:act", "🔩 Book the MOT", isoAddDays(d.mot, -POLICY_RULES.mot.days)); add("car:mot:end", "🔩 MOT due", d.mot); }
+    if (d.tax) { add("car:tax:act", "🚘 Tax the car", isoAddDays(d.tax, -POLICY_RULES.due.days)); add("car:tax:end", "🚘 Car tax due", d.tax); }
+  }
+  return { families, items };
+}
+// A short fingerprint of what was sent, so it's only sent again when something's changed.
+const calHash = v => { const s = JSON.stringify(v); let h = 5381; for (let i = 0; i < s.length; i++) h = ((h << 5) + h + s.charCodeAt(i)) | 0; return String(h >>> 0) + ":" + s.length; };
+
+function CalendarPage({ reloadTick, onSettings }) {
+  const [home, setHome] = useState(calCached);
+  const [state, setState] = useState("loading");     // loading | ready | missing | error
+  const [checking, setChecking] = useState(false);   // asking Google for the latest
+  const [note, setNote] = useState(null);            // {ok, text}
+  const [sheet, setSheet] = useState(null);          // the Add form: {title, date, timed, time, repeat, remind, err}
+  const [busy, setBusy] = useState(null);
+  const [sureId, setSureId] = useState(null);        // Delete tapped once
+  const today = localISO();
+
+  const loadHome = useCallback(async () => {
+    const { data, error } = await jwtRetry(() => supabase.rpc("cal_home"));
+    if (error) return { error };
+    if (data) { setHome(data); save(SK.calHome, data); }
+    return { data };
+  }, []);
+  const keep = useCallback(events => {
+    setHome(h => { const n = { ...(h || {}), events, events_at: new Date().toISOString() }; save(SK.calHome, n); return n; });
+  }, []);
+  const loadPage = useCallback(async force => {
+    const h = await loadHome();
+    if (h.error) {
+      const missing = h.error.code === "PGRST202" || /cal_home/.test(String(h.error.message || ""));
+      setState(s => (s === "ready" ? "ready" : missing ? "missing" : "error"));
+      return;
+    }
+    setState("ready");
+    if (!h.data || !h.data.linked || h.data.status !== "ok") return;
+    setChecking(true);
+    const r = await calCall("events", force ? { force: true } : {});
+    setChecking(false);
+    if (r.status === "reauth") { await loadHome(); return; }
+    if (r.problem) setNote({ ok: false, text: r.problem });
+    else if (r.error && r.error !== "network") setNote({ ok: false, text: calErrText(r.error) });
+    if (Array.isArray(r.events)) keep(r.events);
+  }, [loadHome, keep]);
+  useEffect(() => { loadPage(false); }, [loadPage]);
+  // Pull to refresh.
+  const firstTick = useRef(reloadTick);
+  useEffect(() => { if (reloadTick !== firstTick.current) loadPage(true); }, [reloadTick, loadPage]);
+
+  const settings = () => { haptic(); if (onSettings) onSettings(); };
+  const openAdd = () => { haptic(); setNote(null); setSureId(null); setSheet({ title: "", date: today, timed: false, time: "09:00", repeat: "none", remind: 360, err: null }); };
+  const setTimed = timed => setSheet(s => ({ ...s, timed, remind: timed ? (CAL_REMIND_TIME.some(([v]) => v === s.remind) ? s.remind : 10) : (CAL_REMIND_DAY.some(([v]) => v === s.remind) ? s.remind : 360) }));
+  const saveAdd = async () => {
+    if (busy || !sheet) return;
+    const title = sheet.title.replace(/\s+/g, " ").trim();
+    if (!title) { setSheet(s => ({ ...s, err: CAL_ERR.bad_title })); return; }
+    if (!sheet.date) { setSheet(s => ({ ...s, err: CAL_ERR.bad_date })); return; }
+    haptic(); setBusy("add");
+    const r = await calCall("add", { title, date: sheet.date, time: sheet.timed ? sheet.time : "", repeat: sheet.repeat, remind: sheet.remind });
+    setBusy(null);
+    if (r.error || r.status !== "ok") {
+      setSheet(s => (s ? { ...s, err: r.status === "reauth" ? "Google needs you to connect again, in Calendar settings." : r.problem || calErrText(r.error) } : s));
+      if (r.status === "reauth") loadHome();
+      return;
+    }
+    haptic("success"); setSheet(null);
+    setNote({ ok: true, text: "Added to your Vaulted calendar." });
+    if (Array.isArray(r.events)) keep(r.events);
+  };
+  const remove = async x => {
+    if (busy) return;
+    if (sureId !== x.id) { haptic(); setSureId(x.id); return; }
+    haptic(); setSureId(null); setNote(null); setBusy("rm:" + x.id);
+    const r = await calCall("remove", { id: x.id });
+    setBusy(null);
+    if (r.error || r.status !== "ok") { setNote({ ok: false, text: r.status === "reauth" ? "Google needs you to connect again, in Calendar settings." : r.problem || calErrText(r.error) }); return; }
+    if (Array.isArray(r.events)) keep(r.events);
+  };
+
+  // ── Styles (as the Car page) ──
+  const card = { background: "#141824", borderRadius: 12, border: "1px solid #1e2535", padding: "13px 14px", marginBottom: 10 };
+  const hdr = { fontSize: 11.5, color: SUBTEXT, fontWeight: 700, letterSpacing: 1, textTransform: "uppercase", marginBottom: 4 };
+  const small = { fontSize: 13, color: SUBTEXT, lineHeight: 1.5 };
+  const mini = { background: "#1e2535", border: "1px solid #2a3050", borderRadius: 7, color: "#8ec5ff", fontSize: 12.5, fontWeight: 700, padding: "7px 11px", cursor: "pointer", whiteSpace: "nowrap", flexShrink: 0, fontFamily: "inherit" };
+  const calBtn = { background: CAL_TINT, border: "1px solid rgba(74,208,224,0.5)", borderRadius: 10, color: CAL_COLOR, fontSize: 15, fontWeight: 700, padding: "13px", cursor: "pointer", fontFamily: "inherit" };
+  const linkBtn = { background: "transparent", border: "none", color: "#8ec5ff", fontSize: 13.5, fontWeight: 700, padding: "8px 12px", cursor: "pointer", fontFamily: "inherit", display: "block", margin: "0 auto 8px" };
+  const inp = { width: "100%", boxSizing: "border-box", background: "#0d1117", border: "1px solid #2a3050", borderRadius: 8, color: "#e8eaf0", fontSize: 15, padding: "11px 12px", fontFamily: "inherit", colorScheme: "dark" };
+  const chip = on => ({ ...mini, padding: "8px 11px", background: on ? CAL_TINT : mini.background, border: "1px solid " + (on ? "rgba(74,208,224,0.6)" : "#2a3050"), color: on ? CAL_COLOR : mini.color });
+  const label = { fontSize: 12, color: SUBTEXT, fontWeight: 700, letterSpacing: 0.6, textTransform: "uppercase", margin: "12px 0 6px" };
+
+  const icon = <span style={{ width: 40, height: 40, borderRadius: 12, background: CAL_TINT, display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0 }}><LineIcon d={ICON.calendar} size={22} color={CAL_COLOR}/></span>;
+  if (state !== "ready" && !(home && home.linked)) {
+    const box = (body, extra) => <div style={{ ...card, textAlign: "center", padding: "22px 14px", lineHeight: 1.55 }}><div style={{ marginBottom: 8, display: "flex", justifyContent: "center" }}><LineIcon d={ICON.calendar} size={28} color={CAL_COLOR}/></div>{body}{extra}</div>;
+    if (state === "loading") return box(<div style={small}>Loading…</div>);
+    if (state === "missing") return box(<div style={small}>The calendar isn't set up on the server yet.</div>);
+    return box(<div style={{ ...small, color: "#ff6b8a" }}>Couldn't load the calendar.</div>,
+      <button onClick={() => { haptic(); setState("loading"); loadPage(false); }} style={{ ...calBtn, width: "100%", marginTop: 12 }}>Try again</button>);
+  }
+  const h = home || {};
+  if (!h.linked || h.status === "reauth") {
+    const again = !!h.linked;
+    return (
+      <div style={{ ...card, borderColor: again ? "#ffb84a" : "#1e2535" }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 12, marginBottom: 10 }}>
+          {icon}
+          <span style={{ fontSize: 16, fontWeight: 800, color: again ? "#ffb84a" : "#e8eaf0" }}>{again ? "Connect Google Calendar again" : "Connect Google Calendar"}</span>
+        </div>
+        <div style={{ ...small, marginBottom: 10 }}>{again ? "Google's sign-in has run out, so the calendar isn't updating." : "See what's coming up, add reminders, and get paydays and renewals in your calendar."}</div>
+        <button onClick={settings} style={{ ...calBtn, width: "100%" }}>{again ? "Connect again in Calendar settings" : "Set up in Calendar settings"}</button>
+      </div>
+    );
+  }
+  const colors = new Map((h.calendars || []).map(c => [c.id, c.vaulted ? CAL_COLOR : c.color || SUBTEXT]));
+  const agenda = calAgenda(h.events, today);
+  const remindOpts = sheet && sheet.timed ? CAL_REMIND_TIME : CAL_REMIND_DAY;
+
+  return (
+    <div style={{ overflowX: "hidden" }}>
+      {note && <div style={{ ...card, borderColor: note.ok ? "#1a4030" : "#5a1a2a", color: note.ok ? "#00c88c" : "#ff6b8a", fontSize: 13.5, fontWeight: 600 }}>{note.text}</div>}
+      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, marginBottom: 10 }}>
+        <span style={{ fontSize: 13, color: SUBTEXT }}>{checking ? "Checking Google…" : "The next 2 weeks"}</span>
+        <button onClick={openAdd} style={{ ...calBtn, padding: "9px 16px", fontSize: 14.5 }}>+ Add</button>
+      </div>
+      {!agenda.length && <div style={{ ...card, textAlign: "center", padding: "20px 14px" }}><div style={{ fontSize: 15, fontWeight: 700, color: "#e8eaf0" }}>Nothing in the next 2 weeks</div></div>}
+      {agenda.map(d => (
+        <div key={d.day} style={card}>
+          <div style={{ ...hdr, color: d.day === today ? CAL_COLOR : SUBTEXT }}>{calDayWord(d.day, today)}{isoDaysBetween(today, d.day) <= 1 ? " · " + calShortDate(d.day) : ""}</div>
+          {d.items.map((x, i) => (
+            <div key={x.id + ":" + d.day} style={{ display: "flex", alignItems: "center", gap: 10, padding: "8px 0", borderBottom: i === d.items.length - 1 ? "none" : "1px solid #1a1f2e" }}>
+              <span style={{ width: 4, alignSelf: "stretch", minHeight: 34, borderRadius: 2, background: colors.get(x.cal) || SUBTEXT, flexShrink: 0 }}/>
+              <span style={{ flex: 1, minWidth: 0 }}>
+                <span style={{ display: "block", fontSize: 15, fontWeight: 700, color: "#e8eaf0", wordBreak: "break-word" }}>{x.t}</span>
+                <span style={{ display: "block", fontSize: 12.5, color: SUBTEXT }}>{calWhen(x)}{x.rec ? " · repeats" : ""}</span>
+              </span>
+              {x.k === "r" && <button onClick={() => remove(x)} disabled={!!busy} style={{ ...mini, color: "#ff6b8a" }}>{busy === "rm:" + x.id ? "Deleting…" : sureId === x.id ? (x.rec ? "Delete every one?" : "Delete?") : "Delete"}</button>}
+            </div>
+          ))}
+        </div>
+      ))}
+      <button onClick={settings} style={linkBtn}>Calendar settings</button>
+
+      {/* ── Add a reminder: a sheet from the bottom ── */}
+      {sheet && <>
+        <div onClick={() => { if (!busy) setSheet(null); }} style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,0.6)", zIndex: 224 }}/>
+        <div role="dialog" aria-label="Add a reminder" style={{ position: "fixed", left: 0, right: 0, bottom: 0, zIndex: 225, background: "#141824", borderTop: "1px solid #2a3050", borderRadius: "16px 16px 0 0", padding: "16px 16px calc(16px + env(safe-area-inset-bottom))", maxHeight: "88vh", overflowY: "auto", maxWidth: 560, margin: "0 auto" }}>
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, marginBottom: 10 }}>
+            <span style={{ fontSize: 17, fontWeight: 800, color: "#e8eaf0" }}>Add a reminder</span>
+            <button onClick={() => { haptic(); setSheet(null); }} disabled={!!busy} aria-label="Close" style={{ ...mini, padding: "6px 10px" }}>✕</button>
+          </div>
+          <input value={sheet.title} onChange={e => { const v = e.target.value; setSheet(s => ({ ...s, title: v, err: null })); }} placeholder="What, e.g. Bins out" maxLength={120} autoFocus style={inp}/>
+          <div style={label}>When</div>
+          <div style={{ display: "flex", gap: 8 }}>
+            <input type="date" value={sheet.date} onChange={e => { const v = e.target.value; setSheet(s => ({ ...s, date: v, err: null })); }} style={{ ...inp, flex: 1.4 }}/>
+            {sheet.timed && <input type="time" value={sheet.time} onChange={e => { const v = e.target.value; setSheet(s => ({ ...s, time: v || "09:00" })); }} style={{ ...inp, flex: 1 }}/>}
+          </div>
+          <div style={{ display: "flex", gap: 6, marginTop: 8 }}>
+            <button onClick={() => { haptic(); setTimed(false); }} style={{ ...chip(!sheet.timed), flex: 1 }}>All day</button>
+            <button onClick={() => { haptic(); setTimed(true); }} style={{ ...chip(sheet.timed), flex: 1 }}>At a time</button>
+          </div>
+          <div style={label}>Repeat</div>
+          <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+            {CAL_REPEATS.map(([v, l]) => <button key={v} onClick={() => { haptic(); setSheet(s => ({ ...s, repeat: v })); }} style={chip(sheet.repeat === v)}>{l}</button>)}
+          </div>
+          <div style={label}>Remind me</div>
+          <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+            {remindOpts.map(([v, l]) => <button key={String(v)} onClick={() => { haptic(); setSheet(s => ({ ...s, remind: v })); }} style={chip(sheet.remind === v)}>{l}</button>)}
+          </div>
+          {sheet.err && <div style={{ fontSize: 13.5, color: "#ff6b8a", marginTop: 10, lineHeight: 1.5 }}>{sheet.err}</div>}
+          <button onClick={saveAdd} disabled={!!busy} style={{ ...calBtn, width: "100%", marginTop: 14, opacity: busy === "add" ? 0.6 : 1 }}>{busy === "add" ? "Adding…" : "Add to my calendar"}</button>
+        </div>
+      </>}
+    </div>
+  );
+}
+
+// ── Calendar settings (v1.40.0): Diag → Calendar, Glyn's only ─────────────────
+// The Google app's keys, Connect and Disconnect (two-step), and which calendars the page shows.
+function CalSettings({ mfa, onEnterCode, returned, onReturnTaken, onChanged }) {
+  const twoStep = mfa.level === "aal2";
+  const [st, setSt] = useState(null);
+  const [failed, setFailed] = useState(false);
+  const [busy, setBusy] = useState(null);
+  const [note, setNote] = useState(null);            // {ok, text}
+  const [keys, setKeys] = useState({ id: "", secret: "", open: false });
+  const [signingIn, setSigningIn] = useState(false);
+  const [sure, setSure] = useState(false);           // Disconnect tapped once
+  const [copied, setCopied] = useState(false);
+  const signRef = useRef("");
+  const changed = useRef(onChanged);
+  changed.current = onChanged;
+  const say = (ok, text) => setNote({ ok, text });
+
+  const loadStatus = useCallback(async () => {
+    const r = await calCall("status");
+    if (r.error) setFailed(true); else { setSt(r); setFailed(false); }
+    return r;
+  }, []);
+  useEffect(() => { loadStatus(); }, [loadStatus]);
+  // Back from Google in this window (pop-ups blocked).
+  useEffect(() => {
+    if (!returned) return;
+    onReturnTaken();
+    say(returned === "linked", CAL_RETURN[returned] || CAL_RETURN.error);
+    loadStatus();
+    if (returned === "linked" && changed.current) changed.current();
+  }, [returned, onReturnTaken, loadStatus]);
+  // Google is open in another tab: watch for the sign-in to finish.
+  useEffect(() => {
+    if (!signingIn) return;
+    let stop = false, running = false, timer = null, tries = 0;
+    const tick = async () => {
+      if (stop || running) return;
+      running = true; clearTimeout(timer);
+      let r;
+      try { r = await calCall("status"); } finally { running = false; }
+      if (stop) return;
+      tries++;
+      if (r && !r.error && r.linked && r.status === "ok" && (r.consentedAt || "") !== signRef.current) {
+        setSigningIn(false); setSt(r); haptic("success"); say(true, CAL_RETURN.linked);
+        if (changed.current) changed.current();
+        return;
+      }
+      if (tries >= 200) { setSigningIn(false); say(false, "Connecting didn't finish. Tap Connect to try again."); return; }
+      timer = setTimeout(tick, 3000);
+    };
+    tick();
+    const onVis = () => { if (!document.hidden) tick(); };
+    document.addEventListener("visibilitychange", onVis);
+    return () => { stop = true; clearTimeout(timer); document.removeEventListener("visibilitychange", onVis); };
+  }, [signingIn]);
+
+  const saveKeys = async () => {
+    if (busy) return;
+    haptic(); setNote(null); setBusy("keys");
+    const r = await calCall("config", { clientId: keys.id.trim(), clientSecret: keys.secret.trim() });
+    setBusy(null);
+    if (r.error) { say(false, calErrText(r.error)); return; }
+    haptic("success");
+    setKeys({ id: "", secret: "", open: false });
+    say(true, "Keys saved. Now tap Connect Google Calendar.");
+    await loadStatus();
+  };
+  const connect = async () => {
+    if (busy) return;
+    haptic(); setNote(null); setBusy("link");
+    const r = await calCall("link");
+    setBusy(null);
+    if (!r.url) { say(false, calErrText(r.error)); return; }
+    signRef.current = (st && st.consentedAt) || "";
+    const w = window.open(r.url, "_blank");
+    if (w) { try { w.opener = null; } catch (e) {} setSigningIn(true); return; }
+    window.location.href = r.url;   // pop-ups blocked: sign in in this window instead
+  };
+  const disconnect = async () => {
+    if (!sure) { haptic(); setSure(true); return; }
+    haptic(); setSure(false); setBusy("unlink");
+    const r = await calCall("unlink");
+    setBusy(null);
+    if (r.error) { say(false, calErrText(r.error)); return; }
+    say(true, "Disconnected. The Vaulted calendar stays in Google.");
+    await loadStatus();
+    if (changed.current) changed.current();
+  };
+  const toggle = async c => {
+    if (busy || c.vaulted) return;
+    haptic(); setNote(null);
+    const next = st.calendars.map(x => (x.id === c.id ? { ...x, on: !x.on } : x));
+    setSt(s => ({ ...s, calendars: next }));
+    setBusy("pick");
+    const r = await calCall("pick", { on: next.filter(x => x.on && !x.vaulted).map(x => x.id) });
+    setBusy(null);
+    if (r.error || r.status !== "ok") { say(false, r.status === "reauth" ? "Google needs you to connect again." : r.problem || calErrText(r.error)); loadStatus(); return; }
+    if (Array.isArray(r.calendars) && r.calendars.length) setSt(s => ({ ...s, calendars: r.calendars }));
+    if (changed.current) changed.current();
+  };
+  const copyRedirect = async () => {
+    haptic();
+    try { await navigator.clipboard.writeText(st.redirect); setCopied(true); setTimeout(() => setCopied(false), 2000); } catch (e) {}
+  };
+
+  // ── Styles (as Bank & two-step) ──
+  const box = { background: "#111520", border: "1px solid #1e2535", borderRadius: 8, padding: "11px 12px", marginBottom: 10 };
+  const hd = { fontSize: 13.5, fontWeight: 700, color: "#e8eaf0", marginBottom: 4 };
+  const small = { fontSize: 13, color: SUBTEXT, lineHeight: 1.55 };
+  const mini = { background: "#1e2535", border: "1px solid #2a3050", borderRadius: 7, color: "#8ec5ff", fontSize: 12.5, fontWeight: 700, padding: "7px 11px", cursor: "pointer", whiteSpace: "nowrap", flexShrink: 0, fontFamily: "inherit" };
+  const bigBtn = { background: "#1a3a5a", border: "1px solid #2a5a8a", borderRadius: 10, color: "#8ec5ff", fontSize: 15, fontWeight: 700, padding: "12px", cursor: "pointer", fontFamily: "inherit" };
+  const calBtn = { ...bigBtn, background: CAL_TINT, border: "1px solid rgba(74,208,224,0.5)", color: CAL_COLOR };
+  const inp = { width: "100%", boxSizing: "border-box", background: "#0d1117", border: "1px solid #2a3050", borderRadius: 8, color: "#e8eaf0", fontSize: 15, padding: "11px 12px", marginBottom: 8, fontFamily: "inherit" };
+  const needCode = what => <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, marginTop: 8 }}>
+    <span style={small}>{mfa.hasFactor ? "Enter your two-step code to " + what + "." : "Two-step sign-in is needed: turn it on in Bank & two-step."}</span>
+    {mfa.hasFactor && <button onClick={() => { haptic(); onEnterCode(); }} style={mini}>Enter code</button>}</div>;
+
+  if (!st) return <div style={small}>{failed ? <>Couldn't load the calendar's settings. <button onClick={() => { haptic(); setFailed(false); loadStatus(); }} style={mini}>Try again</button></> : "Loading…"}</div>;
+  const linked = !!st.linked, reauth = linked && st.status === "reauth";
+  const keysOk = !!(keys.id.trim() && keys.secret.trim());
+  const cals = Array.isArray(st.calendars) ? st.calendars : [];
+
+  return (
+    <div>
+      <div style={box}>
+        <div style={hd}>📅 Google Calendar</div>
+        <div style={{ fontSize: 15, fontWeight: 700, color: reauth ? "#ffb84a" : linked ? "#00c88c" : SUBTEXT }}>{!linked ? "Not connected" : reauth ? "Google needs you to connect again" : "Connected"}</div>
+        {linked && st.email && <div style={{ ...small, wordBreak: "break-all" }}>{st.email}</div>}
+        {linked && st.problem && <div style={{ fontSize: 13, color: "#ffb84a", marginTop: 4, lineHeight: 1.5 }}>{st.problem}</div>}
+        {!st.configured && <>
+          <div style={{ ...small, marginTop: 8 }}>1. At <b style={{ color: "#e8eaf0" }}>console.cloud.google.com</b>, make a project and turn on the Google Calendar API.</div>
+          <div style={small}>2. In Google Auth Platform: External, add the three Calendar scopes Vaulted uses, then Publish the app (In production).</div>
+          <div style={small}>3. Make a client: Web application, with this redirect URI:</div>
+          <div style={{ display: "flex", gap: 8, alignItems: "center", margin: "6px 0 8px" }}>
+            <div style={{ flex: 1, minWidth: 0, background: "#0d1117", border: "1px solid #2a3050", borderRadius: 8, padding: "9px 10px", fontSize: 12, color: "#e8eaf0", wordBreak: "break-all", lineHeight: 1.4 }}>{st.redirect}</div>
+            <button onClick={copyRedirect} style={mini}>{copied ? "Copied" : "Copy"}</button>
+          </div>
+          <div style={small}>4. Paste its Client ID and secret here.</div>
+        </>}
+        {(!st.configured || keys.open) && (!twoStep ? needCode("add the keys") : <div style={{ marginTop: 10 }}>
+          <input value={keys.id} onChange={e => { const v = e.target.value; setKeys(k => ({ ...k, id: v })); }} placeholder="Client ID" autoCapitalize="none" autoCorrect="off" spellCheck={false} autoComplete="off" style={inp}/>
+          <input value={keys.secret} onChange={e => { const v = e.target.value; setKeys(k => ({ ...k, secret: v })); }} placeholder="Client secret" autoCapitalize="none" autoCorrect="off" spellCheck={false} autoComplete="off" style={inp}/>
+          <div style={{ display: "flex", gap: 8 }}>
+            <button onClick={saveKeys} disabled={!!busy || !keysOk} style={{ ...bigBtn, flex: 1, opacity: busy === "keys" || !keysOk ? 0.6 : 1 }}>{busy === "keys" ? "Checking…" : "Save keys"}</button>
+            {keys.open && <button onClick={() => { haptic(); setKeys({ id: "", secret: "", open: false }); }} style={{ ...mini, padding: "11px 14px" }}>Cancel</button>}
+          </div>
+        </div>)}
+        {st.configured && !keys.open && (!twoStep ? needCode("connect or change the calendar") : <>
+          {(!linked || reauth) && <button onClick={connect} disabled={!!busy || signingIn} style={{ ...calBtn, width: "100%", marginTop: 10, opacity: busy === "link" ? 0.6 : 1 }}>{signingIn ? "Waiting for Google…" : busy === "link" ? "Opening Google…" : reauth ? "Connect again" : "Connect Google Calendar"}</button>}
+          {signingIn && <div style={{ ...small, marginTop: 8 }}>Pick your account and tick every box. If Google says it hasn't verified the app, tap Advanced, then Go to Vaulted. <button onClick={() => setSigningIn(false)} style={{ ...mini, marginLeft: 6 }}>Stop</button></div>}
+          <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginTop: 10 }}>
+            <button onClick={() => { haptic(); setNote(null); setKeys(k => ({ ...k, open: true })); }} style={mini}>Change keys</button>
+            {linked && <button onClick={disconnect} disabled={!!busy} style={{ ...mini, color: "#ff6b8a" }}>{busy === "unlink" ? "Disconnecting…" : sure ? "Disconnect?" : "Disconnect"}</button>}
+          </div>
+        </>)}
+        {note && <div style={{ fontSize: 13.5, color: note.ok ? "#00c88c" : "#ff6b8a", margin: "8px 0 2px", lineHeight: 1.5 }}>{note.text}</div>}
+      </div>
+
+      {linked && !reauth && cals.length > 0 && (
+        <div style={box}>
+          <div style={hd}>Show on the Calendar page</div>
+          {cals.map((c, i) => (
+            <button key={c.id} onClick={() => toggle(c)} disabled={!!busy || c.vaulted} aria-pressed={!!c.on} style={{ display: "flex", width: "100%", alignItems: "center", gap: 10, padding: "10px 0", background: "none", border: "none", borderBottom: i === cals.length - 1 ? "none" : "1px solid #1a1f2e", cursor: c.vaulted ? "default" : "pointer", fontFamily: "inherit", textAlign: "left" }}>
+              <span style={{ width: 12, height: 12, borderRadius: 4, background: c.vaulted ? CAL_COLOR : c.color || SUBTEXT, flexShrink: 0 }}/>
+              <span style={{ flex: 1, minWidth: 0, fontSize: 14.5, fontWeight: 700, color: "#e8eaf0", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{c.name}{c.vaulted ? " (always)" : ""}</span>
+              <span style={{ width: 22, height: 22, borderRadius: 6, border: "2px solid " + (c.on ? CAL_COLOR : "#2a3050"), background: c.on ? CAL_TINT : "transparent", color: CAL_COLOR, display: "flex", alignItems: "center", justifyContent: "center", fontSize: 14, fontWeight: 800, flexShrink: 0 }}>{c.on ? "✓" : ""}</span>
+            </button>
+          ))}
         </div>
       )}
     </div>
@@ -7646,10 +8258,20 @@ export default function App() {
   const [spotifyReturn,setSpotifyReturn]=useState(()=>{try{const v=new URLSearchParams(window.location.search).get("spotify");return v&&/^[a-z_]{2,16}$/.test(v)?v:null;}catch(e){return null;}});
   const [spotifyNote,setSpotifyNote]=useState(null);   // that result, for the page to show
   const takeSpotifyNote=useCallback(()=>setSpotifyNote(null),[]);
-  // Back from Smartcar Connect (?car=…): handed to the Car page once the role is known.
+  // Back from Smartcar Connect (?car=…): handed to Diag → Car once the role is known.
   const [carReturn,setCarReturn]=useState(()=>{try{const v=new URLSearchParams(window.location.search).get("car");return v&&/^[a-z_]{2,16}$/.test(v)?v:null;}catch(e){return null;}});
   const [carNote,setCarNote]=useState(null);
   const takeCarNote=useCallback(()=>setCarNote(null),[]);
+  // Back from Google's sign-in (?cal=…, v1.40.0): handed to Diag → Calendar on Glyn's phone.
+  const [calReturn,setCalReturn]=useState(()=>{try{const v=new URLSearchParams(window.location.search).get("cal");return v&&/^[a-z_]{2,16}$/.test(v)?v:null;}catch(e){return null;}});
+  const [calNote,setCalNote]=useState(null);
+  const takeCalNote=useCallback(()=>setCalNote(null),[]);
+  // Diag → Car and Diag → Calendar (v1.40.0): opened from their pages, and scrolled to.
+  const [showDiagCar,setShowDiagCar]=useState(false);
+  const [showDiagCal,setShowDiagCal]=useState(false);
+  const [diagScrollTo,setDiagScrollTo]=useState(null);
+  const diagCarRef=useRef(null),diagCalRef=useRef(null);
+  const [calTick,setCalTick]=useState(0);
   const [paySeen,setPaySeen]=useState(()=>loadText(SK.paySeen));
   // Which payment pays each bill, the house-savings pots, and what Vaulted filled in (bank_prefs).
   const [bankPrefs,setBankPrefs]=useState(null);
@@ -7806,16 +8428,26 @@ export default function App() {
     if(isOwner){setSpotifyNote(spotifyReturn);setTab("Spotify");window.scrollTo(0,0);}
     setSpotifyReturn(null);
   },[spotifyReturn,user,roleKnown,isOwner,mfa.checked,mfa.need]);
-  // Back from Smartcar Connect (?car=…): tidy the address, then open the Car page with the result.
+  // Back from Smartcar Connect (?car=…): tidy the address, then open Diag → Car with the result (v1.40.0).
   React.useEffect(()=>{
     if(!carReturn)return;
     try{const u=new URL(window.location.href);u.searchParams.delete("car");window.history.replaceState(null,"",u.pathname+u.search+u.hash);}catch(e){}
   },[]);
   React.useEffect(()=>{
     if(!carReturn||!user||!roleKnown||!mfa.checked||mfa.need)return;
-    setCarNote(carReturn);setTab("Car");window.scrollTo(0,0);
+    if(isOwner){setCarNote(carReturn);openSettings("car");}else setTab("Car");
     setCarReturn(null);
-  },[carReturn,user,roleKnown,mfa.checked,mfa.need]);
+  },[carReturn,user,roleKnown,isOwner,mfa.checked,mfa.need]);
+  // Back from Google's sign-in (?cal=…): tidy the address, then open Diag → Calendar with the result.
+  React.useEffect(()=>{
+    if(!calReturn)return;
+    try{const u=new URL(window.location.href);u.searchParams.delete("cal");window.history.replaceState(null,"",u.pathname+u.search+u.hash);}catch(e){}
+  },[]);
+  React.useEffect(()=>{
+    if(!calReturn||!user||!roleKnown||!mfa.checked||mfa.need)return;
+    if(isOwner){setCalNote(calReturn);openSettings("cal");}
+    setCalReturn(null);
+  },[calReturn,user,roleKnown,isOwner,mfa.checked,mfa.need]);
   // Monzo's sign-in is open in another tab: watch for it to come back (the sign-in time on the
   // server changes), then wait for the approval.
   const linkSigningIn=!!(linkSheet&&linkSheet.phase==="signin");
@@ -7911,6 +8543,31 @@ export default function App() {
   const [spotifyNoticeSeen,setSpotifyNoticeSeen]=useState(()=>load(SK.spotifyNotice,null));
   // Home's Car tile and alerts (both of you): read again on pull to refresh and each time Home comes back.
   const carHome=useCarHome(user,policyTick*2+(tab==="Home"?1:0));
+  // Home's Calendar tile (Glyn only, v1.40.0): read again on pull to refresh, each time Home comes back,
+  // and when the calendar's settings change.
+  const calHome=useCalHome(user,isOwner&&roleKnown,policyTick*4+calTick*2+(tab==="Home"?1:0));
+  // Opens Diag with the Car or Calendar section open, scrolled to it.
+  const openSettings=useCallback(which=>{
+    if(which==="car")setShowDiagCar(true);else setShowDiagCal(true);
+    setTab("Diag");setDiagScrollTo(which);
+  },[]);
+  React.useEffect(()=>{
+    if(!diagScrollTo||tab!=="Diag")return;
+    const t=setTimeout(()=>{const el=(diagScrollTo==="car"?diagCarRef:diagCalRef).current;if(el)el.scrollIntoView({block:"start",behavior:"smooth"});setDiagScrollTo(null);},120);
+    return()=>clearTimeout(t);
+  },[diagScrollTo,tab]);
+  // Paydays, renewals, the MOT and car tax into the Vaulted calendar (Glyn's phone, once Google's
+  // connected): when they change, and once a day anyway. Policies only once they've loaded (two-step).
+  const calPushing=useRef(false);
+  React.useEffect(()=>{
+    if(!user||!isOwner||!roleKnown||dataLoading||!calHome||!calHome.linked||calHome.status!=="ok"||calPushing.current)return;
+    const sent=calPushItems({policies:policyList,carHome,today:localISO()});
+    const h=calHash(sent);
+    const last=load(SK.calPush,null);
+    if(last&&last.h===h&&Date.now()-(Number(last.at)||0)<20*3600000)return;
+    calPushing.current=true;
+    calCall("push",sent).then(r=>{if(r&&r.status==="ok"&&!r.error)save(SK.calPush,{h,at:Date.now()});}).finally(()=>{calPushing.current=false;});
+  },[user,isOwner,roleKnown,dataLoading,calHome,policyList,carHome,paydays]);
   const [carSeen,setCarSeen]=useState(()=>{const v=load(SK.carSeen,[]);return Array.isArray(v)?v:[];});
 
   // Auto-scroll the page while dragging a bill near the top/bottom edge
@@ -10446,12 +11103,13 @@ const calcTimesheetTotals = days => {
     return next.g.name + "'s birthday " + (next.b.days === 0 ? "today" : next.b.days === 1 ? "tomorrow" : next.b.next.toLocaleDateString("en-GB", { day: "numeric", month: "short" }));
   })();
   const movePrice = movePlan && movePlan.mc ? Number(movePlan.mc.newPrice) || 0 : 0;
-  const sectionTiles = (isOwner ? SECTION_TABS : PARTNER_SECTION_TABS).filter(t => t !== "Spotify" || (isOwner && roleKnown)).map(t => ({ t,
+  const sectionTiles = (isOwner ? SECTION_TABS : PARTNER_SECTION_TABS).filter(t => (t !== "Spotify" && t !== "Calendar") || (isOwner && roleKnown)).map(t => ({ t,
     sub: t === "Policies" ? (policyNext ? "Next due " + policyDayNear(policyNext.end_date, todayIso) : "Your policies and deals")
       : t === "Energy" ? (energyPounds != null ? "Heading for £" + Math.round(energyPounds).toLocaleString("en-GB") + " this month" : "Electricity and gas")
       : t === "Gifts" ? giftLine
       : t === "Spotify" ? spotifyTileLine(spotifyHome)
       : t === "Car" ? carTileLine(carHome, isOwner && roleKnown)
+      : t === "Calendar" ? calTileLine(calHome, nowTick)
       : movePrice > 0 ? "£" + Math.round(movePrice / 1000) + "k house plan" : "Plan the move" }));
   // Spotify (Glyn only): signed out after 6 months, or that coming up in the next fortnight (✕ hides it for this sign-in).
   const spotifyAlert = (() => {
@@ -10543,6 +11201,11 @@ const calcTimesheetTotals = days => {
       + (cpv.months.length ? "; earlier months: " + cpv.months.slice(0, 3).map(m => energyMonthName(m.key + "-01") + " " + gbp(m.fuel)).join(", ") : "")
       + (cpv.topup ? "; " + gbp(cpv.topup.amount) + " goes in on " + carShortDay(cpv.topup.next) : "")
       + (cpv.fills[0] ? "; last fill-up " + gbp(cpv.fills[0].pounds) + " at " + cpv.fills[0].station + (cpv.fills[0].town ? ", " + cpv.fills[0].town : "") + " on " + carShortDay(cpv.fills[0].t) : "") + ".");
+    if (isOwner && calHome && calHome.linked && calHome.status === "ok") {   // the calendar (v1.40.0)
+      const cal = calAgenda(calHome.events, todayIso, CAL_DAYS).slice(0, 14);
+      L.push("", "Calendar, the next 2 weeks (Google Calendar): " + (cal.length ? cal.map(d => calDayWord(d.day, todayIso) + (isoDaysBetween(todayIso, d.day) > 1 ? "" : " (" + calShortDate(d.day) + ")") + ": "
+        + d.items.slice(0, 6).map(x => x.t + (x.all ? "" : " at " + calTime(x.s))).join(", ")).join("; ") : "nothing on") + ".");
+    }
     if (gifts.length) L.push("Gifts: " + gifts.length + " people on the list; " + gifts.filter(g => g.christmas_year === giftYear).length + " ticked for Christmas " + giftYear
       + "; " + gbp(gifts.reduce((a, g) => a + giftSpent(g, giftYear), 0)) + " spent this year.");
     const mc = movePlan && movePlan.mc;
@@ -13150,8 +13813,11 @@ const calcTimesheetTotals = days => {
         )}
 
         {tab==="Car"&&(
-          <CarPage user={user} mfa={mfa} isOwner={isOwner&&roleKnown} reloadTick={policyTick} returned={carNote} onReturnTaken={takeCarNote}
-            onEnterCode={()=>setMfa(m=>({...m,need:true,skipped:false}))}/>
+          <CarPage isOwner={isOwner&&roleKnown} reloadTick={policyTick} onSettings={()=>openSettings("car")}/>
+        )}
+
+        {tab==="Calendar"&&isOwner&&roleKnown&&(
+          <CalendarPage reloadTick={policyTick} onSettings={()=>openSettings("cal")}/>
         )}
 
         {tab==="Spotify"&&isOwner&&roleKnown&&(
@@ -13638,7 +14304,34 @@ const calcTimesheetTotals = days => {
               </div>)}
             </div>
 
-            {/* ── 7. CLAUDE CREDIT (Glyn only) ── */}
+            {/* ── 7. CAR AND CALENDAR SETTINGS (Glyn only, v1.40.0) ── */}
+            {isOwner&&roleKnown&&(
+            <div ref={diagCarRef} style={{...card,marginBottom:12,padding:0,scrollMarginTop:70}}>
+              <div onClick={()=>{haptic();setShowDiagCar(v=>!v);}} style={{padding:"14px",cursor:"pointer",display:"flex",alignItems:"center",justifyContent:"space-between"}}>
+                <div style={{fontSize:11.5,color:SUBTEXT,fontWeight:700,letterSpacing:1,textTransform:"uppercase"}}>🚗 Car</div>
+                <span style={{color:SUBTEXT,fontSize:14}}>{showDiagCar?"⌃":"⌄"}</span>
+              </div>
+              {showDiagCar&&(<div style={{padding:"0 14px 14px"}}>
+                <CarSettings mfa={mfa} returned={carNote} onReturnTaken={takeCarNote}
+                  onEnterCode={()=>setMfa(m=>({...m,need:true,skipped:false}))}/>
+              </div>)}
+            </div>
+            )}
+
+            {isOwner&&roleKnown&&(
+            <div ref={diagCalRef} style={{...card,marginBottom:12,padding:0,scrollMarginTop:70}}>
+              <div onClick={()=>{haptic();setShowDiagCal(v=>!v);}} style={{padding:"14px",cursor:"pointer",display:"flex",alignItems:"center",justifyContent:"space-between"}}>
+                <div style={{fontSize:11.5,color:SUBTEXT,fontWeight:700,letterSpacing:1,textTransform:"uppercase"}}>📅 Calendar</div>
+                <span style={{color:SUBTEXT,fontSize:14}}>{showDiagCal?"⌃":"⌄"}</span>
+              </div>
+              {showDiagCal&&(<div style={{padding:"0 14px 14px"}}>
+                <CalSettings mfa={mfa} returned={calNote} onReturnTaken={takeCalNote} onChanged={()=>setCalTick(t=>t+1)}
+                  onEnterCode={()=>setMfa(m=>({...m,need:true,skipped:false}))}/>
+              </div>)}
+            </div>
+            )}
+
+            {/* ── 8. CLAUDE CREDIT (Glyn only) ── */}
             {isOwner&&(
             <div style={{...card,marginBottom:12,padding:0}}>
               <div onClick={()=>{haptic();if(!showDiagAi)loadAiCredit();setShowDiagAi(v=>!v);}} style={{padding:"14px",cursor:"pointer",display:"flex",alignItems:"center",justifyContent:"space-between",gap:8}}>

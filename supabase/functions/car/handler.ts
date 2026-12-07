@@ -15,6 +15,8 @@
 // POST …/car {action:"fuel_find", postcode}         the forecourts in a postcode area, to pick from (two-step)
 // POST …/car {action:"fuel_pick", node, name, brand, postcode}   use that station's price (two-step)
 // POST …/car {action:"fuel_forget"}                 stop using a station's price (two-step)
+// POST …/car {action:"hook_key", amt}                the Application Management Token for the webhook (two-step)
+// POST …/car/webhook                                Smartcar's deliveries, signed with that token (v1.40.0)
 // POST …/car {action:"cron"} + x-cron-key           from the database scheduler, every 4 hours
 //
 // People calls need their Supabase login (Authorization: Bearer <jwt>), checked with the Auth API. It's a
@@ -103,6 +105,7 @@ export async function config() {
     appId: c.app_id || "", clientId: c.client_id || "", secret: c.client_secret || "",
     token: c.token || "", tokenExp: Number(c.token_exp) || 0, dvlaKey: c.dvla_key || "", cronKey: c.cron_key || "",
     ffId: c.ff_client_id || "", ffSecret: c.ff_client_secret || "", ffToken: c.ff_token || "", ffTokenExp: Number(c.ff_token_exp) || 0,
+    amt: c.amt || "",
   };
 }
 const ready = cfg => !!(cfg.clientId && cfg.secret);
@@ -160,7 +163,7 @@ export function problemText(e) {
   if (code === "reauth") return "Smartcar has lost access to the car. Connect it again.";
   if (code === "limit") return "Smartcar's monthly allowance for the car is used up. Readings start again next month.";
   if (code === "busy") return "Smartcar asked Vaulted to slow down. It'll try again shortly.";
-  if (code === "keys_refused") return "Smartcar didn't accept the app's keys. Check them on the Car page.";
+  if (code === "keys_refused") return "Smartcar didn't accept the app's keys. Check them in Diag → Car.";
   if (/^db /.test(m)) return "Couldn't save to Vaulted's database.";
   return "Couldn't reach Smartcar.";
 }
@@ -359,6 +362,19 @@ export function isNewReading(prev, prevAt, r) {
   return prev.odometer_km !== r.odometer_km || prev.fuel_pct !== r.fuel_pct || prev.fuel_l !== r.fuel_l || prev.locked !== r.locked;
 }
 
+// A reading kept: a row when it's new, and it becomes the latest unless the car's already reported since
+// (a poll can bring back what a webhook delivered earlier).
+async function keepReading(link, r, patch) {
+  if (isNewReading(link.latest, link.latest_at, r)) {
+    await upsert("car_readings", [{
+      at: r.at, fetched_at: iso(Date.now()), odometer_km: r.odometer_km ?? null, fuel_pct: r.fuel_pct ?? null, fuel_l: r.fuel_l ?? null,
+      range_km: r.range_km ?? null, lat: r.lat ?? null, lng: r.lng ?? null, locked: r.locked ?? null, data: extraOf(r),
+    }], "at");
+  }
+  const older = link.latest_at && Date.parse(r.at) < Date.parse(link.latest_at);
+  await putLink(older ? patch : { ...patch, latest: r, latest_at: r.at });
+}
+
 // One call to Smartcar for the car's signals, saved. why: cron | page | link.
 async function poll(cfg, link, why) {
   if (!link || !link.vehicle_id || !link.sc_user_id) return { status: "none" };
@@ -370,20 +386,14 @@ async function poll(cfg, link, why) {
   try {
     const { signals, vehicle } = await fetchSignals(cfg, link);
     const r = normalise(signals);
-    if (isNewReading(link.latest, link.latest_at, r)) {
-      await upsert("car_readings", [{
-        at: r.at, fetched_at: iso(Date.now()), odometer_km: r.odometer_km ?? null, fuel_pct: r.fuel_pct ?? null, fuel_l: r.fuel_l ?? null,
-        range_km: r.range_km ?? null, lat: r.lat ?? null, lng: r.lng ?? null, locked: r.locked ?? null, data: extraOf(r),
-      }], "at");
-    }
-    const patch = { latest: r, latest_at: r.at, last_poll_at: iso(Date.now()), status: "ok", last_error: null };
+    const patch = { last_poll_at: iso(Date.now()), status: "ok", last_error: null };
     if (vehicle) {
       if (vehicle.make) patch.make = cut(vehicle.make, 40);
       if (vehicle.model) patch.model = cut(vehicle.model, 60);
       if (num(vehicle.year)) patch.year = num(vehicle.year);
       if (vehicle.powertrainType) patch.powertrain = cut(vehicle.powertrainType, 20);
     }
-    await putLink(patch);
+    await keepReading(link, r, patch);
     return { status: "ok", reading: r };
   } catch (e) {
     const patch = { last_poll_at: iso(Date.now()), last_error: problemText(e) };
@@ -392,6 +402,54 @@ async function poll(cfg, link, why) {
     await putLink(patch).catch(() => {});
     throw e;
   }
+}
+
+// ── The Smartcar webhook (v1.40.0) ───────────────────────────────────────────
+// Without a webhook Smartcar only collects from Kia about once a day, however often it's asked. With the car
+// subscribed to one (set up in the Smartcar Dashboard) it collects as often as Kia allows and posts each
+// change to …/car/webhook. Every delivery is signed with the app's Application Management Token
+// (SC-Signature: hex HMAC-SHA256 of the raw body); the first one is a VERIFY to answer. Deliveries cost
+// none of the month's calls, and while they're arriving the scheduler leaves Smartcar alone.
+const HOOK_QUIET_MS = 12 * 3600000;      // the scheduler skips Smartcar while a delivery came this recently
+const HOOK_PAGE_MS = 2 * 3600000;        // and the page does
+export const webhookUri = () => `${base()}/functions/v1/car/webhook`;
+export async function hmacHex(key, text) {
+  const k = await crypto.subtle.importKey("raw", new TextEncoder().encode(String(key)), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const sig = await crypto.subtle.sign("HMAC", k, new TextEncoder().encode(String(text)));
+  return [...new Uint8Array(sig)].map(b => b.toString(16).padStart(2, "0")).join("");
+}
+// A webhook's signals ({code, body | status, meta: {oemUpdatedAt, retrievedAt} in ms}) in the shape
+// normalise() reads (the API's attributes, with ISO times).
+export function hookSignals(list) {
+  const t = v => (typeof v === "number" && isFinite(v) ? iso(v) : typeof v === "string" ? v : null);
+  return (Array.isArray(list) ? list : []).filter(s => s && s.code).map(s => {
+    const m = s.meta || {};
+    return {
+      attributes: { code: String(s.code), body: s.body, status: { value: s.status ? String(s.status.value || "ERROR") : "SUCCESS" } },
+      meta: { oemUpdatedAt: t(m.oemUpdatedAt), retrievedAt: t(m.retrievedAt) },
+    };
+  });
+}
+export const hooked = (link, gap, now = Date.now()) => !!(link && link.hook_at && now - (Date.parse(link.hook_at) || 0) < gap);
+async function webhook(req, cfg) {
+  const raw = await req.text();
+  if (!cfg.amt) return json({ error: "not_configured" }, 503);   // save the token on Vaulted, then verify again
+  const sig = (req.headers.get("sc-signature") || "").trim().toLowerCase();
+  if (!sig || !sameText(sig, await hmacHex(cfg.amt, raw))) return json({ error: "signature" }, 401);
+  let body = null;
+  try { body = JSON.parse(raw); } catch (_) { return json({ error: "json" }, 400); }
+  const type = String((body && body.eventType) || "");
+  if (type === "VERIFY") return json({ challenge: await hmacHex(cfg.amt, String((body.data && body.data.challenge) || "")) });
+  if (type === "VEHICLE_ERROR") { console.error("smartcar webhook", JSON.stringify(body.data || {}).slice(0, 300)); return json({ ok: true }); }
+  if (type !== "VEHICLE_STATE") return json({ ok: true });
+  const link = await getLink();
+  const vid = body.data && body.data.vehicle && body.data.vehicle.id;
+  if (!link || !link.vehicle_id || !vid || vid !== link.vehicle_id) return json({ ok: true, ignored: true });
+  const r = normalise(hookSignals(body.data.signals));
+  // Signals the webhook doesn't carry keep their last value.
+  const merged = { ...(link.latest && typeof link.latest === "object" ? link.latest : {}), ...r };
+  await keepReading(link, merged, { hook_at: iso(Date.now()), status: "ok", last_error: null });   // it's coming in, so the connection works
+  return json({ ok: true });
 }
 
 // After Connect: find the car among the app's connections, for the Smartcar user if Connect said who
@@ -612,7 +670,8 @@ async function cron(cfg) {
   const link = await getLink();
   const out = {};
   if (link && link.vehicle_id && link.status === "ok" && ready(cfg)) {
-    if (!pollDue(link, CRON_GAP_MS)) out.car = "fresh";
+    if (hooked(link, HOOK_QUIET_MS)) out.car = "webhook";   // deliveries are arriving: no need to ask
+    else if (!pollDue(link, CRON_GAP_MS)) out.car = "fresh";
     else { try { out.car = (await poll(cfg, link, "cron")).status; } catch (e) { out.car = e.code || "error"; } }
   }
   if (link && link.reg && cfg.dvlaKey && Date.now() - (Date.parse(link.dvla_at || "") || 0) >= DVLA_EVERY_MS) {
@@ -639,6 +698,7 @@ export async function handler(req) {
       return json({ ok: true });
     }
     if (req.method !== "POST") return json({ error: "method" }, 405);
+    if (/\/webhook\/?$/.test(url.pathname)) return await webhook(req, cfg);   // Smartcar, signed (v1.40.0)
     const body = await req.json().catch(() => ({}));
 
     if (body.action === "cron") {   // the database scheduler, not a person
@@ -666,6 +726,7 @@ export async function handler(req) {
         permissions: linked && Array.isArray(link.permissions) ? link.permissions : [],
         calls: callsThisMonth(link), callsSoft: CALLS_SOFT, callsHard: CALLS_HARD,
         redirect: redirectUri(),
+        webhook: { url: webhookUri(), keySaved: !!cfg.amt, lastAt: link ? link.hook_at || null : null },
         dvla: { configured: !!cfg.dvlaKey, reg: link ? link.reg || null : null, at: link ? link.dvla_at || null : null, problem: link ? link.dvla_error || null : null },
         fuel: {
           configured: ffReady(cfg), node: link ? link.ff_node || null : null, station: link ? link.ff_station || null : null,
@@ -678,7 +739,7 @@ export async function handler(req) {
       const link = await getLink();
       if (!link || !link.vehicle_id || !ready(cfg)) return json({ linked: false });
       if (link.status !== "ok") return json({ linked: true, status: link.status || null });
-      if (!pollDue(link, REFRESH_GAP_MS)) return json({ linked: true, status: "ok", fresh: true });
+      if (hooked(link, HOOK_PAGE_MS) || !pollDue(link, REFRESH_GAP_MS)) return json({ linked: true, status: "ok", fresh: true });
       try {
         const r = await poll(cfg, link, "page");
         return json({ linked: true, status: r.status });
@@ -797,6 +858,12 @@ export async function handler(req) {
         const p = await ffRefresh(cfg, await getLink(), true);
         return json({ picked: true, price: p ? p.pence : null });
       } catch (e) { return json({ picked: true, error: e.code || "fuelfinder", problem: ffText(e) }); }
+    }
+    if (body.action === "hook_key") {   // the Application Management Token, which signs the webhook (v1.40.0)
+      const amt = String(body.amt || "").trim();
+      if (!SECRET_RE.test(amt)) return json({ error: "bad_amt" }, 400);
+      await upsert("car_config", [{ key: "amt", value: amt, updated_at: iso(Date.now()) }], "key");
+      return json({ saved: true, url: webhookUri() });
     }
     if (body.action === "fuel_forget") {
       await putLink({ ff_node: null, ff_station: null, ff_price: null, ff_price_at: null, ff_checked_at: null, ff_error: null });
