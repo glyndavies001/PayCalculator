@@ -12,7 +12,7 @@
 // POST …/calendar {action:"push", families, items}  paydays, renewals, MOT and tax into the Vaulted calendar
 // POST …/calendar {action:"config", clientId, clientSecret}   save the Google app's keys (two-step)
 // POST …/calendar {action:"link"}                   the Google sign-in address (two-step)
-// POST …/calendar {action:"unlink"}                 forget the sign-in, and tell Google to drop it (two-step)
+// POST …/calendar {action:"unlink"}                 forget the sign-in (two-step)
 // POST …/calendar {action:"cron"} + x-cron-key      from the database scheduler, every 30 minutes
 //
 // People calls need their Supabase login (Authorization: Bearer <jwt>), checked with the Auth API, and
@@ -20,7 +20,9 @@
 // the login's aal claim is aal2. The keys and tokens live in cal_config and cal_links, which the app
 // can't read.
 //
-// Google: the owner's own Google Cloud app (OAuth web client). Scopes: read events and the calendar
+// Google: the owner's own Google Cloud app (OAuth web client): the one Vitals uses for Google Health, so its
+// keys were copied in. Vaulted never revokes Google's access: grants are per Google account and project, so
+// revoking Glyn's calendar sign-in would sign him out of Vitals too. Scopes: read events and the calendar
 // list (everything), and full control of calendars Vaulted makes itself (just "Vaulted"), so Vaulted can
 // never change anything else. The app must be "In production": while it's "Testing", Google ends the
 // sign-in after 7 days. Repeating reminders are one event with a rule (RRULE), so deleting one deletes
@@ -30,7 +32,6 @@
 export const APP_URL = "https://pay-calculator-iota.vercel.app";
 const AUTH = "https://accounts.google.com/o/oauth2/v2/auth";
 const TOKEN = "https://oauth2.googleapis.com/token";
-const REVOKE = "https://oauth2.googleapis.com/revoke";
 const API = "https://www.googleapis.com/calendar/v3";
 export const SCOPES = [
   "https://www.googleapis.com/auth/calendar.events.readonly",
@@ -517,10 +518,8 @@ async function callback(url, cfg) {
     return backToApp("error");
   }
   const refresh = r.data.refresh_token || null;
-  if (!allScopes(r.data.scope) || !refresh) {   // a box left unticked: drop it all, so the next try asks afresh
-    await fetch(`${REVOKE}?token=${enc(refresh || r.data.access_token)}`, { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" } }).catch(() => {});
-    return backToApp(refresh ? "scopes" : "error");
-  }
+  // A box left unticked: nothing's kept, and Connect asks again (with every box). Not revoked: see the top.
+  if (!allScopes(r.data.scope) || !refresh) return backToApp(refresh ? "scopes" : "error");
   const now = Date.now();
   const fresh = {
     ...link, access_token: r.data.access_token, refresh_token: refresh, access_expires: iso(now + (Number(r.data.expires_in) || 3600) * 1000),
@@ -665,10 +664,7 @@ export async function handler(req) {
       });
       return json({ url: `${AUTH}?${q}` });
     }
-    if (body.action === "unlink") {
-      const link = await getLink();
-      const tok = link && (link.refresh_token || link.access_token);
-      if (tok) await fetch(`${REVOKE}?token=${enc(tok)}`, { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" } }).catch(() => {});
+    if (body.action === "unlink") {   // forgotten here only: Google's access isn't revoked (see the top)
       await putLink({ access_token: null, refresh_token: null, access_expires: null, scope: null, status: null, last_error: null, pending_state: null, pending_at: null, events: [], events_at: null });
       return json({ linked: false });
     }
