@@ -391,6 +391,7 @@ const SK = {
   carHome:      "vaulted_car_home",      // Car: the last car_home answer, so Home's tile and the page show straight away
   carSeen:      "vaulted_car_seen",      // Home: car alerts hidden on this phone (each comes back when it changes)
   calHome:      "vaulted_cal_home",      // Calendar: the last cal_home answer, so Home's tile and the page show straight away
+  houseSav:     "vaulted_house_sav",     // Savings: the last house_savings answer, so the tab shows straight away
   calPush:      "vaulted_cal_push",      // Calendar: what this phone last sent to the Vaulted calendar, and when
   // Below kept for backward compat - falls back to defaults if missing
   collapsed:    "vaulted_cat_collapsed", // which category cards are folded (device-local)
@@ -1023,7 +1024,7 @@ function parseTierOverride(v) {
   if (typeof v === "object" && Number.isInteger(v.tierIdx)) return v.period === getCurrentPayPeriodKey() ? v.tierIdx : null;
   return null;
 }
-const APP_VERSION = "1.40.1";
+const APP_VERSION = "1.41.0";
 // What's new: after an update, a note of what's changed shows once on each phone (every version
 // since it was last opened; not on a new install), and again from Diag → App & Status.
 // Add an entry, newest first, with every update you'd notice. Each point is {b: bold start, t: the rest}.
@@ -1032,6 +1033,11 @@ const newsFor = (notes, isOwner) => notes
   .map(n => ({ ...n, items: n.items.filter(it => (!it.owner || isOwner) && (!it.partner || !isOwner)) }))
   .filter(n => n.items.length);
 const WHATS_NEW = [
+  { v: "1.41.0", date: "8 Dec 2026", items: [
+    { b: "Savings", t: " — a new tab in Finance for the House pot: how much is in it, how far it is towards your target, and what you need to put in each month to get there by your moving date, split between you like the joint account. Once there's a month of saving, it shows whether you're on track and how to catch up. The target and date are the Move tab's." },
+    { b: "Calendar", t: " — Glyn's calendar is on your Home now: the next two weeks from the calendars he shows, to look at.", partner: true },
+    { b: "Calendar for Hollie", t: " — Hollie's Home has the Calendar too, showing the calendars you've picked. She can look but not add or delete.", owner: true },
+  ] },
   { v: "1.40.1", date: "7 Dec 2026", items: [
     { b: "Opens faster", t: " — Vaulted opens straight onto Home with what it showed last time, then brings it up to date a moment later (it says Updating… at the top meanwhile). Its code stays on your phone between updates, and the charts load only when you open a page with one." },
     { b: "Paying in early", t: " — a share paid into the joint account up to 2 weeks before payday now counts for that payday, for when pay comes early at Christmas. Until payday it shows as set aside for next month, not as money to spare." },
@@ -1296,11 +1302,11 @@ function verCmp(a, b) {
 // Energy, Gifts and Move, which open straight to their page. Diag is the ⚙️ at the top of every page.
 // Spotify (v1.36.0) is Glyn's only: never in Hollie's lists, and only shown once his role has loaded.
 // Car (v1.38.0) is both of theirs: it's a shared car. Calendar (v1.40.0) is Glyn's only, like Spotify.
-const FINANCE_TABS = ["Overview","Budget","Pay Calc","Settle Up","Timesheet","Payslips"];
+const FINANCE_TABS = ["Overview","Budget","Savings","Pay Calc","Settle Up","Timesheet","Payslips"];   // Savings: v1.41.0
 const SECTION_TABS = ["Calendar","Policies","Energy","Car","Gifts","Move","Spotify"];
 // Hollie's Finance tabs and sections, and every page she can open.
-const PARTNER_FINANCE_TABS = ["Overview","Budget","Pay Calc","Settle Up","Cards"];   // Cards: Hollie's only (v1.35.0)
-const PARTNER_SECTION_TABS = ["Energy","Car","Gifts","Move"];
+const PARTNER_FINANCE_TABS = ["Overview","Budget","Savings","Pay Calc","Settle Up","Cards"];   // Cards: Hollie's only (v1.35.0)
+const PARTNER_SECTION_TABS = ["Calendar","Energy","Car","Gifts","Move"];   // Calendar: Glyn's, view only (v1.41.0)
 const PARTNER_TABS = ["Home", ...PARTNER_FINANCE_TABS, ...PARTNER_SECTION_TABS, "Diag"];
 // Rarely used - in Finance's tabs only when "Show hidden tabs" is on in Diag. Code and data kept.
 const HIDDEN_TABS = ["Pay Info","Tax Year","Leave"];
@@ -3231,6 +3237,188 @@ function FinanceTabs({ tabs, tab, onGo }) {
           }}>{t}</button>
         );
       })}
+    </div>
+  );
+}
+// ── Savings (Finance, both phones; v1.41.0) ─────────────────────────────────
+// The joint House pot against the Move tab's Cash target and "Moving around" month: what's in it, what
+// each payday needs to put in to get there, and, once there's 4 weeks of saving, the pace so far, where
+// that gets you and what gets you back on track. Shares are split like the joint account's.
+const SAV_MIN_DAYS = 28;      // a pace needs this much history
+const SAV_PACE_DAYS = 92;     // and looks back this far at most
+// Whole pounds, rounded up, split between you by the joint shares ({glyn, hollie} in pence).
+function savSplit(pence, shares) {
+  const total = Math.max(0, Math.ceil((Number(pence) || 0) / 100));
+  const g = Number(shares && shares.glyn) || 0, h = Number(shares && shares.hollie) || 0;
+  const glyn = Math.round(total * (g + h > 0 ? g / (g + h) : 0.5));
+  return { total, glyn, hollie: total - glyn };
+}
+// balance (pence) and hist ([[first seen, pence], …]) from house_savings(); goal in pounds; moveDate
+// "YYYY-MM". Paydays count from today up to the moving month (each one a month's saving).
+function savingsPlan({ balance, hist, goal, moveDate, shares, now = new Date() }) {
+  const bal = Math.round(Number(balance) || 0), goalP = Math.round((Number(goal) || 0) * 100), nowMs = now.getTime();
+  const pts = (Array.isArray(hist) ? hist : []).map(r => [Date.parse(r && r[0]), Math.round(Number(r && r[1]) || 0)])
+    .filter(([t]) => Number.isFinite(t) && t <= nowMs).sort((a, b) => a[0] - b[0]);
+  pts.push([nowMs, bal]);
+  const at = ms => { let v = 0; for (const [t, b] of pts) { if (t <= ms) v = b; else break; } return v; };   // 0 before the pot
+  const by = /^\d{4}-\d{2}$/.test(String(moveDate || "")) ? new Date(+moveDate.slice(0, 4), +moveDate.slice(5, 7) - 1, 1) : null;
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const paydays = [];
+  for (let i = 0; i < 240 && paydays.length < 240; i++) {
+    const p = getPayday(now.getFullYear(), now.getMonth() + i);
+    if (p.getTime() >= today) paydays.push(p);
+  }
+  const left = by ? paydays.filter(p => p.getTime() < by.getTime()).length : 0;
+  const need = Math.max(0, goalP - bal);
+  const needPer = left > 0 ? Math.ceil(need / left) : need;
+  const first = pts[0][0];
+  const span = Math.min(SAV_PACE_DAYS, (nowMs - first) / DAY_MS);
+  const pace = span >= SAV_MIN_DAYS ? Math.round((bal - at(nowMs - span * DAY_MS)) / span * 30.4375) : null;
+  const projected = pace != null && by ? bal + Math.max(0, pace) * left : null;
+  const behind = projected != null && need > 0 && projected < goalP;
+  const shortBy = behind ? goalP - projected : 0;
+  const extraPer = behind ? Math.max(0, needPer - Math.max(0, pace)) : 0;
+  const reach = pace > 0 && need > 0 ? paydays[Math.ceil(need / pace) - 1] || null : null;   // the payday that gets there
+  const months = [];
+  for (let i = 5; i >= 0; i--) {
+    const m0 = new Date(now.getFullYear(), now.getMonth() - i, 1).getTime(), m1 = new Date(now.getFullYear(), now.getMonth() - i + 1, 1).getTime();
+    if (m1 <= first) continue;
+    months.push({ month: new Date(m0), saved: at(Math.min(m1 - 1, nowMs)) - at(m0 - 1) });
+  }
+  return {
+    bal, goalP, by, left, need, needPer, need$: savSplit(needPer, shares), pace, projected, behind, shortBy,
+    extra$: savSplit(extraPer, shares), reach, pts, months, done: goalP > 0 && bal >= goalP,
+    pct: goalP > 0 ? Math.min(100, (bal / goalP) * 100) : 0,
+  };
+}
+const savCached = () => { const v = load(SK.houseSav, null); return v && typeof v === "object" && !Array.isArray(v) ? v : null; };
+function SavingsPage({ goal, moveDate, onGoal, onDate, shares, reloadTick, isOwner, nowTick }) {
+  const [data, setData] = useState(savCached);
+  const [state, setState] = useState("loading");    // loading | ready | missing | error
+  const [edit, setEdit] = useState(null);            // {goal, date} while changing the target
+  const loadIt = useCallback(async () => {
+    const { data: d, error } = await jwtRetry(() => supabase.rpc("house_savings"));
+    if (error) { setState(s => (s === "ready" ? s : error.code === "PGRST202" || /house_savings/.test(String(error.message || "")) ? "missing" : "error")); return; }
+    if (d) { setData(d); save(SK.houseSav, d); }
+    setState("ready");
+  }, []);
+  useEffect(() => { loadIt(); }, [loadIt, reloadTick]);
+
+  const card = { background: "#141824", borderRadius: 12, border: "1px solid #1e2535", padding: "13px 14px", marginBottom: 10 };
+  const hdr = { fontSize: 11.5, color: SUBTEXT, fontWeight: 700, letterSpacing: 1, textTransform: "uppercase", marginBottom: 4 };
+  const small = { fontSize: 13, color: SUBTEXT, lineHeight: 1.5 };
+  const big = { fontSize: 30, fontWeight: 800, color: "#e8eaf0", letterSpacing: -0.5 };
+  const inp = { width: "100%", boxSizing: "border-box", background: "#0d1117", border: "1px solid #2a3050", borderRadius: 8, color: "#e8eaf0", fontSize: 15, padding: "10px 11px", fontFamily: "inherit", colorScheme: "dark" };
+  const btn = { background: "rgba(74,158,255,0.14)", border: "1px solid #4a9eff", borderRadius: 9, color: "#4a9eff", fontSize: 14, fontWeight: 700, padding: "10px 14px", cursor: "pointer", fontFamily: "inherit" };
+  const linkBtn = { background: "transparent", border: "none", color: "#8ec5ff", fontSize: 13, fontWeight: 700, padding: "4px 0", cursor: "pointer", fontFamily: "inherit" };
+  const money = p => "£" + Math.round((Number(p) || 0) / 100).toLocaleString("en-GB");
+  const pounds$ = n => "£" + (Number(n) || 0).toLocaleString("en-GB");
+  const monthYear = d => d.toLocaleDateString("en-GB", { month: "long", year: "numeric" });
+  const who = sp => " (Glyn " + pounds$(sp.glyn) + ", Hollie " + pounds$(sp.hollie) + ")";
+
+  if (!data) {
+    return <div style={{ ...card, textAlign: "center", padding: "22px 14px" }}><div style={small}>{state === "loading" ? "Loading…" : state === "missing" ? "Savings isn't set up on the server yet." : "Couldn't load the House pot."}</div>
+      {state === "error" && <button onClick={() => { haptic(); setState("loading"); loadIt(); }} style={{ ...btn, marginTop: 12 }}>Try again</button>}</div>;
+  }
+  if (!data.found) {
+    return <div style={card}><div style={{ fontSize: 16, fontWeight: 800, color: "#e8eaf0", marginBottom: 6 }}>No House pot yet</div>
+      <div style={small}>Savings follows the pot called House in your joint Monzo account. It shows here once {isOwner ? "Vaulted" : "Glyn's phone"} has checked Monzo.</div></div>;
+  }
+  const plan = savingsPlan({ balance: data.balance, hist: data.hist, goal, moveDate, shares, now: new Date(nowTick || Date.now()) });
+  const set = !!(plan.goalP > 0 && plan.by);
+  const startEdit = () => { haptic(); setEdit({ goal: goal != null ? String(goal) : "", date: moveDate || "" }); };
+  const saveEdit = () => {
+    const g = String(edit.goal).replace(/[£,\s]/g, "");
+    const gv = g === "" ? null : Number(g);
+    if (gv != null && !(Number.isFinite(gv) && gv >= 0 && gv < 1e8)) return;
+    haptic();
+    if (gv !== (goal == null ? null : Number(goal))) onGoal(gv);
+    if ((edit.date || null) !== (moveDate || null)) onDate(edit.date || null);
+    setEdit(null);
+  };
+  const chart = plan.pts.filter(([, b]) => b > 0).length >= 1 && plan.pts.length >= 3 ? plan.pts.map(([t, b]) => ({ t, v: b / 100 })) : null;
+
+  return (
+    <div style={{ overflowX: "hidden" }}>
+      <div style={card}>
+        <div style={hdr}>{data.name || "House"} pot</div>
+        <div style={big}>{money(plan.bal)}</div>
+        {plan.goalP > 0 && <>
+          <div style={{ height: 8, borderRadius: 4, background: "#1e2535", marginTop: 10, overflow: "hidden" }}>
+            <div style={{ height: "100%", width: plan.pct + "%", background: "#00c88c" }}/>
+          </div>
+          <div style={{ ...small, marginTop: 6 }}>{Math.floor(plan.pct)}% of {money(plan.goalP)}{plan.by ? " by " + monthYear(plan.by) : ""}</div>
+        </>}
+        {!edit && <button onClick={startEdit} style={linkBtn}>{set ? "Change the target or date" : "Set a target and date"}</button>}
+        {edit && (
+          <div style={{ marginTop: 8 }}>
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
+              <div><div style={{ ...hdr, marginBottom: 4 }}>Target £</div><input value={edit.goal} inputMode="decimal" onChange={e => { const v = e.target.value; setEdit(x => ({ ...x, goal: v })); }} placeholder="20000" style={inp}/></div>
+              <div><div style={{ ...hdr, marginBottom: 4 }}>By</div><input type="month" value={edit.date} onChange={e => { const v = e.target.value; setEdit(x => ({ ...x, date: v })); }} style={inp}/></div>
+            </div>
+            <div style={{ ...small, marginTop: 6 }}>The same as the Move tab's Cash target and Moving around.</div>
+            <div style={{ display: "flex", gap: 8, marginTop: 8 }}>
+              <button onClick={saveEdit} style={{ ...btn, flex: 1 }}>Save</button>
+              <button onClick={() => { haptic(); setEdit(null); }} style={{ ...btn, flex: 1, background: "#1e2535", borderColor: "#2a3050", color: SUBTEXT }}>Cancel</button>
+            </div>
+          </div>
+        )}
+      </div>
+
+      {set && (
+        <div data-sav="plan" style={{ ...card, borderColor: plan.behind ? "#ffb84a" : plan.done || (plan.pace != null && !plan.behind) ? "#1a4030" : "#1e2535" }}>
+          {plan.done ? <div style={{ fontSize: 16, fontWeight: 800, color: "#00c88c" }}>Target reached 🎉</div>
+          : plan.left === 0 ? <div style={{ fontSize: 15, fontWeight: 700, color: "#ffb84a" }}>{monthYear(plan.by)} is here, with {money(plan.need)} still to go.</div>
+          : plan.pace == null ? <>
+              <div style={hdr}>To get there</div>
+              <div style={{ fontSize: 22, fontWeight: 800, color: "#e8eaf0" }}>{pounds$(plan.need$.total)} a month</div>
+              <div style={{ ...small, marginTop: 4 }}>{pounds$(plan.need$.glyn)} from Glyn and {pounds$(plan.need$.hollie)} from Hollie, split like the joint account, for the {plan.left} payday{plan.left === 1 ? "" : "s"} before {monthYear(plan.by)}.</div>
+              <div style={{ ...small, marginTop: 6 }}>Once there's a month of saving, this shows whether you're on track.</div>
+            </>
+          : plan.behind ? <>
+              <div style={{ fontSize: 16, fontWeight: 800, color: "#ffb84a" }}>Behind</div>
+              <div style={{ ...small, marginTop: 4 }}>At {money(Math.max(0, plan.pace))} a month you'll have {money(plan.projected)} by {monthYear(plan.by)}, {money(plan.shortBy)} short.</div>
+              <div style={{ ...hdr, marginTop: 10 }}>To get back on track</div>
+              <div style={{ fontSize: 15, fontWeight: 700, color: "#e8eaf0" }}>{pounds$(plan.extra$.total)} more a month{who(plan.extra$)}</div>
+              <div style={{ ...small, marginTop: 2 }}>or {money(plan.shortBy)} in one go now. That's {pounds$(plan.need$.total)} a month in all{who(plan.need$)}.</div>
+            </>
+          : <>
+              <div style={{ fontSize: 16, fontWeight: 800, color: "#00c88c" }}>On track</div>
+              <div style={{ ...small, marginTop: 4 }}>At {money(plan.pace)} a month you'll have {money(plan.projected)} by {monthYear(plan.by)}{plan.reach ? ", reaching " + money(plan.goalP) + " in " + monthYear(plan.reach) : ""}.</div>
+              <div style={{ ...small, marginTop: 4 }}>You need {pounds$(plan.need$.total)} a month{who(plan.need$)}.</div>
+            </>}
+        </div>
+      )}
+
+      {chart && (
+        <div style={card}>
+          <div style={hdr}>So far</div>
+          <ChartBox height={150}>{R => (
+            <R.ResponsiveContainer width="100%" height={150}>
+              <R.LineChart data={chart} margin={{ top: 8, right: 8, left: -12, bottom: 0 }}>
+                <R.CartesianGrid strokeDasharray="3 3" stroke="#1e2535" vertical={false}/>
+                <R.XAxis dataKey="t" type="number" scale="time" domain={["dataMin", "dataMax"]} tick={{ fill: SUBTEXT, fontSize: 11 }} tickFormatter={t => new Date(t).toLocaleDateString("en-GB", { month: "short" })} minTickGap={24}/>
+                <R.YAxis tick={{ fill: SUBTEXT, fontSize: 11 }} tickFormatter={v => "£" + (v >= 1000 ? Math.round(v / 100) / 10 + "k" : v)} width={48}/>
+                <R.Tooltip contentStyle={{ background: "#141824", border: "1px solid #2a3050", borderRadius: 8, color: "#e8eaf0" }} labelFormatter={t => new Date(t).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" })} formatter={v => ["£" + Math.round(v).toLocaleString("en-GB"), "In the pot"]}/>
+                <R.Line type="stepAfter" dataKey="v" stroke="#00c88c" strokeWidth={2} dot={false} isAnimationActive={false}/>
+              </R.LineChart>
+            </R.ResponsiveContainer>
+          )}</ChartBox>
+        </div>
+      )}
+
+      {plan.months.length > 0 && (
+        <div style={card}>
+          <div style={hdr}>Each month</div>
+          {[...plan.months].reverse().map(m => (
+            <div key={m.month.getTime()} style={{ display: "flex", justifyContent: "space-between", fontSize: 14, padding: "5px 0", borderBottom: "1px solid #1a1f2e" }}>
+              <span style={{ color: SUBTEXT }}>{monthYear(m.month)}</span>
+              <span style={{ fontWeight: 700, color: m.saved > 0 ? "#00c88c" : m.saved < 0 ? "#ff6b8a" : SUBTEXT }}>{m.saved < 0 ? "−" + money(-m.saved) + " taken out" : m.saved > 0 ? "+" + money(m.saved) : "£0"}</span>
+            </div>
+          ))}
+        </div>
+      )}
+      <div style={{ ...small, textAlign: "center", padding: "4px 0 8px" }}>From {isOwner ? "Monzo" : "Glyn's Monzo link"}{data.at ? " · checked " + agoText(data.at) : ""}</div>
     </div>
   );
 }
@@ -7763,7 +7951,7 @@ function calNext(h, now = Date.now()) {
 function calTileLine(h, now = Date.now()) {
   if (!h) return "Your Google Calendar";
   if (!h.linked) return "Connect Google Calendar";
-  if (h.status === "reauth") return "Connect Google Calendar again";
+  if (h.status === "reauth" && !h.viewer) return "Connect Google Calendar again";
   const n = calNext(h, now);
   if (!n) return "Nothing in the next 2 weeks";
   return calDayWord(n.day, localISO(new Date(now))) + (n.x.all ? "" : " " + calTime(n.x.s)) + " · " + n.x.t;
@@ -7805,7 +7993,17 @@ function calPushItems({ policies, carHome, today }) {
 // A short fingerprint of what was sent, so it's only sent again when something's changed.
 const calHash = v => { const s = JSON.stringify(v); let h = 5381; for (let i = 0; i < s.length; i++) h = ((h << 5) + h + s.charCodeAt(i)) | 0; return String(h >>> 0) + ":" + s.length; };
 
-function CalendarPage({ reloadTick, onSettings }) {
+// viewer (Hollie's phone, v1.41.0): Glyn's calendars as he shows them, to look at only: no adding or
+// deleting, no settings, and the events come from what the server last read (every 30 minutes).
+function calNotLinked(icon, card, small) {   // Hollie's phone, when Glyn hasn't connected Google
+  return (
+    <div style={{ ...card, textAlign: "center", padding: "22px 14px", lineHeight: 1.55 }}>
+      <div style={{ marginBottom: 8, display: "flex", justifyContent: "center" }}>{icon}</div>
+      <div style={small}>Glyn's calendar isn't connected at the moment.</div>
+    </div>
+  );
+}
+function CalendarPage({ reloadTick, onSettings, viewer = false }) {
   const [home, setHome] = useState(calCached);
   const [state, setState] = useState("loading");     // loading | ready | missing | error
   const [checking, setChecking] = useState(false);   // asking Google for the latest
@@ -7832,7 +8030,7 @@ function CalendarPage({ reloadTick, onSettings }) {
       return;
     }
     setState("ready");
-    if (!h.data || !h.data.linked || h.data.status !== "ok") return;
+    if (viewer || !h.data || !h.data.linked || h.data.status !== "ok") return;
     setChecking(true);
     const r = await calCall("events", force ? { force: true } : {});
     setChecking(false);
@@ -7840,7 +8038,7 @@ function CalendarPage({ reloadTick, onSettings }) {
     if (r.problem) setNote({ ok: false, text: r.problem });
     else if (r.error && r.error !== "network") setNote({ ok: false, text: calErrText(r.error) });
     if (Array.isArray(r.events)) keep(r.events);
-  }, [loadHome, keep]);
+  }, [loadHome, keep, viewer]);
   useEffect(() => { loadPage(false); }, [loadPage]);
   // Pull to refresh.
   const firstTick = useRef(reloadTick);
@@ -7896,7 +8094,8 @@ function CalendarPage({ reloadTick, onSettings }) {
       <button onClick={() => { haptic(); setState("loading"); loadPage(false); }} style={{ ...calBtn, width: "100%", marginTop: 12 }}>Try again</button>);
   }
   const h = home || {};
-  if (!h.linked || h.status === "reauth") {
+  if (viewer && !h.linked) return calNotLinked(icon, card, small);
+  if (!viewer && (!h.linked || h.status === "reauth")) {
     const again = !!h.linked;
     return (
       <div style={{ ...card, borderColor: again ? "#ffb84a" : "#1e2535" }}>
@@ -7917,8 +8116,8 @@ function CalendarPage({ reloadTick, onSettings }) {
     <div style={{ overflowX: "hidden" }}>
       {note && <div style={{ ...card, borderColor: note.ok ? "#1a4030" : "#5a1a2a", color: note.ok ? "#00c88c" : "#ff6b8a", fontSize: 13.5, fontWeight: 600 }}>{note.text}</div>}
       <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, marginBottom: 10 }}>
-        <span style={{ fontSize: 13, color: SUBTEXT }}>{checking ? "Checking Google…" : "The next 2 weeks"}</span>
-        <button onClick={openAdd} style={{ ...calBtn, padding: "9px 16px", fontSize: 14.5 }}>+ Add</button>
+        <span style={{ fontSize: 13, color: SUBTEXT }}>{checking ? "Checking Google…" : viewer ? "The next 2 weeks, from Glyn's calendar" : "The next 2 weeks"}</span>
+        {!viewer && <button onClick={openAdd} style={{ ...calBtn, padding: "9px 16px", fontSize: 14.5 }}>+ Add</button>}
       </div>
       {!agenda.length && <div style={{ ...card, textAlign: "center", padding: "20px 14px" }}><div style={{ fontSize: 15, fontWeight: 700, color: "#e8eaf0" }}>Nothing in the next 2 weeks</div></div>}
       {agenda.map(d => (
@@ -7931,12 +8130,13 @@ function CalendarPage({ reloadTick, onSettings }) {
                 <span style={{ display: "block", fontSize: 15, fontWeight: 700, color: "#e8eaf0", wordBreak: "break-word" }}>{x.t}</span>
                 <span style={{ display: "block", fontSize: 12.5, color: SUBTEXT }}>{calWhen(x)}{x.rec ? " · repeats" : ""}</span>
               </span>
-              {x.k === "r" && <button onClick={() => remove(x)} disabled={!!busy} style={{ ...mini, color: "#ff6b8a" }}>{busy === "rm:" + x.id ? "Deleting…" : sureId === x.id ? (x.rec ? "Delete every one?" : "Delete?") : "Delete"}</button>}
+              {x.k === "r" && !viewer && <button onClick={() => remove(x)} disabled={!!busy} style={{ ...mini, color: "#ff6b8a" }}>{busy === "rm:" + x.id ? "Deleting…" : sureId === x.id ? (x.rec ? "Delete every one?" : "Delete?") : "Delete"}</button>}
             </div>
           ))}
         </div>
       ))}
-      <button onClick={settings} style={linkBtn}>Calendar settings</button>
+      {viewer ? (h.status === "reauth" && <div style={{ ...small, textAlign: "center", padding: "6px 0" }}>Not updating at the moment: Glyn needs to connect Google again.</div>)
+        : <button onClick={settings} style={linkBtn}>Calendar settings</button>}
 
       {/* ── Add a reminder: a sheet from the bottom ── */}
       {sheet && <>
@@ -8631,7 +8831,8 @@ export default function App() {
   const carHome=useCarHome(user,policyTick*2+(tab==="Home"?1:0));
   // Home's Calendar tile (Glyn only, v1.40.0): read again on pull to refresh, each time Home comes back,
   // and when the calendar's settings change.
-  const calHome=useCalHome(user,isOwner&&roleKnown,policyTick*4+calTick*2+(tab==="Home"?1:0));
+  // Both phones (v1.41.0): Hollie's gets what Glyn shows, to look at only.
+  const calHome=useCalHome(user,roleKnown,policyTick*4+calTick*2+(tab==="Home"?1:0));
   // Opens Diag with the Car or Calendar section open, scrolled to it.
   const openSettings=useCallback(which=>{
     if(which==="car")setShowDiagCar(true);else setShowDiagCal(true);
@@ -11222,7 +11423,8 @@ const calcTimesheetTotals = days => {
     return next.g.name + "'s birthday " + (next.b.days === 0 ? "today" : next.b.days === 1 ? "tomorrow" : next.b.next.toLocaleDateString("en-GB", { day: "numeric", month: "short" }));
   })();
   const movePrice = movePlan && movePlan.mc ? Number(movePlan.mc.newPrice) || 0 : 0;
-  const sectionTiles = (isOwner ? SECTION_TABS : PARTNER_SECTION_TABS).filter(t => (t !== "Spotify" && t !== "Calendar") || (isOwner && roleKnown)).map(t => ({ t,
+  const sectionTiles = (isOwner ? SECTION_TABS : PARTNER_SECTION_TABS).filter(t => t === "Spotify" ? isOwner && roleKnown
+    : t === "Calendar" ? roleKnown && (isOwner || !!(calHome && calHome.linked)) : true).map(t => ({ t,
     sub: t === "Policies" ? (policyNext ? "Next due " + policyDayNear(policyNext.end_date, todayIso) : "Your policies and deals")
       : t === "Energy" ? (energyPounds != null ? "Heading for £" + Math.round(energyPounds).toLocaleString("en-GB") + " this month" : "Electricity and gas")
       : t === "Gifts" ? giftLine
@@ -13936,8 +14138,8 @@ const calcTimesheetTotals = days => {
           <CarPage isOwner={isOwner&&roleKnown} reloadTick={policyTick} onSettings={()=>openSettings("car")}/>
         )}
 
-        {tab==="Calendar"&&isOwner&&roleKnown&&(
-          <CalendarPage reloadTick={policyTick} onSettings={()=>openSettings("cal")}/>
+        {tab==="Calendar"&&roleKnown&&(
+          <CalendarPage reloadTick={policyTick} viewer={!isOwner} onSettings={isOwner?()=>openSettings("cal"):null}/>
         )}
 
         {tab==="Spotify"&&isOwner&&roleKnown&&(
@@ -13946,6 +14148,13 @@ const calcTimesheetTotals = days => {
         )}
 
         {tab==="Cards"&&!isOwner&&<CardsPage cards={cards} onChange={saveCards}/>}
+
+        {tab==="Savings"&&(
+          <SavingsPage goal={((movePlan&&movePlan.deposit)||{}).goal} moveDate={((movePlan&&movePlan.deposit)||{}).moveDate} isOwner={isOwner}
+            shares={jointWant(jointNext.cyc.next).want} reloadTick={policyTick} nowTick={nowTick}
+            onGoal={v=>savePlan(p=>({...p,deposit:{...(p.deposit||{}),goal:v}}))}
+            onDate={v=>savePlan(p=>({...p,deposit:{...(p.deposit||{}),moveDate:v||null}}))}/>
+        )}
 
         {tab==="Settle Up"&&(()=>{
           const me=isOwner?"glyn":"hollie";
