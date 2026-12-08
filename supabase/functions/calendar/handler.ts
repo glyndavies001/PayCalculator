@@ -15,10 +15,11 @@
 // POST …/calendar {action:"unlink"}                 forget the sign-in (two-step)
 // POST …/calendar {action:"cron"} + x-cron-key      from the database scheduler, every 30 minutes
 //
-// People calls need their Supabase login (Authorization: Bearer <jwt>), checked with the Auth API, and
-// only the owner (profiles.role = 'owner') gets an answer, so Hollie's login is turned away. "Two-step" =
-// the login's aal claim is aal2. The keys and tokens live in cal_config and cal_links, which the app
-// can't read.
+// People calls need their Supabase login (Authorization: Bearer <jwt>), checked with the Auth API. The
+// owner (profiles.role = 'owner') can do everything; Hollie (v1.41.1) can add reminders and delete the
+// ones she added (each reminder records who added it: private extended property by = their user id),
+// and nothing else. "Two-step" = the login's aal claim is aal2. The keys and tokens live in cal_config
+// and cal_links, which the app can't read.
 //
 // Google: the owner's own Google Cloud app (OAuth web client): the one Vitals uses for Google Health, so its
 // keys were copied in. Vaulted never revokes Google's access: grants are per Google account and project, so
@@ -143,9 +144,9 @@ async function caller(req) {
   const c = jwtClaims(jwt) || {};
   return { id: u.id, aal: c.sub === u.id && c.aal === "aal2" ? "aal2" : "aal1" };
 }
-async function isOwner(user) {
+async function roleOf(user) {
   const rows = (await db("GET", `profiles?id=eq.${user.id}&select=role`)) || [];
-  return !!rows[0] && rows[0].role === "owner";
+  return (rows[0] && rows[0].role) || null;
 }
 // What the page shows as the last problem: nothing from inside the database or Google.
 export function problemText(e) {
@@ -325,6 +326,7 @@ export function eventRow(ev, cal) {
     id: String(ev.id).slice(0, 300), cal, t: cut(String(ev.summary || "").trim(), 120) || "(No title)",
     s: start, e: e.date || e.dateTime || start, all,
     k: vp.vaulted === "reminder" ? "r" : vp.vaulted === "push" ? "p" : null, rec: ev.recurringEventId ? 1 : 0,
+    by: vp.vaulted === "reminder" && vp.by ? cut(vp.by, 64) : null,   // who added a reminder (v1.41.1)
   };
 }
 const startMs = x => (x.all ? Date.parse(x.s + "T00:00:00Z") : Date.parse(x.s)) || 0;
@@ -615,7 +617,8 @@ export async function handler(req) {
 
     const user = await caller(req);
     if (!user) return json({ error: "signin" }, 401);
-    if (!(await isOwner(user))) return json({ error: "owner_only" }, 403);
+    const role = await roleOf(user);
+    if (role !== "owner" && !(role && ["add", "remove"].includes(body.action))) return json({ error: "owner_only" }, 403);
 
     if (body.action === "status") {   // no secrets here
       const link = await getLink();
@@ -657,6 +660,7 @@ export async function handler(req) {
         if (body.action === "add") {
           const made = reminderBody(body);
           if (made.error) return json({ error: made.error }, 400);
+          made.body.extendedProperties.private.by = user.id;
           const ev = await insertEvent(link, cfg, made.body);
           const events = await readEvents(link, cfg);
           return json({ linked: true, status: "ok", added: ev.id, events });
@@ -671,6 +675,7 @@ export async function handler(req) {
           if (!r.ok) throw new Error(`event ${r.status}`);
           const vp = (r.data.extendedProperties && r.data.extendedProperties.private) || {};
           if (vp.vaulted !== "reminder") return json({ error: "not_reminder" }, 400);
+          if (role !== "owner" && vp.by !== user.id) return json({ error: "not_yours" }, 403);   // Hollie: only hers
           const target = r.data.recurringEventId || r.data.id;   // every repeat of it
           const d = await call(link, cfg, "DELETE", `/calendars/${cal}/events/${enc(target)}`);
           if (!d.ok && d.status !== 404 && d.status !== 410) throw new Error(`delete event ${d.status}`);

@@ -1024,7 +1024,7 @@ function parseTierOverride(v) {
   if (typeof v === "object" && Number.isInteger(v.tierIdx)) return v.period === getCurrentPayPeriodKey() ? v.tierIdx : null;
   return null;
 }
-const APP_VERSION = "1.41.0";
+const APP_VERSION = "1.41.1";
 // What's new: after an update, a note of what's changed shows once on each phone (every version
 // since it was last opened; not on a new install), and again from Diag → App & Status.
 // Add an entry, newest first, with every update you'd notice. Each point is {b: bold start, t: the rest}.
@@ -1033,6 +1033,10 @@ const newsFor = (notes, isOwner) => notes
   .map(n => ({ ...n, items: n.items.filter(it => (!it.owner || isOwner) && (!it.partner || !isOwner)) }))
   .filter(n => n.items.length);
 const WHATS_NEW = [
+  { v: "1.41.1", date: "8 Dec 2026", items: [
+    { b: "Add to the calendar", t: " — tap + Add on the Calendar page to put a reminder in. Glyn sees it in his Google Calendar too, and you can delete the ones you've added.", partner: true },
+    { b: "Hollie's reminders", t: " — Hollie can add reminders to the Vaulted calendar now, and delete the ones she added. Yours stay yours, and the settings are still only on your phone.", owner: true },
+  ] },
   { v: "1.41.0", date: "8 Dec 2026", items: [
     { b: "Savings", t: " — a new tab in Finance for the House pot: how much is in it, how far it is towards your target, and what you need to put in each month to get there by your moving date, split between you like the joint account. Once there's a month of saving, it shows whether you're on track and how to catch up. The target and date are the Move tab's." },
     { b: "Calendar", t: " — Glyn's calendar is on your Home now: the next two weeks from the calendars he shows, to look at.", partner: true },
@@ -7835,6 +7839,7 @@ const CAL_DAYS = 14;
 const CAL_ERR = {
   network: "No connection. Try again when you're back online.",
   owner_only: "Only Glyn can use the calendar.",
+  not_yours: "You can only delete the reminders you added.",
   two_step: "Enter your two-step code first.",
   bad_client_id: "That Client ID doesn't look right. It ends in .apps.googleusercontent.com.",
   bad_secret: "That Client secret doesn't look right. Copy it again from Google Cloud.",
@@ -7993,8 +7998,6 @@ function calPushItems({ policies, carHome, today }) {
 // A short fingerprint of what was sent, so it's only sent again when something's changed.
 const calHash = v => { const s = JSON.stringify(v); let h = 5381; for (let i = 0; i < s.length; i++) h = ((h << 5) + h + s.charCodeAt(i)) | 0; return String(h >>> 0) + ":" + s.length; };
 
-// viewer (Hollie's phone, v1.41.0): Glyn's calendars as he shows them, to look at only: no adding or
-// deleting, no settings, and the events come from what the server last read (every 30 minutes).
 function calNotLinked(icon, card, small) {   // Hollie's phone, when Glyn hasn't connected Google
   return (
     <div style={{ ...card, textAlign: "center", padding: "22px 14px", lineHeight: 1.55 }}>
@@ -8003,7 +8006,10 @@ function calNotLinked(icon, card, small) {   // Hollie's phone, when Glyn hasn't
     </div>
   );
 }
-function CalendarPage({ reloadTick, onSettings, viewer = false }) {
+// viewer (Hollie's phone, v1.41.0): Glyn's calendars as he shows them; she can add reminders to the
+// Vaulted calendar and delete the ones she added (myId, v1.41.1), but not change settings, and the events
+// come from what the server last read (every 30 minutes) or her own adding.
+function CalendarPage({ reloadTick, onSettings, viewer = false, myId = null }) {
   const [home, setHome] = useState(calCached);
   const [state, setState] = useState("loading");     // loading | ready | missing | error
   const [checking, setChecking] = useState(false);   // asking Google for the latest
@@ -8045,6 +8051,7 @@ function CalendarPage({ reloadTick, onSettings, viewer = false }) {
   useEffect(() => { if (reloadTick !== firstTick.current) loadPage(true); }, [reloadTick, loadPage]);
 
   const settings = () => { haptic(); if (onSettings) onSettings(); };
+  const reauthText = viewer ? "Glyn needs to connect Google again on his phone." : "Google needs you to connect again, in Calendar settings.";
   const openAdd = () => { haptic(); setNote(null); setSureId(null); setSheet({ title: "", date: today, timed: false, time: "09:00", repeat: "none", remind: 360, err: null }); };
   const setTimed = timed => setSheet(s => ({ ...s, timed, remind: timed ? (CAL_REMIND_TIME.some(([v]) => v === s.remind) ? s.remind : 10) : (CAL_REMIND_DAY.some(([v]) => v === s.remind) ? s.remind : 360) }));
   const saveAdd = async () => {
@@ -8056,12 +8063,12 @@ function CalendarPage({ reloadTick, onSettings, viewer = false }) {
     const r = await calCall("add", { title, date: sheet.date, time: sheet.timed ? sheet.time : "", repeat: sheet.repeat, remind: sheet.remind });
     setBusy(null);
     if (r.error || r.status !== "ok") {
-      setSheet(s => (s ? { ...s, err: r.status === "reauth" ? "Google needs you to connect again, in Calendar settings." : r.problem || calErrText(r.error) } : s));
+      setSheet(s => (s ? { ...s, err: r.status === "reauth" ? reauthText : r.problem || calErrText(r.error) } : s));
       if (r.status === "reauth") loadHome();
       return;
     }
     haptic("success"); setSheet(null);
-    setNote({ ok: true, text: "Added to your Vaulted calendar." });
+    setNote({ ok: true, text: viewer ? "Added. It's in Glyn's Google Calendar too." : "Added to your Vaulted calendar." });
     if (Array.isArray(r.events)) keep(r.events);
   };
   const remove = async x => {
@@ -8070,7 +8077,7 @@ function CalendarPage({ reloadTick, onSettings, viewer = false }) {
     haptic(); setSureId(null); setNote(null); setBusy("rm:" + x.id);
     const r = await calCall("remove", { id: x.id });
     setBusy(null);
-    if (r.error || r.status !== "ok") { setNote({ ok: false, text: r.status === "reauth" ? "Google needs you to connect again, in Calendar settings." : r.problem || calErrText(r.error) }); return; }
+    if (r.error || r.status !== "ok") { setNote({ ok: false, text: r.status === "reauth" ? reauthText : r.problem || calErrText(r.error) }); return; }
     if (Array.isArray(r.events)) keep(r.events);
   };
 
@@ -8117,7 +8124,7 @@ function CalendarPage({ reloadTick, onSettings, viewer = false }) {
       {note && <div style={{ ...card, borderColor: note.ok ? "#1a4030" : "#5a1a2a", color: note.ok ? "#00c88c" : "#ff6b8a", fontSize: 13.5, fontWeight: 600 }}>{note.text}</div>}
       <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, marginBottom: 10 }}>
         <span style={{ fontSize: 13, color: SUBTEXT }}>{checking ? "Checking Google…" : viewer ? "The next 2 weeks, from Glyn's calendar" : "The next 2 weeks"}</span>
-        {!viewer && <button onClick={openAdd} style={{ ...calBtn, padding: "9px 16px", fontSize: 14.5 }}>+ Add</button>}
+        {!(viewer && h.status === "reauth") && <button onClick={openAdd} style={{ ...calBtn, padding: "9px 16px", fontSize: 14.5 }}>+ Add</button>}
       </div>
       {!agenda.length && <div style={{ ...card, textAlign: "center", padding: "20px 14px" }}><div style={{ fontSize: 15, fontWeight: 700, color: "#e8eaf0" }}>Nothing in the next 2 weeks</div></div>}
       {agenda.map(d => (
@@ -8130,7 +8137,7 @@ function CalendarPage({ reloadTick, onSettings, viewer = false }) {
                 <span style={{ display: "block", fontSize: 15, fontWeight: 700, color: "#e8eaf0", wordBreak: "break-word" }}>{x.t}</span>
                 <span style={{ display: "block", fontSize: 12.5, color: SUBTEXT }}>{calWhen(x)}{x.rec ? " · repeats" : ""}</span>
               </span>
-              {x.k === "r" && !viewer && <button onClick={() => remove(x)} disabled={!!busy} style={{ ...mini, color: "#ff6b8a" }}>{busy === "rm:" + x.id ? "Deleting…" : sureId === x.id ? (x.rec ? "Delete every one?" : "Delete?") : "Delete"}</button>}
+              {x.k === "r" && (!viewer || (myId && x.by === myId)) && <button onClick={() => remove(x)} disabled={!!busy} style={{ ...mini, color: "#ff6b8a" }}>{busy === "rm:" + x.id ? "Deleting…" : sureId === x.id ? (x.rec ? "Delete every one?" : "Delete?") : "Delete"}</button>}
             </div>
           ))}
         </div>
@@ -8165,7 +8172,7 @@ function CalendarPage({ reloadTick, onSettings, viewer = false }) {
             {remindOpts.map(([v, l]) => <button key={String(v)} onClick={() => { haptic(); setSheet(s => ({ ...s, remind: v })); }} style={chip(sheet.remind === v)}>{l}</button>)}
           </div>
           {sheet.err && <div style={{ fontSize: 13.5, color: "#ff6b8a", marginTop: 10, lineHeight: 1.5 }}>{sheet.err}</div>}
-          <button onClick={saveAdd} disabled={!!busy} style={{ ...calBtn, width: "100%", marginTop: 14, opacity: busy === "add" ? 0.6 : 1 }}>{busy === "add" ? "Adding…" : "Add to my calendar"}</button>
+          <button onClick={saveAdd} disabled={!!busy} style={{ ...calBtn, width: "100%", marginTop: 14, opacity: busy === "add" ? 0.6 : 1 }}>{busy === "add" ? "Adding…" : viewer ? "Add to the calendar" : "Add to my calendar"}</button>
         </div>
       </>}
     </div>
@@ -14139,7 +14146,7 @@ const calcTimesheetTotals = days => {
         )}
 
         {tab==="Calendar"&&roleKnown&&(
-          <CalendarPage reloadTick={policyTick} viewer={!isOwner} onSettings={isOwner?()=>openSettings("cal"):null}/>
+          <CalendarPage reloadTick={policyTick} viewer={!isOwner} myId={user&&user.id} onSettings={isOwner?()=>openSettings("cal"):null}/>
         )}
 
         {tab==="Spotify"&&isOwner&&roleKnown&&(
