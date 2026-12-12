@@ -397,6 +397,7 @@ const SK = {
   todo:         "vaulted_todo",          // To-do: the last jobs, ticks and quotes read, so it shows straight away
   credit:       "vaulted_credit",        // Credit scores: this login's, kept with its user id (v1.43.0)
   policyView:   "vaulted_policy_view",   // Policies: yours or the other one's, last looked at on this phone (v1.44.0)
+  checkSeen:    "vaulted_check_seen",    // To check: price changes and to-do payments put aside or done (v1.45.0)
   // Below kept for backward compat - falls back to defaults if missing
   collapsed:    "vaulted_cat_collapsed", // which category cards are folded (device-local)
   billSort:     "vaulted_bill_sort",      // how bills are ordered inside a category
@@ -1028,7 +1029,7 @@ function parseTierOverride(v) {
   if (typeof v === "object" && Number.isInteger(v.tierIdx)) return v.period === getCurrentPayPeriodKey() ? v.tierIdx : null;
   return null;
 }
-const APP_VERSION = "1.44.0";
+const APP_VERSION = "1.45.0";
 // What's new: after an update, a note of what's changed shows once on each phone (every version
 // since it was last opened; not on a new install), and again from Diag → App & Status.
 // Add an entry, newest first, with every update you'd notice. Each point is {b: bold start, t: the rest}.
@@ -1037,6 +1038,12 @@ const newsFor = (notes, isOwner) => notes
   .map(n => ({ ...n, items: n.items.filter(it => (!it.owner || isOwner) && (!it.partner || !isOwner)) }))
   .filter(n => n.items.length);
 const WHATS_NEW = [
+  { v: "1.45.0", date: "12 Dec 2026", items: [
+    { b: "Payslips from your email", t: " — once the Google script's added, Xero's payslip emails come into Vaulted by themselves: unlocked with your password and saved as if you'd added them, so Payslips and the Pay Calc keep up.", owner: true },
+    { b: "To check", t: " — a new card on Home for things to approve: documents your providers email (check them, then save as usual), a bill Monzo took a different amount for (update the Budget and its policy), and to-do jobs you've paid for.", owner: true },
+    { b: "To-do from payments", t: " — in a job, tap 💳 Tick it from a Monzo payment and pick who you pay for it. When they're paid, To check asks whether to tick it.", owner: true },
+    { b: "MOT and car tax", t: " — their policies take DVLA's dates by themselves now.", owner: true },
+  ] },
   { v: "1.44.0", date: "12 Dec 2026", items: [
     { b: "Policies", t: " — Home has a Policies section now. Add your own policies and deals as PDFs or photos and Claude fills in the details for you to check, or add them by hand. Sharing a document to Vaulted puts it there too. Glyn's are there as well, under Glyn's: you can see each other's, and change only your own.", partner: true },
     { b: "Spotify", t: " — Home has a Spotify section with your own listening stats: top artists, songs and genres, and how much you listen. Open it and tap Connect Spotify. Glyn has to add your Spotify email to his Spotify app first. Only you see yours.", partner: true },
@@ -8563,7 +8570,8 @@ function useTodoData(user, tick) {
 
 // Calendar → To-do. onToast(msg, undo) is Vaulted's undo toast; onAddBill puts a one-off in the Budget
 // and gives back its id; schedBills (the Budget's one-offs) says whether it's still there.
-function TodoPage({ todo, myId, isOwner, schedBills, onAddBill, onToast }) {
+// payees (v1.45.0): who's been paid from Monzo, on Glyn's phone (null elsewhere): a job can be linked to one.
+function TodoPage({ todo, myId, isOwner, schedBills, onAddBill, onToast, payees = null }) {
   const { data, state, reload, change } = todo;
   const today = localISO();
   const [openId, setOpenId] = useState(null);        // the job open in its sheet
@@ -8578,6 +8586,7 @@ function TodoPage({ todo, myId, isOwner, schedBills, onAddBill, onToast }) {
   const [allHist, setAllHist] = useState(false);
   const [sure, setSure] = useState(null);            // a delete tapped once: "job" | "tick:<day>"
   const [busy, setBusy] = useState(null);
+  const [payeeFor, setPayeeFor] = useState(null);    // the job whose payee is being picked
   const dataRef = useRef(data);
   dataRef.current = data;
   const secs = useMemo(() => todoSections(data, today), [data, today]);
@@ -8706,6 +8715,16 @@ function TodoPage({ todo, myId, isOwner, schedBills, onAddBill, onToast }) {
     change(x => ({ jobs: x.jobs.filter(j => j.id !== job.id), ticks: x.ticks.filter(t => t.job_id !== job.id), quotes: x.quotes.filter(q => q.job_id !== job.id) }));
     setOpenId(null);
     setNote({ ok: true, text: job.title + " deleted." });
+  };
+  // Who's paid for a job (v1.45.0): when a payment to them goes out, Glyn's phone asks to tick it.
+  const linkPayee = async (job, p) => {
+    const fields = p ? { pay_key: p.key, pay_name: String(p.name || "").slice(0, 120) || null, updated_at: stamp() } : { pay_key: null, pay_name: null, updated_at: stamp() };
+    change(x => ({ ...x, jobs: x.jobs.map(j => (j.id === job.id ? { ...j, ...fields } : j)) }));
+    setPayeeFor(null);
+    haptic(p ? "success" : undefined);
+    const { error } = await trackSave(supabase.from("todo_jobs").update(fields).eq("id", job.id));
+    if (error) { failed("todoPayee", error); return; }
+    setSheetNote({ ok: true, text: p ? "When you pay " + p.name + ", Vaulted asks whether to tick this." : "It's not linked to a payment now." });
   };
   // A regular job's next date moved by hand, or a one-off's date to do it by (null = none).
   const setDue = async (job, day) => {
@@ -8935,6 +8954,23 @@ function TodoPage({ todo, myId, isOwner, schedBills, onAddBill, onToast }) {
                 {[...quotes].sort((a, b) => Number(b.chosen) - Number(a.chosen) || (Number(a.price) || 0) - (Number(b.price) || 0)).map(quoteRow)}
               </div>}
 
+              {/* Paid for (v1.45.0): linked to who's paid for it, so a payment asks to tick it */}
+              {job.pay_key ? (
+                <div style={{ ...TD.card, background: "#0f131d" }}>
+                  <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10 }}>
+                    <span style={{ minWidth: 0 }}>
+                      <span style={{ ...TD.hdr, display: "block" }}>Paid for</span>
+                      <span style={{ display: "block", fontSize: 14.5, fontWeight: 700, color: "#e8eaf0", wordBreak: "break-word" }}>💳 {job.pay_name || "A payee"}</span>
+                      <span style={{ display: "block", fontSize: 12.5, color: SUBTEXT, marginTop: 2, lineHeight: 1.45 }}>{payees ? "When they're paid, Vaulted asks whether to tick this." : "When Glyn pays them, his phone asks whether to tick this."}</span>
+                    </span>
+                    {payees && <button onClick={() => { haptic(); setPayeeFor(job.id); }} style={TD.mini}>Change</button>}
+                  </div>
+                  {payees && <button onClick={() => linkPayee(job, null)} style={{ ...TD.mini, marginTop: 8 }}>Unlink</button>}
+                </div>
+              ) : payees && !st.done ? (
+                <button onClick={() => { haptic(); setPayeeFor(job.id); }} style={{ ...TD.mini, width: "100%", padding: "11px", marginBottom: 10 }}>💳 Tick it from a Monzo payment</button>
+              ) : null}
+
               {job.notes && <div style={{ ...TD.card, background: "#0f131d" }}><div style={TD.hdr}>Notes</div><div style={{ fontSize: 14, color: "#e8eaf0", lineHeight: 1.5, whiteSpace: "pre-wrap", wordBreak: "break-word" }}>{job.notes}</div></div>}
 
               <div style={{ display: "flex", gap: 8, marginTop: 4 }}>
@@ -9012,6 +9048,11 @@ function TodoPage({ todo, myId, isOwner, schedBills, onAddBill, onToast }) {
         return <TodoQuoteSheet key={quoteFor.quoteId || "new"} job={job} quote={quote} siblings={data.quotes.filter(q => q.job_id === job.id)}
           myId={myId} today={today} schedBills={schedBills} onAddBill={onAddBill} change={change} onFailed={failed}
           onClose={msg => { setQuoteFor(null); if (msg) setSheetNote({ ok: true, text: msg }); }}/>;
+      })()}
+      {payeeFor && payees && (() => {
+        const job = data.jobs.find(j => j.id === payeeFor);
+        if (!job) return null;
+        return <TodoPayeeSheet payees={payees} current={job.pay_key} onPick={p => linkPayee(job, p)} onClose={() => setPayeeFor(null)}/>;
       })()}
     </div>
   );
@@ -9731,6 +9772,133 @@ function CreditScoreCard({ credit, myId, shared, onShared }) {
   );
 }
 
+// ── From email, and To check (v1.45.0, Glyn's phone) ──────────────────────────────────────
+// A Google script on Glyn's Gmail (scripts/vaulted-inbox.gs) posts payslip PDFs from Xero and PDFs from his
+// policy providers to the inbox function, which unlocks the payslips (Xero locks them with a password) and
+// lists each in inbox_items with the PDF in the private inbox bucket. This phone saves the payslips by
+// itself; policy documents wait under "To check" on Home with two other kinds of thing to approve: a bill
+// Monzo took a different amount for (update the Budget, and the policy linked to it), and a to-do job whose
+// payee has been paid (tick it). Each is approved or put aside once.
+const INBOX_COLS = "id,kind,from_name,from_addr,subject,received_at,file_path,file_name,size,status,note,created_at";
+function useInbox(user, on, tick) {
+  const [items, setItems] = useState([]);
+  const uid = user ? user.id : null;
+  const reload = useCallback(async () => {
+    if (!uid || !on) { setItems([]); return; }
+    const { data, error } = await jwtRetry(() => supabase.from("inbox_items").select(INBOX_COLS).in("status", ["new", "error"]).order("created_at", { ascending: true }));
+    if (error) { if (!/inbox_items|schema cache|does not exist/i.test(String(error.message || ""))) reportDbError("getInbox", error); return; }
+    setItems(data || []);
+  }, [uid, on]);
+  useEffect(() => { reload(); }, [reload, tick]);
+  // Done, put aside, or (status "error", with why) can't be used; a used or unwanted PDF is removed.
+  const mark = useCallback(async (item, status, note = null) => {
+    setItems(l => (status === "new" ? l.map(x => (x.id === item.id ? { ...x, status, note: null } : x)) : status === "error" ? l.map(x => (x.id === item.id ? { ...x, status, note } : x)) : l.filter(x => x.id !== item.id)));
+    const patch = status === "new" ? { status, note: null, done_at: null } : status === "error" ? { status, note: note ? String(note).slice(0, 300) : null } : { status, done_at: new Date().toISOString() };
+    const { error } = await trackSave(supabase.from("inbox_items").update(patch).eq("id", item.id));
+    if (error) reportDbError("inboxMark", error);
+    if ((status === "done" || status === "dismissed") && item.file_path) {
+      const r = await supabase.storage.from("inbox").remove([item.file_path]);
+      if (r.error) console.error("Inbox file not removed:", r.error);
+    }
+  }, []);
+  const file = useCallback(async item => {
+    const { data, error } = await supabase.storage.from("inbox").download(item.file_path);
+    if (error || !data) throw error || new Error("The file isn't there any more.");
+    return new File([data], item.file_name || "Document.pdf", { type: "application/pdf", lastModified: Date.parse(item.received_at || item.created_at) || Date.now() });
+  }, []);
+  return { items, reload, mark, file };
+}
+// "Direct Line", or the sender's domain when the email gave no name.
+const inboxFrom = it => (it.from_name && it.from_name.trim()) || (it.from_addr ? it.from_addr.split("@").pop() : "an email");
+const checkDay = d => new Date(d).toLocaleDateString("en-GB", { day: "numeric", month: "short" });
+
+// Home's list: [{key, icon, title, sub, tone, go: {label, run}, aside: {label, run}}].
+function ToCheckSheet({ items, busy, onClose }) {
+  return (
+    <>
+      <div onClick={() => { if (!busy) onClose(); }} style={tdDim(224)}/>
+      <div role="dialog" aria-label="To check" style={tdSheet(225)}>
+        <TdSheetHead title={"To check" + (items.length ? " · " + items.length : "")} onClose={onClose} busy={busy}/>
+        {!items.length && <div style={{ ...TD.small, padding: "6px 0 10px" }}>Nothing to check.</div>}
+        {items.map(it => (
+          <div key={it.key} style={{ ...TD.card, background: "#0f131d", marginBottom: 8 }}>
+            <div style={{ display: "flex", gap: 10, alignItems: "flex-start" }}>
+              <span style={{ fontSize: 20, lineHeight: "24px", flexShrink: 0 }}>{it.icon}</span>
+              <span style={{ flex: 1, minWidth: 0 }}>
+                <span style={{ display: "block", fontSize: 14.5, fontWeight: 700, color: it.tone || "#e8eaf0", wordBreak: "break-word" }}>{it.title}</span>
+                {it.sub && <span style={{ display: "block", fontSize: 12.5, color: SUBTEXT, marginTop: 2, lineHeight: 1.45, wordBreak: "break-word" }}>{it.sub}</span>}
+              </span>
+            </div>
+            <div style={{ display: "flex", gap: 8, marginTop: 10 }}>
+              {it.go && <button onClick={() => { haptic(); it.go.run(); }} disabled={!!busy} style={{ ...TD.mini, flex: 1, padding: "10px", background: "#1a3a5a", border: "1px solid #2a5a8a", opacity: busy ? 0.6 : 1 }}>{busy === it.key ? "…" : it.go.label}</button>}
+              {it.aside && <button onClick={() => { haptic(); it.aside.run(); }} disabled={!!busy} style={{ ...TD.mini, flex: it.go ? "0 0 auto" : 1, padding: "10px 12px" }}>{it.aside.label}</button>}
+            </div>
+          </div>
+        ))}
+      </div>
+    </>
+  );
+}
+
+// Picking who's paid for a to-do job (Glyn's phone): the payees Monzo shows, the latest first.
+function TodoPayeeSheet({ payees, current, onPick, onClose }) {
+  const [q, setQ] = useState("");
+  const qn = q.trim().toLowerCase();
+  const list = (payees || []).filter(p => !qn || p.name.toLowerCase().includes(qn)).slice(0, 60);
+  return (
+    <>
+      <div onClick={onClose} style={tdDim(226)}/>
+      <div role="dialog" aria-label="Who do you pay for it?" style={tdSheet(227)}>
+        <TdSheetHead title="Who do you pay for it?" onClose={onClose}/>
+        <div style={{ ...TD.small, marginBottom: 8 }}>When a payment to them goes out, Vaulted asks whether to tick this job.</div>
+        <input value={q} onChange={e => setQ(e.target.value)} placeholder="🔍 Search" autoComplete="off" style={{ ...TD.inp, marginBottom: 6 }}/>
+        {!list.length && <div style={{ ...TD.small, padding: "8px 0" }}>{(payees || []).length ? "Nobody by that name in the last few months." : "No payments from Monzo yet."}</div>}
+        {list.map(p => (
+          <button key={p.key} onClick={() => { haptic(); onPick(p); }} style={{ width: "100%", display: "flex", alignItems: "center", gap: 10, background: current === p.key ? "#1a2535" : "none", border: "none", borderTop: "1px solid #1a1f2e", padding: "11px 4px", cursor: "pointer", textAlign: "left", fontFamily: "inherit" }}>
+            <span style={{ flex: 1, minWidth: 0 }}>
+              <span style={{ display: "block", fontSize: 14.5, fontWeight: 700, color: "#e8eaf0", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{p.name}</span>
+              <span style={{ display: "block", fontSize: 12.5, color: SUBTEXT }}>{"Last paid " + checkDay(p.last) + (p.n > 1 ? " · " + p.n + " payments" : "")}</span>
+            </span>
+            <span style={{ fontSize: 14, fontWeight: 700, color: "#e8eaf0", flexShrink: 0 }}>{fmt(p.latest / 100)}</span>
+            {current === p.key && <span style={{ color: "#4a9eff", flexShrink: 0 }}>✓</span>}
+          </button>
+        ))}
+      </div>
+    </>
+  );
+}
+// The people and companies paid from the linked accounts in the last few months (not pots), one per
+// payee across both accounts: [{key (txKey), name, last (Date), latest (pence), n}], latest first.
+function payeesFromGroups(groups) {
+  const by = new Map();
+  for (const g of (groups ? groups.values() : [])) {
+    if (g.pot || !g.txs.length) continue;
+    const k = g.key.slice(g.key.indexOf("|") + 1);
+    const last = g.txs[g.txs.length - 1];
+    const cur = by.get(k);
+    const at = txWhen(last);
+    if (!cur) by.set(k, { key: k, name: g.name, last: at, latest: -Number(last.amount), n: g.txs.length });
+    else { cur.n += g.txs.length; if (at > cur.last) { cur.last = at; cur.latest = -Number(last.amount); cur.name = g.name; } }
+  }
+  return [...by.values()].sort((a, b) => b.last - a.last);
+}
+// A to-do job's latest payment to its payee since it was last done (in the last 45 days): {t, day} or null.
+function todoPaymentFor(job, ticks, txns, today) {
+  if (!job || !job.pay_key || !Array.isArray(txns)) return null;
+  const days = ticks.filter(t => t.job_id === job.id).map(t => t.done_on).sort();
+  const last = days[days.length - 1] || null;
+  if (job.kind === "oneoff" && last) return null;
+  const from = isoAddDays(today, -45);
+  let hit = null;
+  for (const t of txns) {
+    if (!(Number(t.amount) < 0) || isPotMove(t) || txKey(t) !== job.pay_key) continue;
+    const day = localISO(txWhen(t));
+    if (day < from || day > today || (last && day <= last)) continue;
+    if (!hit || day >= hit.day) hit = { t, day };
+  }
+  return hit;
+}
+
 // ── Calendar settings (v1.40.0): Diag → Calendar, Glyn's only ─────────────────
 // The Google app's keys, Connect and Disconnect (two-step), and which calendars the page shows.
 function CalSettings({ mfa, onEnterCode, returned, onReturnTaken, onChanged }) {
@@ -10402,6 +10570,13 @@ export default function App() {
   // Vaulted for them go to the card, which reads them. Glyn's phone only from v1.44.0 (Hollie won't use it).
   const credit=useCreditScores(isOwner&&roleKnown?user:null,policyTick);
   const [creditShare,setCreditShare]=useState(null);
+  // From email (v1.45.0, Glyn's phone): payslips and policy documents his Google script sends in, read again
+  // on pull to refresh and each time Home comes back. What "To check" has had approved or put aside.
+  const inbox=useInbox(user,isOwner&&roleKnown,policyTick*2+(tab==="Home"?1:0));
+  const [checkSeen,setCheckSeen]=useState(()=>{const v=load(SK.checkSeen,[]);return Array.isArray(v)?v:[];});
+  const seeCheck=useCallback(k=>setCheckSeen(v=>{const n=[...v.filter(x=>x!==k),k].slice(-300);save(SK.checkSeen,n);return n;}),[]);
+  const [checkOpen,setCheckOpen]=useState(false);
+  const [checkBusy,setCheckBusy]=useState(null);
   const [calView,setCalView]=useState(()=>{try{return localStorage.getItem(SK.calTab)==="todo"?"todo":"cal";}catch(e){return "cal";}});
   const pickCalView=v=>{haptic();setCalView(v);try{localStorage.setItem(SK.calTab,v);}catch(e){}};
   // Opens Diag with the Car or Calendar section open, scrolled to it.
@@ -10429,6 +10604,27 @@ export default function App() {
     // busy: another tab or phone is pushing right now (v1.40.1), so this one tries again next time.
     calCall("push",sent).then(r=>{if(r&&r.status==="ok"&&!r.error&&!r.busy)save(SK.calPush,{h,at:Date.now(),v:2});}).finally(()=>{calPushing.current=false;});
   },[user,isOwner,roleKnown,dataLoading,calHome,myPolicies,carHome,paydays,todo.data,todo.fresh,todo.state]);
+  // The MOT and car tax policies follow DVLA's dates (v1.45.0, Glyn's phone, once his policies have loaded):
+  // the car function reads them from DVLA. Only when there's just the one policy of that kind.
+  const dvlaSynced=useRef(new Set());
+  React.useEffect(()=>{
+    if(!isOwner||!roleKnown||!myPolicies||!carHome||!carHome.dvla)return;
+    const d=carHome.dvla,want={mot:d.motDue||null,cartax:d.taxDue||null};
+    for(const kind of ["mot","cartax"]){
+      const day=want[kind];
+      if(!day||!/^\d{4}-\d{2}-\d{2}$/.test(day))continue;
+      const list=myPolicies.filter(p=>p.kind===kind&&!p.archived);
+      if(list.length!==1||list[0].end_date===day)continue;
+      const p=list[0],sig=p.id+":"+day;
+      if(dvlaSynced.current.has(sig))continue;
+      dvlaSynced.current.add(sig);
+      const patch={end_date:day,updated_at:new Date().toISOString()};
+      supabase.from("policies").update(patch).eq("id",p.id).select().single().then(({data,error})=>{
+        if(error){reportDbError("policyDvla",error);return;}
+        setPolicyList(l=>l?l.map(x=>x.id===p.id?(data||{...x,...patch}):x):l);
+      });
+    }
+  },[isOwner,roleKnown,myPolicies,carHome]);
   const [carSeen,setCarSeen]=useState(()=>{const v=load(SK.carSeen,[]);return Array.isArray(v)?v:[];});
 
   // Auto-scroll the page while dragging a bill near the top/bottom edge
@@ -11833,6 +12029,7 @@ export default function App() {
   };
 
   // Shared by the upload box and the Android share-target intake.
+  // One result per file, in order ({ok, parsed, same} or {ok:false, err}): emailed payslips (v1.45.0) use it.
   const processPayslipFiles=async files=>{
     setUploading(true);
     setMultiResults([]);
@@ -11930,6 +12127,7 @@ export default function App() {
       setUploadProgress(null);
       setUploading(false);
     }
+    return results;
   };
 
   // Android Chrome sometimes populates input.files without ever firing change, so
@@ -11986,6 +12184,33 @@ export default function App() {
   // them through the normal payslip flow, and land on the Diag payslips section.
   const shareIntakeRan=useRef(false);
   const [sharedIn,setSharedIn]=useState(null);
+  // Payslips from email (v1.45.0): Xero's, unlocked by the inbox function, go through the same reading as one
+  // picked by hand, without opening anything. Read once; one that can't be read waits under To check.
+  const inboxSlipBusy=useRef(false);
+  useEffect(()=>{
+    if(!isOwner||!roleKnown||!user||dataLoading||uploading||inboxSlipBusy.current)return;
+    const slips=inbox.items.filter(x=>x.kind==="payslip"&&x.status==="new"&&x.file_path);
+    if(!slips.length)return;
+    inboxSlipBusy.current=true;
+    (async()=>{
+      try{
+        const files=[],got=[];
+        for(const it of slips){
+          try{files.push(await inbox.file(it));got.push(it);}
+          catch(e){if(!isNetworkError(e))inbox.mark(it,"error","The PDF wasn't there to read.");}
+        }
+        if(!files.length)return;
+        const results=await processPayslipFiles(files);
+        const added=[];
+        (results||[]).forEach((r,i)=>{
+          const it=got[i];if(!it)return;
+          if(r&&r.ok){inbox.mark(it,"done");if(!r.same&&r.parsed&&r.parsed.month)added.push(r.parsed.month);}
+          else inbox.mark(it,"error",(r&&r.err)||"Couldn't read it.");
+        });
+        if(added.length)showUndoToast("Payslip for "+added.join(" and ")+" added from your email",null);
+      }finally{inboxSlipBusy.current=false;}
+    })();
+  },[inbox.items,isOwner,roleKnown,user,dataLoading,uploading]);
   const sharedToPayslips=async files=>{
     setTab("Diag");
     setShowPayslipUpload(true);
@@ -12630,6 +12855,8 @@ const calcTimesheetTotals = days => {
     }
     return null;
   };
+  // Who's been paid from Monzo lately, for linking a to-do job to its payee (v1.45.0, Glyn's phone).
+  const todoPayees=useMemo(()=>isOwner&&roleKnown&&bankMatch?payeesFromGroups(bankMatch.groups):null,[isOwner,roleKnown,bankMatch]);
   // Bills with nothing matched and not set aside as "don't track".
   const unlinkedBills=bankMatch?[...sharedBills.map(b=>({ref:"s:"+b.id,b,shared:true})),...glynBills.map(b=>({ref:"g:"+b.id,b,shared:false}))]
     .filter(x=>{const m=bankMatch.byRef[x.ref];return m&&!m.kind;}):[];
@@ -13064,6 +13291,112 @@ const calcTimesheetTotals = days => {
   // The car (both of you): what Home should flag, less what's been hidden on this phone.
   const carAlertsShown = carAlerts(carHome, { now: nowTick, today: todayIso, isOwner: isOwner && roleKnown, policyKinds: isOwner ? policyActs.map(p => p.kind) : [] })
     .filter(a => !carSeen.includes(a.key)).slice(0, 2);
+  // To check (v1.45.0, Glyn's phone). Bills Monzo took a different amount for this month: one payment, not
+  // through a pot, for a bill with a set amount (one that varies fills itself in already).
+  const priceChecks = (() => {
+    if (!isOwner || !roleKnown || !bankMatch) return [];
+    const mk = bankMatch.mk, out = [];
+    const all = [...sharedBills.map(b => ({ ref: "s:" + b.id, b, shared: true })), ...glynBills.map(b => ({ ref: "g:" + b.id, b, shared: false }))];
+    for (const x of all) {
+      if (isVariable(x.b)) continue;
+      const m = bankMatch.byRef[x.ref], st = m && m.status;
+      if (!m || m.kind !== "tx" || !st || st.state !== "paid" || st.n !== 1 || st.pot || st.via || st.approx || st.group || st.short) continue;
+      if (x.shared && m.auto && !m.joint) continue;   // a shared bill only goes by the joint account
+      const want = Math.round(amountOf(x.b, mk) * 100), got = Math.round(Number(st.amount) || 0);
+      if (!(want > 0) || !(got > 0) || want === got) continue;
+      const key = "price:" + x.ref + ":" + mk + ":" + got;
+      if (checkSeen.includes(key)) continue;
+      const pol = (myPolicies || []).find(p => p.bill_ref === x.ref && !p.archived && !p.bill_part && p.price_period === "month") || null;
+      out.push({ key, ref: x.ref, name: x.b.name, want, got, mk, date: st.date, pol });
+    }
+    return out;
+  })();
+  // To-do jobs linked to a payee who's been paid since the job was last done.
+  const todoChecks = (() => {
+    if (!isOwner || !roleKnown || !bank.txns.length || !todo.data.jobs.length) return [];
+    const out = [];
+    for (const job of todo.data.jobs) {
+      const hit = todoPaymentFor(job, todo.data.ticks, bank.txns, todayIso);
+      if (!hit) continue;
+      const key = "todo:" + job.id + ":" + hit.t.tx_id;
+      if (checkSeen.includes(key)) continue;
+      out.push({ key, job, day: hit.day, pence: -Number(hit.t.amount), payee: job.pay_name || txName(hit.t) });
+    }
+    return out;
+  })();
+  const checkItems = !isOwner || !roleKnown ? [] : [
+    ...inbox.items.filter(it => it.kind === "policy" && it.status === "new" && it.file_path).map(it => ({
+      key: "doc:" + it.id, icon: "📄", title: "Document from " + inboxFrom(it),
+      sub: [it.subject, it.file_name, it.received_at ? checkDay(it.received_at) : null].filter(Boolean).join(" · "),
+      go: { label: "Check it", run: () => checkInboxDoc(it) },
+      aside: { label: "Skip", run: () => { inbox.mark(it, "dismissed"); } },
+    })),
+    ...inbox.items.filter(it => it.status === "error").map(it => ({
+      key: "err:" + it.id, icon: "⚠️", tone: "#ffb84a",
+      title: (it.kind === "payslip" ? "A payslip email" : "A document from " + inboxFrom(it)) + " couldn't be used",
+      sub: [it.note, it.subject].filter(Boolean).join(" · "),
+      go: it.file_path ? { label: "Try again", run: () => inbox.mark(it, "new") } : null,
+      aside: { label: it.file_path ? "Leave it" : "OK", run: () => inbox.mark(it, "dismissed") },
+    })),
+    ...priceChecks.map(c => ({
+      key: c.key, icon: "💷", title: c.name + ": " + fmt(c.got / 100) + " taken",
+      sub: "Budget has " + fmt(c.want / 100) + " for " + policyMonthLabel(c.mk) + (c.date ? ". Paid " + checkDay(c.date) : "") + "." + (c.pol ? " Its policy says " + fmt(c.pol.price) + " a month." : ""),
+      go: { label: c.pol ? "Update Budget and policy" : "Update Budget", run: () => applyPriceCheck(c) },
+      aside: { label: "Leave it", run: () => seeCheck(c.key) },
+    })),
+    ...todoChecks.map(c => ({
+      key: c.key, icon: "✅", title: "Tick “" + c.job.title + "”?",
+      sub: "Paid " + c.payee + " " + fmt(c.pence / 100) + " on " + checkDay(c.day) + ".",
+      go: { label: "Tick it for " + checkDay(c.day), run: () => applyTodoCheck(c) },
+      aside: { label: "Not this time", run: () => seeCheck(c.key) },
+    })),
+  ];
+  // A document: to Policies' usual check (Claude reads it; you check the details and save, or skip).
+  const checkInboxDoc = async it => {
+    setCheckBusy("doc:" + it.id);
+    try {
+      const f = await inbox.file(it);
+      inbox.mark(it, "done");
+      setCheckOpen(false);
+      setPolicyShare([f]); setTab("Policies"); window.scrollTo(0, 0);
+    } catch (e) { showUndoToast(isNetworkError(e) ? "No connection. Try again when you're back online." : "Couldn't get that document. Try again.", null); }
+    finally { setCheckBusy(null); }
+  };
+  // A price: the bill from this month on (months before keep theirs), and its policy's price.
+  const applyPriceCheck = async c => {
+    setCheckBusy(c.key);
+    try {
+      setBillFromPolicy(c.ref, c.got / 100, c.mk);
+      if (c.pol) {
+        const price = c.got / 100;
+        const patch = { price, price_period: "month", prices: policyNextPrices(c.pol.prices, price, "month", todayIso, "Monzo payment"), updated_at: new Date().toISOString() };
+        const { data, error } = await trackSave(supabase.from("policies").update(patch).eq("id", c.pol.id).select().single());
+        if (error) reportDbError("savePolicy", error);
+        else setPolicyList(l => (l ? l.map(x => (x.id === c.pol.id ? data || { ...x, ...patch } : x)) : l));
+      }
+      seeCheck(c.key);
+      haptic("success");
+      showUndoToast(c.name + " is " + fmt(c.got / 100) + " from " + policyMonthLabel(c.mk) + (c.pol ? ", and its policy" : ""), null);
+    } finally { setCheckBusy(null); }
+  };
+  // A to-do job: ticked for the day it was paid, as ticking it on the To-do tab would.
+  const applyTodoCheck = async c => {
+    setCheckBusy(c.key);
+    try {
+      const job = c.job, day = c.day;
+      if (!todo.data.ticks.some(t => t.job_id === job.id && t.done_on === day)) {
+        const row = { id: genUUID(), job_id: job.id, done_on: day, done_by: user.id, created_at: new Date().toISOString() };
+        const cleared = job.kind === "regular" && job.due_on ? job.due_on : null;
+        todo.change(x => ({ ...x, ticks: [...x.ticks, row], jobs: cleared ? x.jobs.map(j => (j.id === job.id ? { ...j, due_on: null } : j)) : x.jobs }));
+        const { error } = await trackSave(supabase.from("todo_ticks").upsert(row, { onConflict: "job_id,done_on", ignoreDuplicates: true }));
+        if (error) { reportDbError("todoTick", error); todo.reload(); showUndoToast("Couldn't tick it. Try again.", null); return; }
+        if (cleared) { const r = await trackSave(supabase.from("todo_jobs").update({ due_on: null, updated_at: new Date().toISOString() }).eq("id", job.id)); if (r.error) reportDbError("todoTick", r.error); }
+      }
+      seeCheck(c.key);
+      haptic("success");
+      showUndoToast(job.title + " ticked for " + checkDay(day), null);
+    } finally { setCheckBusy(null); }
+  };
   // Hollie's summary figures: the joint account's balance and its pots, from Glyn's phone.
   const sharedJointRow = sharedLeft && sharedLeft.rows ? (sharedLeft.rows.find(r => r.type === "uk_retail_joint") || sharedLeft.rows[0] || null) : null;
   const partnerStats = [
@@ -13312,6 +13645,17 @@ const calcTimesheetTotals = days => {
               shortSeen={shortSeen} onDismissShort={v=>{setShortSeen(v);save(SK.shortSeen,v);}}/>
             </>):(
               <BankCards left={sharedLeft} shortSeen={shortSeen} onDismissShort={v=>{setShortSeen(v);save(SK.shortSeen,v);}}/>
+            )}
+            {/* To check (v1.45.0, Glyn's phone): documents from email, prices Monzo took, to-do jobs paid for */}
+            {checkItems.length>0&&(
+              <div onClick={()=>{haptic();setCheckOpen(true);}} style={{background:"#0e1726",border:"1px solid #2a5a8a",borderRadius:12,padding:"13px 14px",marginBottom:12,display:"flex",alignItems:"center",gap:10,cursor:"pointer"}}>
+                <span style={{fontSize:20}}>📥</span>
+                <div style={{flex:1,minWidth:0}}>
+                  <div style={{fontSize:13.5,fontWeight:700,color:"#8ec5ff"}}>{"To check · "+checkItems.length}</div>
+                  <div style={{fontSize:12.5,color:SUBTEXT,marginTop:2,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>{checkItems.slice(0,3).map(x=>x.title).join(" · ")}</div>
+                </div>
+                <span style={{color:"#8ec5ff",fontSize:20,lineHeight:1}}>›</span>
+              </div>
             )}
             {/* Policies in their "time to act" window: quotes, renewal prices, switching */}
             {policyActsNew.length>0&&(()=>{
@@ -15790,7 +16134,7 @@ const calcTimesheetTotals = days => {
         {tab==="Calendar"&&roleKnown&&(<>
           <CalTabs view={calView} onPick={pickCalView} due={todoDue}/>
           {calView==="todo"
-            ?<TodoPage todo={todo} myId={user&&user.id} isOwner={isOwner} schedBills={scheduledBills} onAddBill={addTodoBill} onToast={showUndoToast}/>
+            ?<TodoPage todo={todo} myId={user&&user.id} isOwner={isOwner} schedBills={scheduledBills} onAddBill={addTodoBill} onToast={showUndoToast} payees={todoPayees}/>
             :<CalendarPage reloadTick={policyTick} viewer={!isOwner} myId={user&&user.id} onSettings={isOwner?()=>openSettings("cal"):null}/>}
         </>)}
 
@@ -16359,6 +16703,7 @@ const calcTimesheetTotals = days => {
       {chatOpen&&<ChatSheet storageKey={"vaulted_chat_"+(user?user.id:"me")} context={chatContext} suggestions={chatSuggestions} onClose={closeChat}/>}
 
       {/* Shared a PDF that isn't named like a payslip: which is it? */}
+      {checkOpen&&isOwner&&<ToCheckSheet items={checkItems} busy={checkBusy} onClose={()=>setCheckOpen(false)}/>}
       {shareAsk&&isOwner&&(
         <div style={{position:"fixed",top:0,left:0,right:0,bottom:0,zIndex:225,background:"rgba(0,0,0,0.6)"}}>
           <div style={{position:"absolute",left:0,right:0,bottom:0,background:"#141824",borderTop:"1px solid #2a3050",borderRadius:"16px 16px 0 0",padding:"18px 16px 8px",paddingBottom:"calc(12px + env(safe-area-inset-bottom))"}}>
