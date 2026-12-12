@@ -1026,7 +1026,7 @@ function parseTierOverride(v) {
   if (typeof v === "object" && Number.isInteger(v.tierIdx)) return v.period === getCurrentPayPeriodKey() ? v.tierIdx : null;
   return null;
 }
-const APP_VERSION = "1.42.0";
+const APP_VERSION = "1.42.1";
 // What's new: after an update, a note of what's changed shows once on each phone (every version
 // since it was last opened; not on a new install), and again from Diag → App & Status.
 // Add an entry, newest first, with every update you'd notice. Each point is {b: bold start, t: the rest}.
@@ -1035,6 +1035,10 @@ const newsFor = (notes, isOwner) => notes
   .map(n => ({ ...n, items: n.items.filter(it => (!it.owner || isOwner) && (!it.partner || !isOwner)) }))
   .filter(n => n.items.length);
 const WHATS_NEW = [
+  { v: "1.42.1", date: "12 Dec 2026", items: [
+    { b: "To-do on the calendar", t: " — jobs with a date now show on the Calendar tab too: a do-by date, a date you've set, or the next date Vaulted expects. They move when the date changes and go once they're done. A late job sits on today until it's ticked." },
+    { b: "Google Calendar", t: " — they're in the Vaulted calendar in your Google account as well, with the usual reminder at 6pm the day before.", owner: true },
+  ] },
   { v: "1.42.0", date: "12 Dec 2026", items: [
     { b: "To-do", t: " — Calendar has a To-do tab now, shared by you both. Tick a job when it's done: for jobs you do again and again, Vaulted learns how often from your ticks and shows when each one's next due. One-off jobs go to Done once they're ticked. The Calendar tile on Home shows what's due." },
     { b: "Quotes", t: " — any job can keep quotes. Type them in, or add a photo or PDF and Claude fills it in. Mark the one you're going with, and put it in the Budget as a one-off." },
@@ -7948,6 +7952,7 @@ function calNext(h, now = Date.now()) {
   let best = null;
   for (const x of h.events) {
     if (!x || !x.s) continue;
+    if (x.k === "p" && String(x.t || "").startsWith(TODO_CAL_MARK)) continue;   // to-do jobs: the tile's own To-do line has them
     let day;
     if (x.all) { day = calDaysOf(x).find(d => d >= today); if (!day) continue; }
     else {
@@ -7970,9 +7975,10 @@ function calTileLine(h, now = Date.now()) {
 }
 const calLower = s => (s ? s.charAt(0).toLowerCase() + s.slice(1) : "");
 // What goes in the Vaulted calendar from this phone: the next 6 paydays, each policy's "time to act" day
-// and its end, and the MOT and car tax (DVLA's dates when it's set up, else Policies'). Only days still
-// to come; a family that isn't loaded yet is left out, so the server leaves its events alone.
-function calPushItems({ policies, carHome, today }) {
+// and its end, the MOT and car tax (DVLA's dates when it's set up, else Policies'), and (v1.42.1) every
+// to-do job with a date. Only days still to come; a family that isn't loaded yet is left out, so the
+// server leaves its events alone.
+function calPushItems({ policies, carHome, today, todo = null }) {
   const items = [], families = ["payday"];
   const [y, m] = today.split("-").map(Number);
   for (let i = 0, n = 0; i < 8 && n < 6; i++) {
@@ -7999,6 +8005,17 @@ function calPushItems({ policies, carHome, today }) {
     const add = (key, title, date) => { if (date && date >= today) items.push({ key, family: "car", title, date, remind: 360 }); };
     if (d.mot) { add("car:mot:act", "🔩 Book the MOT", isoAddDays(d.mot, -POLICY_RULES.mot.days)); add("car:mot:end", "🔩 MOT due", d.mot); }
     if (d.tax) { add("car:tax:act", "🚘 Tax the car", isoAddDays(d.tax, -POLICY_RULES.due.days)); add("car:tax:end", "🚘 Car tax due", d.tax); }
+  }
+  // To-do (v1.42.1): one event per open job with a date (a one-off's do-by date, a date moved by hand,
+  // or the next one Vaulted predicts), which moves when the date does and goes when the job's done. A
+  // late job sits on today until it's ticked.
+  if (todo && Array.isArray(todo.jobs)) {
+    families.push("todo");
+    const s = todoSections(todo, today);
+    for (const r of [...s.due, ...s.later]) {
+      if (!r.st.due) continue;
+      items.push({ key: "todo:" + r.job.id, family: "todo", title: TODO_CAL_MARK + r.job.title, date: r.st.due < today ? today : r.st.due, remind: 360 });
+    }
   }
   return { families, items };
 }
@@ -8202,6 +8219,7 @@ const TODO_OFTEN = [[7, "Weekly"], [14, "Fortnightly"], [30, "Monthly"], [91, "E
 const TODO_UNITS = [["d", "days", 1], ["w", "weeks", 7], ["m", "months", 30.44]];
 const TODO_TONE = { late: "#ff6b8a", today: "#ffb84a", soon: "#ffb84a", later: SUBTEXT, none: SUBTEXT, done: "#00c88c" };
 const TODO_EMPTY = { jobs: [], ticks: [], quotes: [] };
+const TODO_CAL_MARK = "📋 ";   // starts a to-do job's title in the Vaulted calendar (v1.42.1)
 const QUOTE_READ_MAX = 3 * 1024 * 1024;   // Claude reads up to this much at once
 const QUOTE_MAX_FILES = 6;                // files on one quote
 const QUOTE_FIELDS = ["company", "price", "quoted_on", "valid_until", "phone", "email", "includes", "notes"];
@@ -8442,6 +8460,7 @@ const todoCached = () => {
 function useTodoData(user, tick) {
   const [data, setData] = useState(todoCached);
   const [state, setState] = useState(() => (todoCached() ? "ready" : "loading"));   // loading | ready | missing | error
+  const [fresh, setFresh] = useState(false);   // read from the server since the app opened (v1.42.1: the calendar push waits for it)
   const seq = useRef(0);
   const reload = useCallback(async () => {
     if (!user) return;
@@ -8461,7 +8480,7 @@ function useTodoData(user, tick) {
     }
     reportDbError("getTodo", null);
     const next = { jobs: j.data || [], ticks: t.data || [], quotes: q.data || [] };
-    setData(next); save(SK.todo, next); setState("ready");
+    setData(next); save(SK.todo, next); setState("ready"); setFresh(true);
   }, [user]);
   useEffect(() => { reload(); }, [reload, tick]);
   useEffect(() => {
@@ -8476,7 +8495,7 @@ function useTodoData(user, tick) {
     return () => { clearTimeout(timer); supabase.removeChannel(ch); };
   }, [user, reload]);
   const change = useCallback(fn => setData(d => { const n = fn(d || TODO_EMPTY); save(SK.todo, n); return n; }), []);
-  return { data: data || TODO_EMPTY, state, reload, change };
+  return { data: data || TODO_EMPTY, state, fresh, reload, change };
 }
 
 // Calendar → To-do. onToast(msg, undo) is Vaulted's undo toast; onAddBill puts a one-off in the Budget
@@ -9913,12 +9932,13 @@ export default function App() {
     const t=setTimeout(()=>{const el=(diagScrollTo==="car"?diagCarRef:diagCalRef).current;if(el)el.scrollIntoView({block:"start",behavior:"smooth"});setDiagScrollTo(null);},120);
     return()=>clearTimeout(t);
   },[diagScrollTo,tab]);
-  // Paydays, renewals, the MOT and car tax into the Vaulted calendar (Glyn's phone, once Google's
-  // connected): when they change, and once a day anyway. Policies only once they've loaded (two-step).
+  // Paydays, renewals, the MOT and car tax, and to-do jobs with a date (v1.42.1) into the Vaulted
+  // calendar (Glyn's phone, once Google's connected): when they change, and once a day anyway. Policies
+  // only once they've loaded (two-step); to-do once it's been read from the server.
   const calPushing=useRef(false);
   React.useEffect(()=>{
     if(!user||!isOwner||!roleKnown||dataLoading||!calHome||!calHome.linked||calHome.status!=="ok"||calPushing.current)return;
-    const sent=calPushItems({policies:policyList,carHome,today:localISO()});
+    const sent=calPushItems({policies:policyList,carHome,today:localISO(),todo:todo.fresh&&todo.state==="ready"?todo.data:null});
     const h=calHash(sent);
     // v: one push straight after v1.40.1 arrives, so the server clears out the doubled events then.
     const last=load(SK.calPush,null);
@@ -9926,7 +9946,7 @@ export default function App() {
     calPushing.current=true;
     // busy: another tab or phone is pushing right now (v1.40.1), so this one tries again next time.
     calCall("push",sent).then(r=>{if(r&&r.status==="ok"&&!r.error&&!r.busy)save(SK.calPush,{h,at:Date.now(),v:2});}).finally(()=>{calPushing.current=false;});
-  },[user,isOwner,roleKnown,dataLoading,calHome,policyList,carHome,paydays]);
+  },[user,isOwner,roleKnown,dataLoading,calHome,policyList,carHome,paydays,todo.data,todo.fresh,todo.state]);
   const [carSeen,setCarSeen]=useState(()=>{const v=load(SK.carSeen,[]);return Array.isArray(v)?v:[];});
 
   // Auto-scroll the page while dragging a bill near the top/bottom edge

@@ -1,7 +1,7 @@
 // @ts-nocheck
 // Vaulted ⇄ Google Calendar (v1.40.0): Glyn's calendars on the Calendar page and Home's tile, and a
 // "Vaulted" calendar in his Google account that the app writes to: his reminders, paydays, policy
-// renewals, and the MOT and car tax.
+// renewals, the MOT and car tax, and (v1.42.1) the dates of jobs on the To-do list.
 //
 // GET  …/calendar/callback?code=…&state=…        Google sends Glyn back here after he agrees
 // POST …/calendar {action:"status"}                 the setup (no secrets)
@@ -9,7 +9,7 @@
 // POST …/calendar {action:"pick", on:[ids]}         which calendars the page shows
 // POST …/calendar {action:"add", title, date, time, repeat, remind}   a reminder in the Vaulted calendar
 // POST …/calendar {action:"remove", id}             delete one of those reminders (every repeat of it)
-// POST …/calendar {action:"push", families, items}  paydays, renewals, MOT and tax into the Vaulted calendar
+// POST …/calendar {action:"push", families, items}  paydays, renewals, MOT, tax and to-do jobs into the Vaulted calendar
 // POST …/calendar {action:"config", clientId, clientSecret}   save the Google app's keys (two-step)
 // POST …/calendar {action:"link"}                   the Google sign-in address (two-step)
 // POST …/calendar {action:"unlink"}                 forget the sign-in (two-step)
@@ -51,7 +51,7 @@ const MAX_EVENTS = 400;
 const MAX_ITEMS = 200;                     // things pushed in one go
 const KEEP_PAST_DAYS = 400;                // pushed events this far back are forgotten (left in Google)
 const LOCK_MS = 120000;                    // a push, or making the Vaulted calendar, holds its lock at most this long
-export const FAMILIES = ["payday", "policy", "car"];
+export const FAMILIES = ["payday", "policy", "car", "todo"];   // todo: v1.42.1
 export const REPEATS = { none: null, weekly: "RRULE:FREQ=WEEKLY", fortnightly: "RRULE:FREQ=WEEKLY;INTERVAL=2", monthly: "RRULE:FREQ=MONTHLY", yearly: "RRULE:FREQ=YEARLY" };
 
 const CORS = {
@@ -430,7 +430,7 @@ export function reminderBody(input) {
   return { body };
 }
 
-// ── Paydays, renewals, MOT and tax ──────────────────────────────────────────
+// ── Paydays, renewals, MOT, tax and to-do jobs ──────────────────────────────
 // One thing to put in the Vaulted calendar, checked: {key, family, title, date, remind}.
 export function itemOf(x) {
   if (!x || typeof x !== "object") return null;
