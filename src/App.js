@@ -8689,14 +8689,16 @@ function TodoPage({ todo, myId, isOwner, schedBills, onAddBill, onToast }) {
   return (
     <div style={{ overflowX: "hidden" }}>
       {note && <div style={{ ...TD.card, borderColor: note.ok ? "#1a4030" : "#5a1a2a", color: note.ok ? "#00c88c" : "#ff6b8a", fontSize: 13.5, fontWeight: 600 }}>{note.text}</div>}
-      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, marginBottom: 10 }}>
-        <span style={{ fontSize: 13, color: SUBTEXT }}>{secs.rows.length ? (secs.due.length ? secs.due.length + " due · " : "") + openCount + " on the list" : "Jobs for you both"}</span>
-        <button onClick={openAdd} style={{ ...TD.btn, padding: "9px 16px", fontSize: 14.5 }}>+ Add</button>
-      </div>
+      {secs.rows.length > 0 && (   // (an empty list has just the one button, in its card)
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, marginBottom: 10 }}>
+          <span style={{ fontSize: 13, color: SUBTEXT }}>{openCount ? (secs.due.length ? secs.due.length + " due · " : "") + openCount + " on the list" : "Nothing left on the list"}</span>
+          <button onClick={openAdd} style={{ ...TD.btn, padding: "9px 16px", fontSize: 14.5 }}>+ Add</button>
+        </div>
+      )}
       {!secs.rows.length && (
         <div style={{ ...TD.card, textAlign: "center", padding: "22px 16px", lineHeight: 1.55 }}>
           <div style={{ fontSize: 16, fontWeight: 800, color: "#e8eaf0", marginBottom: 6 }}>Nothing on the list yet</div>
-          <div style={TD.small}>Add the jobs you do again and again, like hoovering or the gutters. Tick them off when they're done and Vaulted learns how often, so it knows when they're next due. One-off jobs go to Done once they're ticked, and any job can keep quotes.</div>
+          <div style={TD.small}>Add the jobs you do again and again, like hoovering or the gutters. Tick them off when they're done and Vaulted learns how often, so it knows when they're next due. One-off jobs go to Done once they're ticked, and any job can keep quotes. You both see the same list.</div>
           <button onClick={openAdd} style={{ ...TD.btn, width: "100%", marginTop: 14 }}>+ Add a job</button>
         </div>
       )}
