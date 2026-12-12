@@ -396,6 +396,7 @@ const SK = {
   calTab:       "vaulted_cal_tab",       // Calendar: the Calendar or To-do half last used on this phone (v1.42.0)
   todo:         "vaulted_todo",          // To-do: the last jobs, ticks and quotes read, so it shows straight away
   credit:       "vaulted_credit",        // Credit scores: this login's, kept with its user id (v1.43.0)
+  policyView:   "vaulted_policy_view",   // Policies: yours or the other one's, last looked at on this phone (v1.44.0)
   // Below kept for backward compat - falls back to defaults if missing
   collapsed:    "vaulted_cat_collapsed", // which category cards are folded (device-local)
   billSort:     "vaulted_bill_sort",      // how bills are ordered inside a category
@@ -1027,7 +1028,7 @@ function parseTierOverride(v) {
   if (typeof v === "object" && Number.isInteger(v.tierIdx)) return v.period === getCurrentPayPeriodKey() ? v.tierIdx : null;
   return null;
 }
-const APP_VERSION = "1.43.0";
+const APP_VERSION = "1.44.0";
 // What's new: after an update, a note of what's changed shows once on each phone (every version
 // since it was last opened; not on a new install), and again from Diag → App & Status.
 // Add an entry, newest first, with every update you'd notice. Each point is {b: bold start, t: the rest}.
@@ -1036,8 +1037,14 @@ const newsFor = (notes, isOwner) => notes
   .map(n => ({ ...n, items: n.items.filter(it => (!it.owner || isOwner) && (!it.partner || !isOwner)) }))
   .filter(n => n.items.length);
 const WHATS_NEW = [
+  { v: "1.44.0", date: "12 Dec 2026", items: [
+    { b: "Policies", t: " — Home has a Policies section now. Add your own policies and deals as PDFs or photos and Claude fills in the details for you to check, or add them by hand. Sharing a document to Vaulted puts it there too. Glyn's are there as well, under Glyn's: you can see each other's, and change only your own.", partner: true },
+    { b: "Spotify", t: " — Home has a Spotify section with your own listening stats: top artists, songs and genres, and how much you listen. Open it and tap Connect Spotify. Glyn has to add your Spotify email to his Spotify app first. Only you see yours.", partner: true },
+    { b: "Policies for Hollie", t: " — Hollie has Policies now, with her normal sign-in. You can see each other's (hers under Hollie's once she adds some) and change only your own.", owner: true },
+    { b: "Spotify for Hollie", t: " — Hollie can connect her own Spotify now; you each see only your own. First add her name and Spotify email in your Spotify developer app → User Management.", owner: true },
+  ] },
   { v: "1.43.0", date: "12 Dec 2026", items: [
-    { b: "Credit scores", t: " — Finance → Overview has a credit score card. Add a screenshot of your scores (Monzo's credit insights, say) or your credit report and Claude logs them, with the change since last time and a chart for each. You can also share a screenshot straight to Vaulted. Only you can see yours." },
+    { b: "Credit scores", t: " — Finance → Overview has a credit score card. Add a screenshot of your scores (Monzo's credit insights, say) or your credit report and Claude logs them, with the change since last time and a chart for each. You can also share a screenshot straight to Vaulted. Only you can see yours.", owner: true },
     { b: "Already in", t: " — your TransUnion 623 and Equifax 938 from today.", owner: true },
   ] },
   { v: "1.42.1", date: "12 Dec 2026", items: [
@@ -1319,13 +1326,14 @@ function verCmp(a, b) {
 }
 // Home has the sections: Finance (its pages are tabs inside it; it opens on Overview), then Policies,
 // Energy, Gifts and Move, which open straight to their page. Diag is the ⚙️ at the top of every page.
-// Spotify (v1.36.0) is Glyn's only: never in Hollie's lists, and only shown once his role has loaded.
-// Car (v1.38.0) is both of theirs: it's a shared car. Calendar (v1.40.0) is Glyn's only, like Spotify.
+// Car (v1.38.0) is both of theirs: it's a shared car. Calendar (v1.40.0) was Glyn's, Hollie's too from
+// v1.41.0. Spotify (v1.36.0) and Policies were Glyn's only; from v1.44.0 Hollie has both too (her own
+// Spotify; Policies shows both of theirs). Spotify shows once the role has loaded.
 const FINANCE_TABS = ["Overview","Budget","Savings","Pay Calc","Settle Up","Timesheet","Payslips"];   // Savings: v1.41.0
 const SECTION_TABS = ["Calendar","Policies","Energy","Car","Gifts","Move","Spotify"];
 // Hollie's Finance tabs and sections, and every page she can open.
 const PARTNER_FINANCE_TABS = ["Overview","Budget","Savings","Pay Calc","Settle Up","Cards"];   // Cards: Hollie's only (v1.35.0)
-const PARTNER_SECTION_TABS = ["Calendar","Energy","Car","Gifts","Move"];   // Calendar: Glyn's, view only (v1.41.0)
+const PARTNER_SECTION_TABS = ["Calendar","Policies","Energy","Car","Gifts","Move","Spotify"];   // all of them from v1.44.0
 const PARTNER_TABS = ["Home", ...PARTNER_FINANCE_TABS, ...PARTNER_SECTION_TABS, "Diag"];
 // Rarely used - in Finance's tabs only when "Show hidden tabs" is on in Diag. Code and data kept.
 const HIDDEN_TABS = ["Pay Info","Tax Year","Leave"];
@@ -3890,8 +3898,10 @@ function ShareCard({ share, onOpen }) {
 
 // ── Policies (v1.20.0; several documents at once and Budget links v1.21.0) ────────────────────
 // Insurance, energy, broadband and anything else with an end or renewal date, with their
-// documents. Glyn's only: the policies table and the private "policies" bucket need a two-step
-// (aal2) session, like the Monzo data. Documents are read by Claude through /api/claude, several
+// documents. Both of you from v1.44.0 (Glyn's only before): each sees every policy and its documents
+// and changes only their own (own rows, own folder in the private "policies" bucket). Glyn's phone
+// needs a two-step (aal2) session, like the Monzo data; Hollie's uses her normal sign-in (the database's
+// policies_access()). Documents are read by Claude through /api/claude, several
 // at a time, and sorted into policies. A policy can be linked to a Budget bill: bill_ref is the
 // bill's key like the Monzo links ("s:<id>" shared, "g:<id>" personal), and bill_part marks a
 // bill that covers other things too (one Utility Warehouse bill for several services, say).
@@ -4301,9 +4311,12 @@ function policyBudgetChange(p, bills, price, period, startDate, today) {
   return { ref: p.bill_ref, name: hit.bill.name, part: false, from: cur, to: price, mk };
 }
 
-function PoliciesPage({ user, mfa, onEnterCode, reloadTick, shared, onSharedTaken, bills, onBillAmount, onListChange, openRequest, onOpenTaken }) {
+// Both of you (v1.44.0): each sees every policy, yours and the other one's, and changes only your own.
+// Glyn's phone needs a two-step session for them, as before; Hollie's uses her normal sign-in.
+function PoliciesPage({ user, isOwner = true, mfa, onEnterCode, reloadTick, shared, onSharedTaken, bills, onBillAmount, onListChange, openRequest, onOpenTaken }) {
   const [state, setState] = useState("loading");    // loading | ready | locked | nofactor | missing | error
-  const [list, setList] = useState([]);
+  const [list, setList] = useState([]);             // everyone's
+  const [view, setView] = useState(() => (loadText(SK.policyView) === "theirs" ? "theirs" : "mine"));
   const [q, setQ] = useState("");
   const [showOld, setShowOld] = useState(false);
   const [openId, setOpenId] = useState(null);       // the policy sheet
@@ -4314,8 +4327,13 @@ function PoliciesPage({ user, mfa, onEnterCode, reloadTick, shared, onSharedTake
   const [links, setLinks] = useState({});           // document path -> {u: signed URL, at}
   const [sure, setSure] = useState(null);           // tapped once: "del:<id>" / "doc:<id>"
   const [picker, setPicker] = useState(null);       // choosing a Budget bill: {id, ask: choice waiting for "just this / part"}
-  const listRef = useRef([]);
-  listRef.current = list;
+  const myId = user ? user.id : null;
+  const themName = isOwner ? "Hollie" : "Glyn";
+  const mine = list.filter(p => p.user_id === myId), theirs = list.filter(p => p.user_id !== myId);
+  const listRef = useRef([]);                       // your own: new documents are matched against these
+  listRef.current = mine;
+  const allRef = useRef([]);
+  allRef.current = list;
   const queueRef = useRef([]);                      // the next policies to check, after the one showing
   const batchSaved = useRef(0);
   const today = localISO();
@@ -4323,9 +4341,9 @@ function PoliciesPage({ user, mfa, onEnterCode, reloadTick, shared, onSharedTake
 
   const load = useCallback(async () => {
     if (!user) return;
-    if (!mfa.hasFactor) { setState("nofactor"); return; }
-    if (mfa.level !== "aal2") { setState("locked"); return; }
-    const { data, error } = await jwtRetry(() => supabase.from("policies").select("*").eq("user_id", user.id));
+    if (isOwner && !mfa.hasFactor) { setState("nofactor"); return; }
+    if (isOwner && mfa.level !== "aal2") { setState("locked"); return; }
+    const { data, error } = await jwtRetry(() => supabase.from("policies").select("*"));
     if (error) {
       if (policiesMissing(error)) { setState("missing"); return; }
       reportDbError("getPolicies", error);
@@ -4335,7 +4353,7 @@ function PoliciesPage({ user, mfa, onEnterCode, reloadTick, shared, onSharedTake
     reportDbError("getPolicies", null);
     setList(data || []);
     setState("ready");
-  }, [user, mfa.hasFactor, mfa.level]);
+  }, [user, isOwner, mfa.hasFactor, mfa.level]);
   useEffect(() => { load(); }, [load, reloadTick]);
   // Budget shows which bills have a policy: it's kept up to date from here.
   useEffect(() => { if (state === "ready" && onListChange) onListChange(list); }, [list, state, onListChange]);
@@ -4428,12 +4446,14 @@ function PoliciesPage({ user, mfa, onEnterCode, reloadTick, shared, onSharedTake
     target.current = null;
     startDocsRef.current(fs, null);
   }, [shared, state, reading, onSharedTaken]);
-  // Opened from a bill on the Budget tab.
+  // Opened from a bill on the Budget tab (yours, or a shared bill with the other one's policy).
   useEffect(() => {
     if (!openRequest || state !== "ready") return;
-    if (listRef.current.some(p => p.id === openRequest)) { setSure(null); setOpenId(openRequest); }
+    const p = allRef.current.find(x => x.id === openRequest);
+    if (p) { setSure(null); setOpenId(openRequest); setView(p.user_id === myId ? "mine" : "theirs"); }
     if (onOpenTaken) onOpenTaken();
-  }, [openRequest, state, onOpenTaken]);
+  }, [openRequest, state, onOpenTaken, myId]);
+  const pickView = v => { haptic(); setView(v); save(SK.policyView, v); setQ(""); setShowOld(false); setNote(null); };
 
   // ── Saving ──
   const showNext = () => {
@@ -4610,7 +4630,9 @@ function PoliciesPage({ user, mfa, onEnterCode, reloadTick, shared, onSharedTake
   const qn = q.trim().toLowerCase();
   const hit = p => !qn || [p.name, p.provider, p.policy_number, policyKindOf(p).l, p.cover, p.notes, ...((p.details || []).map(d => d.label + " " + d.value))]
     .some(v => v && String(v).toLowerCase().includes(qn));
-  const live = list.filter(p => !p.archived), old = list.filter(p => p.archived);
+  const viewing = theirs.length ? view : "mine";   // no choice until the other one has some
+  const rows = viewing === "mine" ? mine : theirs;
+  const live = rows.filter(p => !p.archived), old = rows.filter(p => p.archived);
   const rank = s => (s.k === "ended" ? 0 : s.k === "none" ? 2 : 1);
   const shown = live.filter(hit).map(p => ({ p, s: policyStatus(p, today) })).sort((a, b) =>
     rank(a.s) - rank(b.s) || (a.s.k === "ended" ? b.s.days - a.s.days : a.s.k === "none" ? 0 : a.s.days - b.s.days) || policyLabel(a.p).localeCompare(policyLabel(b.p)));
@@ -4657,6 +4679,17 @@ function PoliciesPage({ user, mfa, onEnterCode, reloadTick, shared, onSharedTake
   // ── The policy's Budget bill ──
   const budgetSection = p => {
     if (!bills) return null;
+    if (p.user_id !== myId) {   // the other one's: its shared bill, to look at (their own bills aren't on this phone)
+      const shBill = /^s:/.test(p.bill_ref || "") ? policyBillOf(bills, p.bill_ref) : null;
+      if (!shBill) return null;
+      return (
+        <>
+          <div style={{ ...hdr, marginTop: 18 }}>Budget</div>
+          <div style={{ fontSize: 14.5, color: "#e8eaf0", fontWeight: 700, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{(p.bill_part ? "Part of " : "") + shBill.bill.name}</div>
+          <div style={{ fontSize: 12.5, color: SUBTEXT, marginTop: 2 }}>{fmt(amountOf(shBill.bill, nowKey)) + " in " + policyMonthLabel(nowKey) + " · shared"}</div>
+        </>
+      );
+    }
     const hitBill = policyBillOf(bills, p.bill_ref);
     const prices = Array.isArray(p.prices) ? p.prices : [];
     const last = prices[prices.length - 1];
@@ -4703,7 +4736,8 @@ function PoliciesPage({ user, mfa, onEnterCode, reloadTick, shared, onSharedTake
   // ── The policy sheet ──
   const policySheet = () => {
     const p = open, kind = policyKindOf(p), s = policyStatus(p, today), ch = policyPriceChange(p);
-    const sub = [p.name ? p.provider : null, kind.l].filter(Boolean).join(" · ");
+    const ro = p.user_id !== myId;   // the other one's: to look at
+    const sub = [p.name ? p.provider : null, kind.l, ro ? themName + "'s" : null].filter(Boolean).join(" · ");
     const close = () => { setOpenId(null); setSure(null); };
     const line = (lab, val, action, key) => (
       <div key={key || lab} style={{ display: "flex", alignItems: "center", gap: 10, padding: "10px 0", borderBottom: "1px solid #1a1f2e" }}>
@@ -4727,7 +4761,7 @@ function PoliciesPage({ user, mfa, onEnterCode, reloadTick, shared, onSharedTake
               <div style={{ fontSize: 17, fontWeight: 800, color: "#e8eaf0", wordBreak: "break-word" }}>{policyLabel(p)}</div>
               <div style={{ fontSize: 13, color: SUBTEXT, marginTop: 2 }}>{sub}{p.archived ? " · old" : ""}</div>
             </div>
-            <button onClick={() => { haptic(); setEdit({ mode: "edit", policy: p, form: policyFormOf(p), base: null, saving: false, err: "", budget: true }); }} style={mini}>Edit</button>
+            {!ro && <button onClick={() => { haptic(); setEdit({ mode: "edit", policy: p, form: policyFormOf(p), base: null, saving: false, err: "", budget: true }); }} style={mini}>Edit</button>}
           </div>
           {showBox && (
             <div style={{ background: boxTone[0], border: "1px solid " + boxTone[1], borderRadius: 10, padding: "10px 12px", marginBottom: 6 }}>
@@ -4735,7 +4769,7 @@ function PoliciesPage({ user, mfa, onEnterCode, reloadTick, shared, onSharedTake
                 {s.k === "ended" ? (policyEndWord(p) === "Due" ? "Was due " : "Ended ") + policyDay(p.end_date)
                   : s.k === "act" ? "⏰ " + s.rule.now : "⏰ " + s.rule.soon + " " + policyDay(s.from)}
               </div>
-              {(s.k === "ended" || (s.rule && s.rule.tip)) && (
+              {(s.k === "ended" ? !ro : !!(s.rule && s.rule.tip)) && (
                 <div style={{ ...small, marginTop: 4 }}>{s.k === "ended" ? "Renewed or switched? Add the new document here, or mark this one as old." : s.rule.tip}</div>
               )}
             </div>
@@ -4777,12 +4811,14 @@ function PoliciesPage({ user, mfa, onEnterCode, reloadTick, shared, onSharedTake
                   <div style={{ fontSize: 12.5, color: SUBTEXT }}>{(POLICY_DOC_WORD[d.kind] || "Document") + (d.added ? " · added " + policyDay(d.added) : "")}</div>
                 </div>
                 {link ? <a href={link.u} target="_blank" rel="noopener noreferrer" style={mini}>Open</a> : <span style={{ ...mini, opacity: 0.5 }}>…</span>}
-                <button onClick={() => { haptic(); if (ask) removeDoc(p, d); else setSure("doc:" + d.id); }} style={{ ...mini, color: "#ff6b8a" }}>{ask ? "Delete?" : "✕"}</button>
+                {!ro && <button onClick={() => { haptic(); if (ask) removeDoc(p, d); else setSure("doc:" + d.id); }} style={{ ...mini, color: "#ff6b8a" }}>{ask ? "Delete?" : "✕"}</button>}
               </div>
             );
           })}
-          <button onClick={() => pick(p)} disabled={!!reading} style={{ ...bigBtn, width: "100%", marginTop: 12 }}>＋ Add documents</button>
-          <div style={{ ...small, marginTop: 6, textAlign: "center" }}>A renewal letter updates the dates and the price.</div>
+          {!ro && <>
+            <button onClick={() => pick(p)} disabled={!!reading} style={{ ...bigBtn, width: "100%", marginTop: 12 }}>＋ Add documents</button>
+            <div style={{ ...small, marginTop: 6, textAlign: "center" }}>A renewal letter updates the dates and the price.</div>
+          </>}
 
           {prices.length > 1 && <>
             <div style={{ ...hdr, marginTop: 18 }}>Price history</div>
@@ -4802,15 +4838,17 @@ function PoliciesPage({ user, mfa, onEnterCode, reloadTick, shared, onSharedTake
             })}
           </>}
 
-          <div style={{ display: "flex", gap: 8, marginTop: 18 }}>
-            <button onClick={() => { haptic(); patchPolicy(p, { archived: !p.archived }); }} style={{ ...sideBtn, flex: 1 }}>
-              {p.archived ? "Back to current" : "Mark as old"}
-            </button>
-            <button onClick={() => { haptic(); if (sure === "del:" + p.id) removePolicy(p); else setSure("del:" + p.id); }}
-              style={{ flex: 1, background: "#2a1a1a", border: "1px solid #5a2a2a", borderRadius: 10, color: "#ff6b8a", fontSize: 13.5, fontWeight: 700, padding: "12px 8px", cursor: "pointer" }}>
-              {sure === "del:" + p.id ? "Tap again to delete" : "Delete"}
-            </button>
-          </div>
+          {ro ? <div style={{ ...small, marginTop: 18, textAlign: "center" }}>{themName + "'s policy: only " + (isOwner ? "she" : "he") + " can change it."}</div> : (
+            <div style={{ display: "flex", gap: 8, marginTop: 18 }}>
+              <button onClick={() => { haptic(); patchPolicy(p, { archived: !p.archived }); }} style={{ ...sideBtn, flex: 1 }}>
+                {p.archived ? "Back to current" : "Mark as old"}
+              </button>
+              <button onClick={() => { haptic(); if (sure === "del:" + p.id) removePolicy(p); else setSure("del:" + p.id); }}
+                style={{ flex: 1, background: "#2a1a1a", border: "1px solid #5a2a2a", borderRadius: 10, color: "#ff6b8a", fontSize: 13.5, fontWeight: 700, padding: "12px 8px", cursor: "pointer" }}>
+                {sure === "del:" + p.id ? "Tap again to delete" : "Delete"}
+              </button>
+            </div>
+          )}
           <button onClick={close} style={{ ...plainBtn, marginTop: 4 }}>Close</button>
         </div>
       </div>
@@ -4982,19 +5020,30 @@ function PoliciesPage({ user, mfa, onEnterCode, reloadTick, shared, onSharedTake
     );
   };
 
+  const tabBtn = (k, label) => (
+    <button key={k} role="tab" aria-selected={viewing === k} onClick={() => { if (viewing !== k) pickView(k); }} style={{ flex: 1, minWidth: 0, background: viewing === k ? "#1a3a5a" : "transparent", border: "none", borderRadius: 8,
+      color: viewing === k ? "#8ec5ff" : SUBTEXT, fontSize: 14.5, fontWeight: 700, padding: "10px 8px", cursor: "pointer", fontFamily: "inherit", whiteSpace: "nowrap" }}>{label}</button>
+  );
   return (
     <div>
       {fileEl}
+      {theirs.length > 0 && (
+        <div role="tablist" aria-label="Whose policies" style={{ display: "flex", gap: 4, background: "#141824", border: "1px solid #1e2535", borderRadius: 11, padding: 4, marginBottom: 12 }}>
+          {tabBtn("mine", "Yours · " + mine.filter(p => !p.archived).length)}{tabBtn("theirs", themName + "'s · " + theirs.filter(p => !p.archived).length)}
+        </div>
+      )}
       <div style={{ ...card, display: "flex", justifyContent: "space-around", textAlign: "center", padding: "14px 8px" }}>
         <div><div style={{ ...hdr, marginBottom: 0 }}>Policies</div><div style={{ fontSize: 18, fontWeight: 800, color: "#e8eaf0", marginTop: 2 }}>{live.length}</div></div>
         <div><div style={{ ...hdr, marginBottom: 0 }}>A year</div><div style={{ fontSize: 18, fontWeight: 800, color: "#e8eaf0", marginTop: 2 }}>{fmt(yearTotal)}</div></div>
         <div><div style={{ ...hdr, marginBottom: 0 }}>To act on</div><div style={{ fontSize: 18, fontWeight: 800, color: toAct ? "#ffb84a" : "#e8eaf0", marginTop: 2 }}>{toAct}</div></div>
       </div>
-      <div style={{ display: "flex", gap: 8, marginBottom: 10 }}>
-        <button onClick={() => pick(null)} disabled={!!reading} style={{ ...bigBtn, flex: 1, opacity: reading ? 0.7 : 1 }}>{reading ? "Reading…" : "＋ Add documents"}</button>
-        <button onClick={() => { haptic(); setNote(null); setEdit({ mode: "new", form: policyEmptyForm(), base: null, saving: false, err: "", budget: true }); }}
-          style={{ background: "#161b28", border: "1px solid #2a3050", borderRadius: 10, color: SUBTEXT, fontSize: 13.5, fontWeight: 700, padding: "0 14px", cursor: "pointer" }}>By hand</button>
-      </div>
+      {viewing === "mine" ? (
+        <div style={{ display: "flex", gap: 8, marginBottom: 10 }}>
+          <button onClick={() => pick(null)} disabled={!!reading} style={{ ...bigBtn, flex: 1, opacity: reading ? 0.7 : 1 }}>{reading ? "Reading…" : "＋ Add documents"}</button>
+          <button onClick={() => { haptic(); setNote(null); setEdit({ mode: "new", form: policyEmptyForm(), base: null, saving: false, err: "", budget: true }); }}
+            style={{ background: "#161b28", border: "1px solid #2a3050", borderRadius: 10, color: SUBTEXT, fontSize: 13.5, fontWeight: 700, padding: "0 14px", cursor: "pointer" }}>By hand</button>
+        </div>
+      ) : <div style={{ ...small, margin: "-2px 4px 10px" }}>{"To look at: only " + themName + " can change these."}</div>}
       {reading && (
         <div style={{ ...card, display: "flex", alignItems: "center", gap: 10 }}>
           <div style={{ fontSize: 20 }}>⏳</div>
@@ -5005,17 +5054,18 @@ function PoliciesPage({ user, mfa, onEnterCode, reloadTick, shared, onSharedTake
         </div>
       )}
       {note && <div style={{ fontSize: 13.5, color: note.ok ? "#00c88c" : "#ff6b8a", margin: "0 2px 10px", lineHeight: 1.5 }}>{note.text}</div>}
-      {list.length >= 4 && (
+      {rows.length >= 4 && (
         <input value={q} onChange={e => setQ(e.target.value)} placeholder="🔍 Search by name, provider or number" style={{ ...inp, background: "#141824", border: "1px solid #1e2535", marginBottom: 10 }}/>
       )}
-      {list.length === 0 && (
+      {rows.length === 0 && (
         <div style={{ ...card, textAlign: "center", padding: "22px 14px", lineHeight: 1.55 }}>
           <div style={{ fontSize: 28, marginBottom: 6 }}>🛡️</div>
-          <div style={small}>Keep your policies and deals here: car and pet insurance, energy, broadband, the mortgage and the rest.</div>
+          <div style={small}>{isOwner ? "Keep your policies and deals here: car and pet insurance, energy, broadband, the mortgage and the rest." : "Keep your own policies and deals here: insurance, your phone contract and the rest."}</div>
           <div style={{ ...small, marginTop: 6 }}>Tap <b style={{ color: "#e8eaf0" }}>Add documents</b> and pick PDFs or take photos of the paperwork, several at once if you like. Claude sorts them into policies and fills in the details for you to check.</div>
+          {!isOwner && <div style={{ ...small, marginTop: 6 }}>Glyn can see yours too, and his are under Glyn's.</div>}
         </div>
       )}
-      {list.length > 0 && qn && shown.length === 0 && oldShown.length === 0 && <div style={{ ...small, textAlign: "center", padding: "12px 0" }}>Nothing matches “{q.trim()}”.</div>}
+      {rows.length > 0 && qn && shown.length === 0 && oldShown.length === 0 && <div style={{ ...small, textAlign: "center", padding: "12px 0" }}>Nothing matches “{q.trim()}”.</div>}
       {shown.map(x => row(x.p, x.s))}
       {oldShown.length > 0 && (
         <>
@@ -6052,12 +6102,14 @@ function EnergyPage({ user, mfa, onEnterCode, isOwner }) {
   );
 }
 
-// ── Spotify (v1.36.0, Glyn only) ──────────────────────────────────────────────────────────────
-// Glyn's listening stats. The spotify edge function holds the sign-in, saves his plays every 30 minutes
-// (Spotify only ever gives the last 50) and fetches his top artists and tracks for Spotify's three periods
-// (about 4 weeks, 6 months and a year). All time comes from his "Extended streaming history" download,
-// added on this page through spotify_import. Everything is read through owner-only database functions, so
-// nothing reaches Hollie's phone; the Home tile and the page only show on his.
+// ── Spotify (v1.36.0; both of you from v1.44.0, each your own) ──────────────────────────────────────────────────────────────
+// Listening stats. The spotify edge function holds each sign-in, saves the plays every 30 minutes (Spotify
+// only ever gives the last 50) and fetches the top artists and tracks for Spotify's three periods (about 4
+// weeks, 6 months and a year). All time comes from the "Extended streaming history" download, added on
+// this page through spotify_import. Everything is read through database functions that only ever give the
+// caller's own, so Glyn and Hollie each see just theirs. The keys are Glyn's Spotify app's: only he can
+// change them (two-step), and Hollie's Spotify email has to be under its User Management. Glyn's
+// connecting and disconnecting need two-step; Hollie has no two-step, so hers don't.
 const SPOTIFY_GREEN = "#1ed760";
 const SPOTIFY_ID_RE = /^[A-Za-z0-9]{22}$/;
 const SPOTIFY_PERIODS = [
@@ -6070,13 +6122,13 @@ const SPOTIFY_TOP_FRESH_MS = 6 * 3600000;   // Spotify's top lists change about 
 const SPOTIFY_ERR = {
   network: "No connection. Try again when you're back online.",
   two_step: "Enter your two-step code first.",
-  owner_only: "Only Glyn can use Spotify here.",
+  owner_only: "Only Glyn can change the Spotify keys.",
   bad_client_id: "That Client ID doesn't look right. Copy it again from your Spotify app's Settings.",
   bad_secret: "That Client secret doesn't look right. Tap View client secret in Settings and copy it again.",
   same_keys: "The Client ID and Client secret are the same. Copy the secret again.",
   keys_refused: "Spotify didn't accept that Client ID and secret. Copy them again from your Spotify app's Settings.",
   not_configured: "Add your Spotify app's keys first.",
-  refused: "Spotify said no. Check your email is under User Management in your Spotify app.",
+  refused: "Spotify said no. Check the Spotify email is under User Management in the Spotify app.",
   busy: "Spotify asked Vaulted to slow down. Try again in a minute.",
   spotify: "Couldn't reach Spotify. Try again in a minute.",
   signin: "Please sign in again.",
@@ -6088,6 +6140,8 @@ const SPOTIFY_RETURN = {
   expired: "That Spotify sign-in took too long or was already used. Tap Connect Spotify to try again.",
   cancelled: "Spotify sign-in was cancelled.",
   not_allowed: "Spotify says your account can't use your Spotify app yet. In the Spotify developer dashboard, open the app → User Management, add your name and Spotify email, then connect again.",
+  not_allowed_partner: "Spotify says your account can't use Vaulted yet. Ask Glyn to add your name and Spotify email in his Spotify app (User Management), then connect again.",
+  taken: "That Spotify account is already connected to the other Vaulted login. Tap Connect Spotify again, choose “Not you?” and sign in with your own.",
   error: "Spotify sign-in didn't work. Please try again.",
 };
 // Calls the spotify function. Always resolves; failures come back as {error}.
@@ -6225,7 +6279,7 @@ async function saveSpotifyHistory(got, onStep) {
   }
   return added;
 }
-// Home's Spotify tile and reminder (Glyn only): this week's listening and when Spotify wants a fresh sign-in.
+// Home's Spotify tile and reminder (each your own): this week's listening and when Spotify wants a fresh sign-in.
 function useSpotifyHome(user, on, tick) {
   const [data, setData] = useState(null);
   useEffect(() => {
@@ -6243,8 +6297,8 @@ function spotifyTileLine(h) {
   return h.linked ? "Your listening stats" : "Connect your Spotify";
 }
 
-function SpotifyPage({ user, mfa, onEnterCode, reloadTick, returned, onReturnTaken }) {
-  const twoStep = mfa.level === "aal2";
+function SpotifyPage({ user, isOwner = true, mfa, onEnterCode, reloadTick, returned, onReturnTaken }) {
+  const twoStep = !isOwner || mfa.level === "aal2";   // Hollie's sign-in is enough for hers (v1.44.0)
   const [state, setState] = useState("loading");     // loading | ready | error
   const [status, setStatus] = useState(null);        // from the spotify function: keys, sign-in, history
   const [period, setPeriod] = useState(() => { const v = load(SK.spotifyPeriod, "short_term"); return SPOTIFY_PERIODS.some(p => p.k === v) ? v : "short_term"; });
@@ -6319,8 +6373,8 @@ function SpotifyPage({ user, mfa, onEnterCode, reloadTick, returned, onReturnTak
     if (!returned) return;
     onReturnTaken();
     if (returned === "linked") { say(true, "Spotify's connected.", "top"); loadPage(true); }
-    else say(false, SPOTIFY_RETURN[returned] || SPOTIFY_RETURN.error, "connect");
-  }, [returned, onReturnTaken, loadPage]);
+    else say(false, SPOTIFY_RETURN[returned === "not_allowed" && !isOwner ? "not_allowed_partner" : returned] || SPOTIFY_RETURN.error, "connect");
+  }, [returned, onReturnTaken, loadPage, isOwner]);
   // Spotify's sign-in is open in another tab: watch for it to finish (the sign-in time on the server changes).
   useEffect(() => {
     if (!signingIn) return;
@@ -6400,9 +6454,9 @@ function SpotifyPage({ user, mfa, onEnterCode, reloadTick, returned, onReturnTak
   const removeHistory = async () => {
     if (sure !== "forget") { haptic(); setSure("forget"); return; }
     haptic(); setSure(null); setBusy("forget");
-    const { error } = await supabase.rpc("spotify_forget_history");
+    const r = await spotifyCall("forget");   // through the spotify function from v1.44.0 (Glyn's needs two-step)
     setBusy(null);
-    if (error) { say(false, spotifyErrText(/two_step/.test(error.message || "") ? "two_step" : isNetworkError(error) ? "network" : "server"), "history"); return; }
+    if (r.error) { say(false, spotifyErrText(r.error), "history"); return; }
     say(true, "Your history download is removed. Add it again any time.", "history");
     await Promise.all([loadStatus(), loadAll(), loadDays()]);
   };
@@ -6559,6 +6613,10 @@ function SpotifyPage({ user, mfa, onEnterCode, reloadTick, returned, onReturnTak
           </div>
           {reauth
             ? <div style={{ ...small, marginBottom: 10 }}>Spotify asks for a fresh sign-in every 6 months. Until then, new plays aren't being saved.</div>
+            : !isOwner
+              ? <div style={{ ...small, marginBottom: 10 }}>{configured
+                  ? "See your top artists, songs and genres, and how much you listen. Tap Connect Spotify and agree to let Vaulted read your listening. Glyn has to add your Spotify email to his Spotify app first. Only you see your stats."
+                  : "Glyn needs to set Spotify up in Vaulted on his phone first."}</div>
             : !configured
               ? <>
                   <div style={{ ...small, marginBottom: 8 }}>See your top artists, songs and genres, and how much you listen. First, make a Spotify app on <b style={{ color: "#e8eaf0" }}>developer.spotify.com/dashboard</b> → Create app. Tick <b style={{ color: "#e8eaf0" }}>Web API</b> and add this Redirect URI:</div>
@@ -6569,7 +6627,7 @@ function SpotifyPage({ user, mfa, onEnterCode, reloadTick, returned, onReturnTak
                   <div style={{ ...small, marginBottom: 10 }}>Then copy the app's <b style={{ color: "#e8eaf0" }}>Client ID</b> and <b style={{ color: "#e8eaf0" }}>Client secret</b> from its Settings into the boxes below.</div>
                 </>
               : <div style={{ ...small, marginBottom: 10 }}>Your Spotify app's keys are saved. Tap Connect Spotify and agree to let Vaulted read your listening.</div>}
-          {(!configured || keys.open) && (
+          {isOwner && (!configured || keys.open) && (
             !twoStep
               ? <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, marginBottom: 8 }}><span style={small}>{mfa.hasFactor ? "Enter your two-step code to add the keys." : "Two-step sign-in is needed: turn it on in Diag → Bank & two-step."}</span>{mfa.hasFactor && codeBtn}</div>
               : <>
@@ -6585,7 +6643,7 @@ function SpotifyPage({ user, mfa, onEnterCode, reloadTick, returned, onReturnTak
               : <>
                   <button onClick={connect} disabled={!!busy || signingIn} style={{ ...greenBtn, width: "100%", opacity: busy === "link" ? 0.6 : 1 }}>{signingIn ? "Waiting for Spotify…" : busy === "link" ? "Opening Spotify…" : reauth ? "Sign in again" : "Connect Spotify"}</button>
                   {signingIn && <div style={{ ...small, marginTop: 8 }}>Sign in and tap Agree in the Spotify tab, then come back here. <button onClick={() => setSigningIn(false)} style={{ ...mini, marginLeft: 6 }}>Stop</button></div>}
-                  {!reauth && <button onClick={() => { haptic(); setKeys(k => ({ ...k, open: true })); }} style={{ ...moreBtn, color: SUBTEXT, fontWeight: 600 }}>Change keys</button>}
+                  {!reauth && isOwner && <button onClick={() => { haptic(); setKeys(k => ({ ...k, open: true })); }} style={{ ...moreBtn, color: SUBTEXT, fontWeight: 600 }}>Change keys</button>}
                 </>
           )}
           {noteFor("connect")}
@@ -9853,7 +9911,7 @@ export default function App() {
   const [shareAsk,setShareAsk]=useState(null);         // shared files not named like payslips: payslip, policy or credit score?
   const [policyShare,setPolicyShare]=useState(null);   // documents shared in, for the Policies page
   const takePolicyShare=useCallback(()=>setPolicyShare(null),[]);
-  const [policyList,setPolicyList]=useState(null);     // Glyn's policies, so Budget can show which bills have one
+  const [policyList,setPolicyList]=useState(null);     // both of your policies (v1.44.0), so Budget can show which bills have one
   const [policyOpenReq,setPolicyOpenReq]=useState(null);   // a policy to open on the Policies page (from a bill)
   const takePolicyOpen=useCallback(()=>setPolicyOpenReq(null),[]);
   const [isOwner,setIsOwner]=useState(true);   // false = partner (Hollie): restricted view
@@ -10205,16 +10263,16 @@ export default function App() {
     setLinkSheet(bankReturn==="approve"?{phase:"wait"}:{phase:"error",msg:BANK_RETURN[bankReturn]||BANK_RETURN.error});
     setBankReturn(null);
   },[bankReturn,user,mfa.checked,mfa.need]);
-  // Back from Spotify's sign-in (?spotify=…): tidy the address; on Glyn's phone, open the Spotify page with the result.
+  // Back from Spotify's sign-in (?spotify=…): tidy the address, then open the Spotify page with the result.
   React.useEffect(()=>{
     if(!spotifyReturn)return;
     try{const u=new URL(window.location.href);u.searchParams.delete("spotify");window.history.replaceState(null,"",u.pathname+u.search+u.hash);}catch(e){}
   },[]);
   React.useEffect(()=>{
     if(!spotifyReturn||!user||!roleKnown||!mfa.checked||mfa.need)return;
-    if(isOwner){setSpotifyNote(spotifyReturn);setTab("Spotify");window.scrollTo(0,0);}
+    setSpotifyNote(spotifyReturn);setTab("Spotify");window.scrollTo(0,0);
     setSpotifyReturn(null);
-  },[spotifyReturn,user,roleKnown,isOwner,mfa.checked,mfa.need]);
+  },[spotifyReturn,user,roleKnown,mfa.checked,mfa.need]);
   // Back from Smartcar Connect (?car=…): tidy the address, then open Diag → Car with the result (v1.40.0).
   React.useEffect(()=>{
     if(!carReturn)return;
@@ -10323,10 +10381,13 @@ export default function App() {
     window.addEventListener("popstate",onPop);
     return()=>window.removeEventListener("popstate",onPop);
   },[]);
+  // This phone's own policies (policyList has both of yours from v1.44.0): Home's alerts and tile, the
+  // calendar and the energy rates go by these.
+  const myPolicies=useMemo(()=>policyList&&user?policyList.filter(p=>p.user_id===user.id):null,[policyList,user]);
   // Home's Energy tile: this month's electricity and gas so far, and the rates.
-  const homeEnergy=useHomeEnergy(user,isOwner?policyList:null);
-  // Home's Spotify tile (Glyn only): read again on pull to refresh and each time Home comes back.
-  const spotifyHome=useSpotifyHome(user,isOwner&&roleKnown,policyTick*2+(tab==="Home"?1:0));
+  const homeEnergy=useHomeEnergy(user,isOwner?myPolicies:null);
+  // Home's Spotify tile (each their own from v1.44.0): read again on pull to refresh and each time Home comes back.
+  const spotifyHome=useSpotifyHome(user,roleKnown,policyTick*2+(tab==="Home"?1:0));
   const [spotifyNoticeSeen,setSpotifyNoticeSeen]=useState(()=>load(SK.spotifyNotice,null));
   // Home's Car tile and alerts (both of you): read again on pull to refresh and each time Home comes back.
   const carHome=useCarHome(user,policyTick*2+(tab==="Home"?1:0));
@@ -10338,8 +10399,8 @@ export default function App() {
   // read again on pull to refresh and live from the other phone. Which half the page opens on is kept here.
   const todo=useTodoData(user,policyTick);
   // Credit scores (v1.43.0): this login's own, for Finance → Overview and Ask Vaulted. Files shared to
-  // Vaulted for them go to the card, which reads them.
-  const credit=useCreditScores(user,policyTick);
+  // Vaulted for them go to the card, which reads them. Glyn's phone only from v1.44.0 (Hollie won't use it).
+  const credit=useCreditScores(isOwner&&roleKnown?user:null,policyTick);
   const [creditShare,setCreditShare]=useState(null);
   const [calView,setCalView]=useState(()=>{try{return localStorage.getItem(SK.calTab)==="todo"?"todo":"cal";}catch(e){return "cal";}});
   const pickCalView=v=>{haptic();setCalView(v);try{localStorage.setItem(SK.calTab,v);}catch(e){}};
@@ -10359,7 +10420,7 @@ export default function App() {
   const calPushing=useRef(false);
   React.useEffect(()=>{
     if(!user||!isOwner||!roleKnown||dataLoading||!calHome||!calHome.linked||calHome.status!=="ok"||calPushing.current)return;
-    const sent=calPushItems({policies:policyList,carHome,today:localISO(),todo:todo.fresh&&todo.state==="ready"?todo.data:null});
+    const sent=calPushItems({policies:myPolicies,carHome,today:localISO(),todo:todo.fresh&&todo.state==="ready"?todo.data:null});
     const h=calHash(sent);
     // v: one push straight after v1.40.1 arrives, so the server clears out the doubled events then.
     const last=load(SK.calPush,null);
@@ -10367,7 +10428,7 @@ export default function App() {
     calPushing.current=true;
     // busy: another tab or phone is pushing right now (v1.40.1), so this one tries again next time.
     calCall("push",sent).then(r=>{if(r&&r.status==="ok"&&!r.error&&!r.busy)save(SK.calPush,{h,at:Date.now(),v:2});}).finally(()=>{calPushing.current=false;});
-  },[user,isOwner,roleKnown,dataLoading,calHome,policyList,carHome,paydays,todo.data,todo.fresh,todo.state]);
+  },[user,isOwner,roleKnown,dataLoading,calHome,myPolicies,carHome,paydays,todo.data,todo.fresh,todo.state]);
   const [carSeen,setCarSeen]=useState(()=>{const v=load(SK.carSeen,[]);return Array.isArray(v)?v:[];});
 
   // Auto-scroll the page while dragging a bill near the top/bottom edge
@@ -11957,23 +12018,24 @@ export default function App() {
       }catch(e){console.error("Share intake failed:",e);}
     })();
   },[user]);
-  // Glyn's policies, for the 🛡️ on Budget bills (the Policies page keeps this up to date too).
+  // Both of your policies (v1.44.0), for the 🛡️ on Budget bills and Home (the Policies page keeps this up
+  // to date too). Glyn's phone from a two-step session, as before; Hollie's with her normal sign-in.
   useEffect(()=>{
-    if(!user||!isOwner||mfa.level!=="aal2")return;
+    if(!user||!roleKnown||(isOwner&&mfa.level!=="aal2"))return;
     let gone=false;
-    jwtRetry(()=>supabase.from("policies").select("*").eq("user_id",user.id))
+    jwtRetry(()=>supabase.from("policies").select("*"))
       .then(({data,error})=>{if(!gone&&!error)setPolicyList(data||[]);}).catch(()=>{});
     return()=>{gone=true;};
-  },[user,isOwner,mfa.level,policyTick]);
+  },[user,isOwner,roleKnown,mfa.level,policyTick]);
   // Glyn's phone: PDFs named like a payslip go straight in, as before; anything else asks payslip, policy
-  // or credit score. Hollie's phone has no payslips or policies, so what she shares goes to her credit
-  // scores (v1.43.0; before, it just said PDFs go in on Glyn's phone).
+  // or credit score. Hollie's phone has no payslips or credit scores, so what she shares goes to her
+  // policies (v1.44.0; her credit scores in v1.43.0).
   const toCredit=files=>{setCreditShare(files);setTab("Overview");window.scrollTo(0,0);};
   useEffect(()=>{
     if(!sharedIn||!roleKnown)return;
     const files=sharedIn;
     setSharedIn(null);
-    if(!isOwner){toCredit(files);return;}
+    if(!isOwner){setPolicyShare(files);setTab("Policies");window.scrollTo(0,0);return;}
     if(files.every(f=>/pay ?slip|payroll/i.test(f.name||"")&&/pdf/i.test((f.type||"")+(f.name||""))))sharedToPayslips(files).catch(e=>console.error("Share intake failed:",e));
     else setShareAsk(files);
   },[sharedIn,roleKnown,isOwner]);
@@ -12954,9 +13016,9 @@ const calcTimesheetTotals = days => {
     const date = upcomingPayday(new Date(nowTick));
     return { date, days: Math.round((date - today) / DAY_MS) };
   })();
-  // Glyn's policies in their "time to act" window (quotes, renewal price, switching), soonest first,
-  // and the next one due.
-  const livePolicies = isOwner && policyList ? policyList.filter(p => !p.archived && p.end_date) : [];
+  // This phone's own policies in their "time to act" window (quotes, renewal price, switching), soonest
+  // first, and the next one due. Each of you sees your own here (v1.44.0; Glyn's only before).
+  const livePolicies = myPolicies ? myPolicies.filter(p => !p.archived && p.end_date) : [];
   const policyActs = livePolicies.filter(p => policyStatus(p, todayIso).k === "act").sort((a, b) => a.end_date.localeCompare(b.end_date));
   const policyKey = p => p.id + ":" + p.end_date;   // a renewal (new end date) counts as new
   const policyActsNew = policyActs.filter(p => !policySeen.includes(policyKey(p)));
@@ -12982,8 +13044,7 @@ const calcTimesheetTotals = days => {
   const todoDue = todoSecs.due.length;   // on the Calendar page's To-do tab too
   const todoLine = todoTileLine(todo.data, todayIso, todoSecs);
   const calLineShown = isOwner || !!(calHome && calHome.linked);
-  const sectionTiles = (isOwner ? SECTION_TABS : PARTNER_SECTION_TABS).filter(t => t === "Spotify" ? isOwner && roleKnown
-    : t === "Calendar" ? roleKnown : true).map(t => ({ t,
+  const sectionTiles = (isOwner ? SECTION_TABS : PARTNER_SECTION_TABS).filter(t => t === "Spotify" || t === "Calendar" ? roleKnown : true).map(t => ({ t,
     sub: t === "Policies" ? (policyNext ? "Next due " + policyDayNear(policyNext.end_date, todayIso) : "Your policies and deals")
       : t === "Energy" ? (energyPounds != null ? "Heading for £" + Math.round(energyPounds).toLocaleString("en-GB") + " this month" : "Electricity and gas")
       : t === "Gifts" ? giftLine
@@ -12992,9 +13053,9 @@ const calcTimesheetTotals = days => {
       : t === "Calendar" ? (calLineShown ? calTileLine(calHome, nowTick) : null)
       : movePrice > 0 ? "£" + Math.round(movePrice / 1000) + "k house plan" : "Plan the move",
     ...(t === "Calendar" ? { sub2: todoLine.text, sub2Color: todoLine.tone } : {}) }));
-  // Spotify (Glyn only): signed out after 6 months, or that coming up in the next fortnight (✕ hides it for this sign-in).
+  // Spotify (each your own): signed out after 6 months, or that coming up in the next fortnight (✕ hides it for this sign-in).
   const spotifyAlert = (() => {
-    if (!isOwner || !roleKnown || !spotifyHome || !spotifyHome.linked) return null;
+    if (!roleKnown || !spotifyHome || !spotifyHome.linked) return null;
     if (spotifyHome.status === "reauth") return { level: "out", title: "Spotify needs you to sign in again", text: "Your plays aren't being saved until you do. Tap to sign in." };
     const r = spotifyReauth(spotifyHome.consented_at, nowTick);
     if (!r || r.days > SPOTIFY_REMIND_DAYS || spotifyNoticeSeen === spotifyHome.consented_at) return null;
@@ -13059,11 +13120,14 @@ const calcTimesheetTotals = days => {
       + " (his share " + gbp(pounds(jc.want.glyn)) + "), Hollie " + (jc.hollie ? gbp(pounds(jc.hollie)) : "not in yet") + " (her share " + gbp(pounds(jc.want.hollie)) + ").");
     const pots = isOwner ? jointPots : sharedPots;
     if (pots && pots.length) L.push("Joint pots: " + pots.map(p => p.name + " " + gbp(pounds(p.balance))).join("; ") + ".");
-    if (isOwner && policyList) {
-      const pl = policyList.filter(p => !p.archived && p.kind !== "tv");
-      if (pl.length) L.push("", "Policies and deals: " + pl.map(p => policyLabel(p) + " (" + [p.provider, policyKindOf(p).l].filter(Boolean).join(", ") + ")"
+    if (policyList && user) {   // both of yours (v1.44.0): you can each see the other's, and change only your own
+      const polText = pl => pl.map(p => policyLabel(p) + " (" + [p.provider, policyKindOf(p).l].filter(Boolean).join(", ") + ")"
         + (p.end_date ? ", " + policyEndWord(p).toLowerCase() + " " + p.end_date : "")
-        + (p.price != null && p.price !== "" ? ", " + gbp(p.price) + " " + (POLICY_PERIOD[p.price_period] || "") : "")).join("; ") + ".");
+        + (p.price != null && p.price !== "" ? ", " + gbp(p.price) + " " + (POLICY_PERIOD[p.price_period] || "") : "")).join("; ");
+      const cur = p => !p.archived && p.kind !== "tv";
+      const mineP = policyList.filter(p => p.user_id === user.id && cur(p)), theirsP = policyList.filter(p => p.user_id !== user.id && cur(p));
+      if (mineP.length) L.push("", "Your policies and deals: " + polText(mineP) + ".");
+      if (theirsP.length) L.push("", (isOwner ? "Hollie" : "Glyn") + "'s policies and deals (you can see them; only " + (isOwner ? "she" : "he") + " can change them): " + polText(theirsP) + ".");
     }
     if (energyPounds != null) L.push("", "Energy: electricity and gas are heading for " + gbp(energyPounds) + " this month (what's used, before standing charges).");
     if (carHome && carHome.linked && carHome.latest) {
@@ -13226,7 +13290,7 @@ const calcTimesheetTotals = days => {
                 <button aria-label="Hide for a week" onClick={e=>{e.stopPropagation();haptic();hideAiNotice();}} style={{background:"none",border:"none",color:SUBTEXT,fontSize:16,cursor:"pointer",padding:"2px 4px"}}>✕</button>
               </div>
             )}
-            {/* Spotify (Glyn only): a fresh sign-in is due or overdue */}
+            {/* Spotify (each your own): a fresh sign-in is due or overdue */}
             {spotifyAlert&&(
               <div onClick={()=>goTab("Spotify")} style={{background:spotifyAlert.level==="out"?"#2a0f15":"#1a1500",border:"1px solid "+(spotifyAlert.level==="out"?"#ff6b8a":"#ffb84a"),borderRadius:12,padding:"13px 14px",marginBottom:12,display:"flex",alignItems:"center",gap:10,cursor:"pointer"}}>
                 <LineIcon d={ICON.music} size={20} color={spotifyAlert.level==="out"?"#ff6b8a":"#ffb84a"}/>
@@ -13315,7 +13379,7 @@ const calcTimesheetTotals = days => {
                 </div>
               )}
             </>)}
-            <CreditScoreCard credit={credit} myId={user&&user.id} shared={creditShare} onShared={()=>setCreditShare(null)}/>
+            {isOwner&&roleKnown&&<CreditScoreCard credit={credit} myId={user&&user.id} shared={creditShare} onShared={()=>setCreditShare(null)}/>}
           </div>
         )}
 
@@ -13333,8 +13397,9 @@ const calcTimesheetTotals = days => {
           const themName=isOwner?"Hollie":"Glyn";
           const amt1=b=>amountOf(b,selKey);
           const res=b=>withAmount(b,selKey);
-          // Bills with a policy linked (Glyn's phone only: Hollie can't see policies).
-          const polRefs=new Set(isOwner&&policyList?policyList.filter(p=>p.bill_ref&&!p.archived).map(p=>p.bill_ref):[]);
+          // Bills with a policy linked: yours, and shared bills with the other one's (their own bills aren't
+          // on this phone, so their "g:" links mean nothing here). Both phones from v1.44.0.
+          const polRefs=new Set(policyList&&user?policyList.filter(p=>p.bill_ref&&!p.archived&&(p.user_id===user.id||p.bill_ref.startsWith("s:"))).map(p=>p.bill_ref):[]);
           const mineOf=b=>isOwner?billShares(res(b)).glyn:billShares(res(b)).hollie;
           const themOf=b=>isOwner?billShares(res(b)).hollie:billShares(res(b)).glyn;
           const rate=selNet>0?Math.round(selSurplus/selNet*100):0;
@@ -15706,8 +15771,8 @@ const calcTimesheetTotals = days => {
           );
         })()}
 
-        {tab==="Policies"&&isOwner&&(
-          <PoliciesPage user={user} mfa={mfa} reloadTick={policyTick}
+        {tab==="Policies"&&roleKnown&&(
+          <PoliciesPage user={user} isOwner={isOwner} mfa={mfa} reloadTick={policyTick}
             onEnterCode={()=>setMfa(m=>({...m,need:true,skipped:false}))}
             shared={policyShare} onSharedTaken={takePolicyShare}
             bills={{shared:sharedBills,mine:glynBills}} onBillAmount={setBillFromPolicy}
@@ -15729,8 +15794,8 @@ const calcTimesheetTotals = days => {
             :<CalendarPage reloadTick={policyTick} viewer={!isOwner} myId={user&&user.id} onSettings={isOwner?()=>openSettings("cal"):null}/>}
         </>)}
 
-        {tab==="Spotify"&&isOwner&&roleKnown&&(
-          <SpotifyPage user={user} mfa={mfa} reloadTick={policyTick} returned={spotifyNote} onReturnTaken={takeSpotifyNote}
+        {tab==="Spotify"&&roleKnown&&(
+          <SpotifyPage user={user} isOwner={isOwner} mfa={mfa} reloadTick={policyTick} returned={spotifyNote} onReturnTaken={takeSpotifyNote}
             onEnterCode={()=>setMfa(m=>({...m,need:true,skipped:false}))}/>
         )}
 
@@ -16555,10 +16620,11 @@ const calcTimesheetTotals = days => {
                   </>
                 );
               })()}
-              {bill&&isOwner&&policyList&&(()=>{
-                // The policy linked to this bill (linked from the Policies page).
+              {bill&&policyList&&user&&(()=>{
+                // The policy linked to this bill (linked from the Policies page): a shared bill can have
+                // either of yours, a personal bill only your own.
                 const ref=(isG?"g:":"s:")+bill.id;
-                const pols=policyList.filter(p=>p.bill_ref===ref);
+                const pols=policyList.filter(p=>p.bill_ref===ref&&(p.user_id===user.id||!isG));
                 if(!pols.length)return null;
                 return (
                   <>
@@ -16567,7 +16633,7 @@ const calcTimesheetTotals = days => {
                       <div key={pol.id} style={{display:"flex",alignItems:"center",gap:10,padding:"0 4px 10px"}}>
                         <div style={{flex:1,minWidth:0}}>
                           <div style={{fontSize:13.5,fontWeight:600,color:"#e8eaf0",overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>🛡️ {policyLabel(pol)}{pol.provider&&pol.name?" · "+pol.provider:""}</div>
-                          <div style={{fontSize:12.5,color:SUBTEXT,marginTop:2}}>{[pol.policy_number,pol.end_date?policyEndWord(pol)+" "+policyDay(pol.end_date):null,pol.bill_part?"part of this bill":null].filter(Boolean).join(" · ")}</div>
+                          <div style={{fontSize:12.5,color:SUBTEXT,marginTop:2}}>{[pol.user_id!==user.id?(isOwner?"Hollie's":"Glyn's"):null,pol.policy_number,pol.end_date?policyEndWord(pol)+" "+policyDay(pol.end_date):null,pol.bill_part?"part of this bill":null].filter(Boolean).join(" · ")}</div>
                         </div>
                         <button onClick={()=>{haptic();setMoveBill(null);setPolicyOpenReq(pol.id);setTab("Policies");window.scrollTo(0,0);}} style={miniBtn}>Open</button>
                       </div>

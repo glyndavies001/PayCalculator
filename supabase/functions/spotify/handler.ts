@@ -1,19 +1,23 @@
 // @ts-nocheck
-// Vaulted ⇄ Spotify, read-only: Glyn's listening stats (v1.36.0).
+// Vaulted ⇄ Spotify, read-only: listening stats (v1.36.0 for Glyn; v1.44.0 Hollie too, each their own).
 //
-// GET  …/spotify/callback?code=…&state=…    Spotify sends him back here after signing in
+// GET  …/spotify/callback?code=…&state=…    Spotify sends them back here after signing in
 // POST …/spotify {action:"status"}             what the Spotify page shows about the link (no secrets)
 // POST …/spotify {action:"top", range}         top 50 artists and tracks: short_term | medium_term | long_term
 // POST …/spotify {action:"recent"}             the last 50 plays (also saved to the log)
 // POST …/spotify {action:"meta", tracks, artists}   pictures and genres for the all-time lists
-// POST …/spotify {action:"config", clientId, clientSecret}   save the Spotify app's keys (two-step)
-// POST …/spotify {action:"link"}               the Spotify sign-in address (two-step)
-// POST …/spotify {action:"unlink"}             forget the sign-in; the plays already saved stay (two-step)
+// POST …/spotify {action:"config", clientId, clientSecret}   save the Spotify app's keys (Glyn, two-step)
+// POST …/spotify {action:"link"}               the Spotify sign-in address
+// POST …/spotify {action:"unlink"}             forget the sign-in; the plays already saved stay
+// POST …/spotify {action:"forget"}             remove the history download's plays (v1.44.0)
 // POST …/spotify {action:"cron"} + x-cron-key  from the database scheduler, every 30 minutes
 //
 // People calls need their Supabase login (Authorization: Bearer <jwt>), checked with the Auth API, and
-// only the owner (profiles.role = 'owner', which nobody can change from the apps) gets an answer, so
-// Hollie's login is turned away. "Two-step" = the login's aal claim is aal2. The keys and tokens live in
+// a household role (profiles.role 'owner' = Glyn or 'partner' = Hollie, which nobody can change from the
+// apps). Each works on their own link and plays only. Glyn's link, unlink and forget need a two-step
+// session ("two-step" = the login's aal claim is aal2), as before; Hollie has no two-step, so hers don't.
+// Only Glyn can change the keys, which are his Spotify app's (Hollie's Spotify email has to be under its
+// User Management). One Spotify account can't be linked to both logins. The keys and tokens live in
 // spotify_config and spotify_links, which the app can't read. Vaulted only reads from Spotify (scopes
 // user-top-read and user-read-recently-played). Spotify's refresh tokens stop working 6 months after
 // the sign-in: then the link is marked "reauth" and the app asks for a fresh sign-in.
@@ -114,15 +118,17 @@ async function caller(req) {
   const c = jwtClaims(jwt) || {};
   return { id: u.id, aal: c.sub === u.id && c.aal === "aal2" ? "aal2" : "aal1" };
 }
-async function isOwner(user) {
+// "owner" (Glyn), "partner" (Hollie) or null.
+async function roleOf(user) {
   const rows = (await db("GET", `profiles?id=eq.${user.id}&select=role`)) || [];
-  return !!rows[0] && rows[0].role === "owner";
+  const r = rows[0] && rows[0].role;
+  return r === "owner" || r === "partner" ? r : null;
 }
 // What the page shows as the last problem: nothing from inside the database or Spotify.
 function problemText(e) {
   const m = String((e && e.message) || e || "");
   if (e && e.code === "busy") return "Spotify asked Vaulted to slow down. It'll try again shortly.";
-  if (e && e.code === "refused") return "Spotify said no. Check your email is under User Management in your Spotify app.";
+  if (e && e.code === "refused") return "Spotify said no. Check the Spotify email is under User Management in the Spotify app.";
   if (/^db /.test(m)) return "Couldn't save to Vaulted's database.";
   if (/token refresh/.test(m)) return "Couldn't renew the Spotify sign-in.";
   return "Couldn't reach Spotify.";
@@ -369,7 +375,7 @@ export async function cron(cfg) {
   return { checked: rows.length, results };
 }
 
-// ── Spotify sends him back here ──────────────────────────────────────────
+// ── Spotify sends them back here ─────────────────────────────────────────
 async function callback(url, cfg) {
   const state = url.searchParams.get("state") || "";
   if (!state) return backToApp("error");
@@ -391,6 +397,11 @@ async function callback(url, cfg) {
   // Whose Spotify it is. In development mode, a 403 means this account isn't on the app's user list.
   const me = await sp(r.data.access_token, "/me");
   if (me.status === 403) return backToApp("not_allowed");
+  // One Spotify account per login (v1.44.0): not one that's already connected to the other login.
+  if (me.ok && me.data && me.data.id) {
+    const other = await db("GET", `spotify_links?spotify_id=eq.${enc(cut(me.data.id, 80))}&user_id=neq.${link.user_id}&refresh_token=not.is.null&select=user_id`);
+    if (Array.isArray(other) && other.length) return backToApp("taken");
+  }
   const now = Date.now();
   await patchLink(link.user_id, {
     access_token: r.data.access_token, refresh_token: r.data.refresh_token,
@@ -423,7 +434,8 @@ export async function handler(req) {
 
     const user = await caller(req);
     if (!user) return json({ error: "signin" }, 401);
-    if (!(await isOwner(user))) return json({ error: "owner_only" }, 403);
+    const role = await roleOf(user);
+    if (!role) return json({ error: "owner_only" }, 403);
 
     if (body.action === "status") {   // no secrets here
       const link = await getLink(user.id);
@@ -465,9 +477,10 @@ export async function handler(req) {
       return json(await meta(user.id, cfg, body));
     }
 
-    if (user.aal !== "aal2") return json({ error: "two_step" }, 403);
+    if (role === "owner" && user.aal !== "aal2") return json({ error: "two_step" }, 403);
 
     if (body.action === "config") {
+      if (role !== "owner") return json({ error: "owner_only" }, 403);
       const id = String(body.clientId || "").trim(), secret = String(body.clientSecret || "").trim();
       if (!/^[A-Za-z0-9]{20,64}$/.test(id)) return json({ error: "bad_client_id" }, 400);
       if (!/^[A-Za-z0-9]{20,64}$/.test(secret)) return json({ error: "bad_secret" }, 400);
@@ -490,6 +503,11 @@ export async function handler(req) {
     if (body.action === "unlink") {
       await db("DELETE", `spotify_links?user_id=eq.${user.id}`, null, "return=minimal");
       return json({ linked: false });
+    }
+    if (body.action === "forget") {   // the history download: its plays and its summary (the live plays stay)
+      await db("DELETE", `spotify_plays?user_id=eq.${user.id}&source=eq.i`, null, "return=minimal");
+      await db("DELETE", `spotify_history?user_id=eq.${user.id}`, null, "return=minimal");
+      return json({ removed: true });
     }
     return json({ error: "action" }, 400);
   } catch (e) {
