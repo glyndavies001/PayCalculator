@@ -395,6 +395,7 @@ const SK = {
   calPush:      "vaulted_cal_push",      // Calendar: what this phone last sent to the Vaulted calendar, and when
   calTab:       "vaulted_cal_tab",       // Calendar: the Calendar or To-do half last used on this phone (v1.42.0)
   todo:         "vaulted_todo",          // To-do: the last jobs, ticks and quotes read, so it shows straight away
+  credit:       "vaulted_credit",        // Credit scores: this login's, kept with its user id (v1.43.0)
   // Below kept for backward compat - falls back to defaults if missing
   collapsed:    "vaulted_cat_collapsed", // which category cards are folded (device-local)
   billSort:     "vaulted_bill_sort",      // how bills are ordered inside a category
@@ -1026,7 +1027,7 @@ function parseTierOverride(v) {
   if (typeof v === "object" && Number.isInteger(v.tierIdx)) return v.period === getCurrentPayPeriodKey() ? v.tierIdx : null;
   return null;
 }
-const APP_VERSION = "1.42.1";
+const APP_VERSION = "1.43.0";
 // What's new: after an update, a note of what's changed shows once on each phone (every version
 // since it was last opened; not on a new install), and again from Diag → App & Status.
 // Add an entry, newest first, with every update you'd notice. Each point is {b: bold start, t: the rest}.
@@ -1035,6 +1036,10 @@ const newsFor = (notes, isOwner) => notes
   .map(n => ({ ...n, items: n.items.filter(it => (!it.owner || isOwner) && (!it.partner || !isOwner)) }))
   .filter(n => n.items.length);
 const WHATS_NEW = [
+  { v: "1.43.0", date: "12 Dec 2026", items: [
+    { b: "Credit scores", t: " — Finance → Overview has a credit score card. Add a screenshot of your scores (Monzo's credit insights, say) or your credit report and Claude logs them, with the change since last time and a chart for each. You can also share a screenshot straight to Vaulted. Only you can see yours." },
+    { b: "Already in", t: " — your TransUnion 623 and Equifax 938 from today.", owner: true },
+  ] },
   { v: "1.42.1", date: "12 Dec 2026", items: [
     { b: "To-do on the calendar", t: " — jobs with a date now show on the Calendar tab too: a do-by date, a date you've set, or the next date Vaulted expects. They move when the date changes and go once they're done. A late job sits on today until it's ticked." },
     { b: "Google Calendar", t: " — they're in the Vaulted calendar in your Google account as well, with the usual reminder at 6pm the day before.", owner: true },
@@ -5189,7 +5194,7 @@ const daysUntilIso = iso => {
   const t = new Date();
   return Math.round((new Date(y, m - 1, d) - new Date(t.getFullYear(), t.getMonth(), t.getDate())) / 86400000);
 };
-const AI_SOURCE_NAMES = { payslip: "Payslip", timesheet: "Timesheet", policy: "Policy", check: "Check", chat: "Chat", quote: "Quote", other: "Other" };
+const AI_SOURCE_NAMES = { payslip: "Payslip", timesheet: "Timesheet", policy: "Policy", check: "Check", chat: "Chat", quote: "Quote", credit: "Credit score", other: "Other" };
 // What's left of the Claude credit (the balance from the Billing page less every read since), and
 // the reminder to show, if any: run out (a read was refused), expired, used up, under $2, or
 // 30 days before it expires.
@@ -9256,6 +9261,418 @@ function TodoQuoteSheet({ job, quote, siblings, myId, today, schedBills, onAddBi
   );
 }
 
+// ── Credit scores (Finance → Overview, each person's own; v1.43.0) ─────────────────────────
+// Glyn asked for his credit score in Vaulted. Monzo shows TransUnion's and Equifax's but doesn't share
+// them through its API, and the agencies have no free API, so they come in as a screenshot (Monzo's
+// credit insights, say) or a credit report PDF, read by Claude (Sonnet 5.5), or typed in. credit_scores
+// keeps one score per agency per day, own rows only (Hollie's and Glyn's are separate). The card shows
+// the latest of each with the change since the one before and a sparkline; History has a chart per
+// agency (tap a point for its score; one axis each, never two scales on one chart) and the list.
+const CREDIT_AGENCIES = [["transunion", "TransUnion", 710], ["equifax", "Equifax", 1000], ["experian", "Experian", 1250]];
+const creditAgency = k => CREDIT_AGENCIES.find(a => a[0] === k) || null;
+const CREDIT_LINE = "#4a9eff";   // the one series colour (each chart is one agency, named in its title)
+const CREDIT_DIM = "#4d6a94";    // the sparkline's history, with today's point in CREDIT_LINE
+const CREDIT_UP = "#00c88c", CREDIT_DOWN = "#ff6b8a";
+const creditMissing = error => {
+  if (!error) return false;
+  const msg = String(error.message || error.details || "");
+  return error.code === "42P01" || error.code === "PGRST205" || (/credit_scores/.test(msg) && /could not find|does not exist|schema cache/i.test(msg));
+};
+// What Claude read, checked: [{agency, score, out_of, on_date}], one per agency. A date only when the
+// document gives one (a report's date); otherwise today, the day it was added.
+function creditCleanRead(raw, today) {
+  const list = raw && Array.isArray(raw.scores) ? raw.scores : [];
+  const out = [];
+  for (const x of list) {
+    const a = creditAgency(String((x && x.agency) || "").toLowerCase().replace(/[^a-z]/g, ""));
+    if (!a || out.some(o => o.agency === a[0])) continue;
+    const score = Math.round(Number(String(x.score == null ? "" : x.score).replace(/[^0-9.]/g, "")));
+    const outOf = Math.round(Number(x.out_of)) || a[2];
+    if (!(score > 0) || !(outOf > 0) || score > outOf || outOf > 2000) continue;
+    const d = String(x.date || "");
+    const date = /^\d{4}-\d{2}-\d{2}$/.test(d) && !isNaN(Date.parse(d)) && d <= today ? d : today;
+    out.push({ agency: a[0], score, out_of: outOf, on_date: date });
+  }
+  return out;
+}
+function creditReadPrompt(n) {
+  return `${n === 1 ? "This is" : `These ${n} files are`} a screenshot of someone's credit scores (Monzo's credit insights, ClearScore, Experian or Equifax, say) or their credit report. List every credit score shown. Return ONLY valid JSON, no markdown, in exactly this shape:
+{"scores":[{"agency":"","score":0,"out_of":0,"date":""}]}
+
+agency: whose score it is: "transunion", "equifax" or "experian" (leave out any other).
+score: the score itself, a whole number.
+out_of: the top of its scale when it's shown (TransUnion's is 710, Equifax's 1000, Experian's 1250), else 0.
+date: the date the score is from, as YYYY-MM-DD, only when a full date is shown (a report date, say); otherwise "".
+If there's no credit score, return {"scores":[]}. Return the JSON only.`;
+}
+async function readCreditFiles(preps, today) {
+  const content = [];
+  for (let i = 0; i < preps.length; i++) {
+    const p = preps[i];
+    if (!p.b64) p.b64 = await blobToBase64(p.blob);
+    content.push(p.mime === "application/pdf"
+      ? { type: "document", source: { type: "base64", media_type: "application/pdf", data: p.b64 } }
+      : { type: "image", source: { type: "base64", media_type: p.mime, data: p.b64 } });
+  }
+  content.push({ type: "text", text: creditReadPrompt(preps.length) });
+  const { data } = await askClaude({ ...AI_READ, max_tokens: 1000, messages: [{ role: "user", content }] }, "credit");
+  return creditCleanRead(aiJson(aiText(data)), today);
+}
+// "12 Dec", with the year when it isn't this year's.
+const creditDay = (d, today) => !d ? "" : new Date(d + "T12:00:00").toLocaleDateString("en-GB",
+  d.slice(0, 4) === today.slice(0, 4) ? { day: "numeric", month: "short" } : { day: "numeric", month: "short", year: "numeric" });
+// Each agency's scores, oldest first: [{agency, name, outOf, list}] in TransUnion, Equifax, Experian order.
+function creditSeries(rows) {
+  return CREDIT_AGENCIES.map(([k, name, top]) => {
+    const list = (rows || []).filter(r => r && r.agency === k).sort((a, b) => String(a.on_date).localeCompare(String(b.on_date)));
+    return { agency: k, name, outOf: list.length ? Number(list[list.length - 1].out_of) || top : top, list };
+  }).filter(s => s.list.length);
+}
+// The change since the score before: {d, text, color} ("▲ 5 since 5 Dec").
+function creditChange(list, today) {
+  if (list.length < 2) return { d: null, text: "First one logged", color: SUBTEXT };
+  const a = list[list.length - 2], b = list[list.length - 1], d = Number(b.score) - Number(a.score);
+  const since = " since " + creditDay(a.on_date, today);
+  if (!d) return { d: 0, text: "No change" + since, color: SUBTEXT };
+  return { d, text: (d > 0 ? "▲ " : "▼ ") + Math.abs(d) + since, color: d > 0 ? CREDIT_UP : CREDIT_DOWN };
+}
+const creditCached = uid => {
+  const v = load(SK.credit, null);
+  return v && typeof v === "object" && v.uid === uid && Array.isArray(v.rows) ? v.rows : null;
+};
+// This login's credit scores: kept on the phone (under its own login) so they show straight away, read
+// again on pull to refresh.
+function useCreditScores(user, tick) {
+  const uid = user ? user.id : null;
+  const [rows, setRows] = useState(() => creditCached(uid));
+  const [state, setState] = useState(() => (creditCached(uid) ? "ready" : "loading"));
+  useEffect(() => { const c = creditCached(uid); setRows(c); setState(c ? "ready" : "loading"); }, [uid]);
+  const reload = useCallback(async () => {
+    if (!uid) return;
+    const { data, error } = await jwtRetry(() => supabase.from("credit_scores").select("id,agency,score,out_of,on_date,source,created_at").eq("user_id", uid).order("on_date", { ascending: true }));
+    if (error) {
+      if (creditMissing(error)) { setState("missing"); return; }
+      reportDbError("getCredit", error);
+      setState(s => (s === "ready" ? "ready" : "error"));
+      return;
+    }
+    reportDbError("getCredit", null);
+    setRows(data || []); save(SK.credit, { uid, rows: data || [] }); setState("ready");
+  }, [uid]);
+  useEffect(() => { reload(); }, [reload, tick]);
+  const change = useCallback(fn => setRows(r => { const n = fn(r || []); save(SK.credit, { uid, rows: n }); return n; }), [uid]);
+  return { rows: rows || [], state, reload, change };
+}
+// The width an element has, for drawing in real pixels (so dots stay round).
+function useWidth() {
+  const ref = useRef(null);
+  const [w, setW] = useState(0);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const set = () => setW(Math.round(el.getBoundingClientRect().width));
+    set();
+    if (typeof ResizeObserver === "undefined") { window.addEventListener("resize", set); return () => window.removeEventListener("resize", set); }
+    const ro = new ResizeObserver(set);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+  return [ref, w];
+}
+// The tile's trend: history in the dim line, the latest point in the accent.
+function CreditSpark({ list }) {
+  const [ref, w] = useWidth();
+  const h = 34, pad = 6;
+  const pts = list.slice(-12);
+  let body = null;
+  if (w > 0 && pts.length) {
+    const ys = pts.map(p => Number(p.score));
+    let lo = Math.min(...ys), hi = Math.max(...ys);
+    if (hi - lo < 20) { const mid = (hi + lo) / 2; lo = mid - 10; hi = mid + 10; }
+    const x = i => (pts.length === 1 ? w / 2 : pad + (i * (w - pad * 2)) / (pts.length - 1));
+    const y = v => pad + ((hi - v) * (h - pad * 2)) / (hi - lo);
+    const path = pts.map((p, i) => (i ? "L" : "M") + x(i).toFixed(1) + " " + y(Number(p.score)).toFixed(1)).join(" ");
+    const lx = x(pts.length - 1), ly = y(ys[ys.length - 1]);
+    body = (
+      <svg width={w} height={h} style={{ display: "block" }} aria-hidden="true">
+        {pts.length > 1 && <path d={path} fill="none" stroke={CREDIT_DIM} strokeWidth="2" strokeLinejoin="round" strokeLinecap="round"/>}
+        <circle cx={lx} cy={ly} r="6" fill="#0f131d"/>
+        <circle cx={lx} cy={ly} r="4" fill={CREDIT_LINE}/>
+      </svg>
+    );
+  }
+  return <div ref={ref} style={{ height: h, marginTop: 6 }}>{body}</div>;
+}
+// History: one agency's scores on its own axis; tap a point for its score and date.
+function CreditChart({ s, today }) {
+  const [ref, w] = useWidth();
+  const [sel, setSel] = useState(null);
+  const h = 128, padL = 34, padR = 12, padT = 14, padB = 22;
+  const pts = s.list;
+  const ys = pts.map(p => Number(p.score));
+  let lo = Math.min(...ys), hi = Math.max(...ys);
+  if (hi - lo < 20) { const mid = (hi + lo) / 2; lo = mid - 10; hi = mid + 10; }
+  lo = Math.max(0, Math.floor(lo / 10) * 10); hi = Math.min(s.outOf, Math.ceil(hi / 10) * 10);
+  if (hi <= lo) hi = lo + 10;
+  const x = i => (pts.length === 1 ? padL + (w - padL - padR) / 2 : padL + (i * (w - padL - padR)) / (pts.length - 1));
+  const y = v => padT + ((hi - v) * (h - padT - padB)) / (hi - lo);
+  const pick = sel != null && sel < pts.length ? sel : pts.length - 1;
+  return (
+    <div ref={ref} style={{ position: "relative" }}>
+      {w > 0 && (
+        <svg width={w} height={h} style={{ display: "block", touchAction: "manipulation" }} role="img" aria-label={s.name + " scores, " + pts.length + " logged"}>
+          {[lo, hi].map(v => (
+            <g key={v}>
+              <line x1={padL} x2={w - padR} y1={y(v)} y2={y(v)} stroke="#232b3d" strokeWidth="1"/>
+              <text x={padL - 6} y={y(v) + 4} textAnchor="end" fontSize="11" fill={SUBTEXT}>{v}</text>
+            </g>
+          ))}
+          {pts.length > 1 && <path d={pts.map((p, i) => (i ? "L" : "M") + x(i).toFixed(1) + " " + y(ys[i]).toFixed(1)).join(" ")} fill="none" stroke={CREDIT_LINE} strokeWidth="2" strokeLinejoin="round" strokeLinecap="round"/>}
+          {pts.map((p, i) => (
+            <g key={p.id || i} onClick={() => { haptic(); setSel(i); }} style={{ cursor: "pointer" }}>
+              <circle cx={x(i)} cy={y(ys[i])} r="14" fill="transparent"/>
+              <circle cx={x(i)} cy={y(ys[i])} r={i === pick ? 6.5 : 6} fill="#0f131d"/>
+              <circle cx={x(i)} cy={y(ys[i])} r={i === pick ? 4.5 : 4} fill={CREDIT_LINE} opacity={i === pick ? 1 : 0.75}/>
+            </g>
+          ))}
+          <text x={padL} y={h - 5} fontSize="11" fill={SUBTEXT}>{creditDay(pts[0].on_date, today)}</text>
+          {pts.length > 1 && <text x={w - padR} y={h - 5} fontSize="11" fill={SUBTEXT} textAnchor="end">{creditDay(pts[pts.length - 1].on_date, today)}</text>}
+        </svg>
+      )}
+      {!w && <div style={{ height: h }}/>}
+      <div style={{ fontSize: 13, color: "#e8eaf0", fontWeight: 700, marginTop: 2 }}>
+        {ys[pick]} <span style={{ color: SUBTEXT, fontWeight: 400 }}>/{Number(pts[pick].out_of) || s.outOf} · {creditDay(pts[pick].on_date, today)}{pts.length > 1 ? " · tap a point for its score" : ""}</span>
+      </div>
+    </div>
+  );
+}
+// Picking files, with the rescue for Android not saying a file was picked (as Policies and quotes).
+function useFilePick(onFiles, busy) {
+  const input = useRef(null);
+  const tapAt = useRef(0), gotAt = useRef(0), lastSig = useRef(null);
+  const take = useRef(null);
+  take.current = async (files, el) => {
+    gotAt.current = Date.now();
+    const fs = Array.from(files || []);
+    if (!fs.length) { if (el) el.value = ""; return; }
+    const sig = fs.map(f => f.name + ":" + f.size + ":" + (f.lastModified || 0)).join("|");
+    if (lastSig.current && lastSig.current.sig === sig && lastSig.current.tap === tapAt.current) { if (el) el.value = ""; return; }
+    lastSig.current = { sig, tap: tapAt.current };
+    try { await onFiles(fs); } finally { if (el) el.value = ""; }
+  };
+  useEffect(() => {
+    const rescue = () => setTimeout(() => {
+      const el = input.current;
+      if (!el || !tapAt.current || Date.now() - tapAt.current > 3 * 60000 || gotAt.current >= tapAt.current) return;
+      const files = Array.from(el.files || []);
+      if (files.length) take.current(files, el);
+    }, 180);
+    const onVis = () => { if (!document.hidden) rescue(); };
+    document.addEventListener("visibilitychange", onVis);
+    window.addEventListener("focus", rescue);
+    return () => { document.removeEventListener("visibilitychange", onVis); window.removeEventListener("focus", rescue); };
+  }, []);
+  const pick = () => { if (busy) return; haptic(); tapAt.current = Date.now(); const el = input.current; if (el) { el.value = ""; el.click(); } };
+  const el = <input ref={input} type="file" accept="image/*,application/pdf" multiple onChange={e => take.current(e.target.files, e.target)} onInput={e => take.current(e.target.files, e.target)} style={{ display: "none" }}/>;
+  return [el, pick];
+}
+
+// Finance → Overview: the card. shared = files shared to Vaulted for it (read straight away).
+function CreditScoreCard({ credit, myId, shared, onShared }) {
+  const { rows, state, change } = credit;
+  const today = localISO();
+  const series = useMemo(() => creditSeries(rows), [rows]);
+  const [open, setOpen] = useState(false);       // History
+  const [sheet, setSheet] = useState(null);      // {mode: "start" | "read" | "type", found: [...], err, note}
+  const [busy, setBusy] = useState(null);
+  const [sure, setSure] = useState(null);        // an entry tapped once to take it off
+  const last = rows.length ? rows.reduce((m, r) => (String(r.on_date) > m ? String(r.on_date) : m), "") : "";
+  const card = { background: "#141824", border: "1px solid #1e2535", borderRadius: 12, padding: "13px 14px", marginTop: 12 };
+  const mini = { background: "#1e2535", border: "1px solid #2a3050", borderRadius: 7, color: "#8ec5ff", fontSize: 12.5, fontWeight: 700, padding: "7px 11px", cursor: "pointer", whiteSpace: "nowrap", fontFamily: "inherit" };
+  const btn = { background: "#1a3a5a", border: "1px solid #2a5a8a", borderRadius: 10, color: "#8ec5ff", fontSize: 15, fontWeight: 700, padding: "13px", cursor: "pointer", fontFamily: "inherit" };
+  const inp = { width: "100%", boxSizing: "border-box", background: "#0d1117", border: "1px solid #2a3050", borderRadius: 8, color: "#e8eaf0", fontSize: 15, padding: "10px 11px", fontFamily: "inherit", colorScheme: "dark" };
+
+  // ── Reading files ──
+  const readFiles = async files => {
+    setSheet({ mode: "read", found: null, err: null });
+    setBusy("read");
+    const preps = [], problems = [];
+    let size = 0;
+    for (const f of files.slice(0, 4)) {
+      try {
+        const p = await preparePolicyFile(f);
+        if (size + p.blob.size > QUOTE_READ_MAX) { problems.push(p.name + " is too big to read."); continue; }
+        size += p.blob.size; preps.push(p);
+      } catch (e) { problems.push((f.name || "A file") + " " + ((e && e.message) || "couldn't be opened") + "."); }
+    }
+    if (!preps.length) { setBusy(null); setSheet({ mode: "start", err: problems.join(" ") || "Nothing to read." }); return; }
+    try {
+      const found = await readCreditFiles(preps, today);
+      setSheet({ mode: "read", found, err: found.length ? (problems.join(" ") || null) : "Claude couldn't find a credit score in that. Try a screenshot that shows the scores, or type them in." });
+      if (found.length) haptic("success");
+    } catch (e) {
+      setSheet({ mode: "start", err: "Couldn't read it (" + String((e && e.message) || e).slice(0, 90) + "). Try again, or type the scores in." });
+    } finally { setBusy(null); }
+  };
+  const [fileEl, pick] = useFilePick(readFiles, !!busy);
+  // Shared to Vaulted for the card: read straight away.
+  useEffect(() => {
+    if (!shared || !shared.length) return;
+    const fs = shared;
+    onShared && onShared();
+    readFiles(fs);
+  }, [shared]);
+
+  // ── Saving ──
+  const saveFound = async (list, source) => {
+    const good = (list || []).filter(x => x && creditAgency(x.agency) && Number(x.score) > 0 && Number(x.score) <= Number(x.out_of) && /^\d{4}-\d{2}-\d{2}$/.test(String(x.on_date)) && x.on_date <= today);
+    if (!good.length) { setSheet(s => ({ ...s, err: "Check the scores: each needs a number up to its scale, and a day that isn't still to come." })); return; }
+    setBusy("save");
+    const out = good.map(x => ({ user_id: myId, agency: x.agency, score: Math.round(Number(x.score)), out_of: Math.round(Number(x.out_of)), on_date: x.on_date, source }));
+    const { data, error } = await trackSave(supabase.from("credit_scores").upsert(out, { onConflict: "user_id,agency,on_date" }).select("id,agency,score,out_of,on_date,source,created_at"));
+    setBusy(null);
+    if (error) {
+      reportDbError("saveCredit", error);
+      setSheet(s => ({ ...s, err: isNetworkError(error) ? "No connection, so it wasn't saved. Try again when you're back online." : "Couldn't save that. Try again in a moment." }));
+      return;
+    }
+    const saved = Array.isArray(data) && data.length ? data : out.map(x => ({ ...x, id: genUUID() }));
+    change(r => [...r.filter(x => !saved.some(s => s.agency === x.agency && s.on_date === x.on_date)), ...saved].sort((a, b) => String(a.on_date).localeCompare(String(b.on_date))));
+    haptic("success");
+    setSheet(null);
+  };
+  const removeRow = async r => {
+    const key = r.id || r.agency + r.on_date;
+    if (sure !== key) { haptic(); setSure(key); return; }
+    haptic(); setSure(null);
+    change(x => x.filter(y => y !== r));
+    const { error } = await trackSave(supabase.from("credit_scores").delete().eq("user_id", myId).eq("agency", r.agency).eq("on_date", r.on_date));
+    if (error) { reportDbError("deleteCredit", error); credit.reload(); }
+  };
+
+  const openSheet = () => { haptic(); setSheet({ mode: "start", err: null }); };
+  const typeStart = () => { haptic(); setSheet({ mode: "type", found: [{ agency: "transunion", score: "", out_of: 710, on_date: today }], err: null }); };
+  const setFound = (i, k, v) => setSheet(s => ({ ...s, err: null, found: s.found.map((x, j) => (j === i ? { ...x, [k]: v, ...(k === "agency" ? { out_of: (creditAgency(v) || [0, 0, x.out_of])[2] } : {}) } : x)) }));
+
+  return (
+    <div style={card}>
+      {fileEl}
+      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10 }}>
+        <span style={{ fontSize: 14, fontWeight: 800, color: "#e8eaf0" }}>📈 Credit scores</span>
+        <button onClick={openSheet} style={mini}>+ Add</button>
+      </div>
+      {state === "loading" && !rows.length && <div style={{ fontSize: 13, color: SUBTEXT, marginTop: 8 }}>Loading…</div>}
+      {state === "missing" && <div style={{ fontSize: 13, color: "#ffb84a", marginTop: 8 }}>Credit scores aren't set up on the server yet.</div>}
+      {state !== "loading" && state !== "missing" && !series.length && (
+        <div style={{ fontSize: 13, color: SUBTEXT, lineHeight: 1.5, marginTop: 8 }}>
+          Add a screenshot of your credit scores (Monzo's credit insights, say) or your credit report, and Claude logs them here with a chart for each. Only you can see yours.
+        </div>
+      )}
+      {series.length > 0 && (
+        <div style={{ display: "grid", gridTemplateColumns: series.length === 1 ? "1fr" : "repeat(auto-fit, minmax(130px, 1fr))", gap: 8, marginTop: 10 }}>
+          {series.map(s => {
+            const lastRow = s.list[s.list.length - 1], ch = creditChange(s.list, today);
+            return (
+              <div key={s.agency} style={{ background: "#0f131d", border: "1px solid #1e2535", borderRadius: 10, padding: "10px 11px" }}>
+                <div style={{ fontSize: 12, color: SUBTEXT, fontWeight: 700, letterSpacing: 0.5 }}>{s.name}</div>
+                <div style={{ display: "flex", alignItems: "baseline", gap: 3, marginTop: 2 }}>
+                  <span style={{ fontSize: 28, fontWeight: 800, color: "#e8eaf0", lineHeight: 1.1 }}>{lastRow.score}</span>
+                  <span style={{ fontSize: 13, color: SUBTEXT }}>/{Number(lastRow.out_of) || s.outOf}</span>
+                </div>
+                <div style={{ fontSize: 12, fontWeight: 600, color: ch.color, marginTop: 2 }}>{ch.text}</div>
+                <CreditSpark list={s.list}/>
+              </div>
+            );
+          })}
+        </div>
+      )}
+      {series.length > 0 && (
+        <button onClick={() => { haptic(); setOpen(v => !v); setSure(null); }} style={{ width: "100%", display: "flex", justifyContent: "space-between", alignItems: "center", background: "none", border: "none", padding: "10px 0 0", cursor: "pointer", fontFamily: "inherit" }}>
+          <span style={{ fontSize: 12.5, color: SUBTEXT, textAlign: "left" }}>Last added {creditDay(last, today)}</span>
+          <span style={{ fontSize: 12.5, color: "#8ec5ff", fontWeight: 700, whiteSpace: "nowrap" }}>{open ? "Hide history" : "History"}</span>
+        </button>
+      )}
+      {open && <div style={{ fontSize: 12.5, color: SUBTEXT, marginTop: 8 }}>Only you can see your scores.</div>}
+      {open && series.map(s => (
+        <div key={s.agency} style={{ borderTop: "1px solid #1e2535", marginTop: 12, paddingTop: 10 }}>
+          <div style={{ fontSize: 13.5, fontWeight: 800, color: "#e8eaf0", marginBottom: 4 }}>{s.name} <span style={{ fontWeight: 400, color: SUBTEXT, fontSize: 12.5 }}>out of {s.outOf}</span></div>
+          <CreditChart s={s} today={today}/>
+          <div style={{ marginTop: 6 }}>
+            {[...s.list].reverse().map((r, i, arr) => {
+              const before = arr[i + 1];
+              const d = before ? Number(r.score) - Number(before.score) : null;
+              const key = r.id || r.agency + r.on_date;
+              return (
+                <div key={key} style={{ display: "flex", alignItems: "center", gap: 8, padding: "6px 0", borderTop: "1px solid #1a1f2e" }}>
+                  <span style={{ flex: 1, fontSize: 13.5, color: "#e8eaf0" }}>{creditDay(r.on_date, today)}</span>
+                  <span style={{ fontSize: 13.5, fontWeight: 700, color: "#e8eaf0" }}>{r.score}</span>
+                  <span style={{ width: 46, textAlign: "right", fontSize: 12.5, fontWeight: 600, color: d > 0 ? CREDIT_UP : d < 0 ? CREDIT_DOWN : SUBTEXT }}>{d == null ? "" : d > 0 ? "▲ " + d : d < 0 ? "▼ " + -d : "="}</span>
+                  <button onClick={() => removeRow(r)} aria-label={"Take off " + s.name + " " + creditDay(r.on_date, today)} style={{ ...mini, color: CREDIT_DOWN, padding: "5px 9px" }}>{sure === key ? "Remove?" : "✕"}</button>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      ))}
+
+      {sheet && (
+        <>
+          <div onClick={() => { if (!busy) setSheet(null); }} style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,0.6)", zIndex: 224 }}/>
+          <div role="dialog" aria-label="Add credit scores" style={{ position: "fixed", left: 0, right: 0, bottom: 0, zIndex: 225, background: "#141824", borderTop: "1px solid #2a3050", borderRadius: "16px 16px 0 0", padding: "16px 16px calc(16px + env(safe-area-inset-bottom))", maxHeight: "88vh", overflowY: "auto", maxWidth: 560, margin: "0 auto", boxSizing: "border-box" }}>
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, marginBottom: 10 }}>
+              <span style={{ fontSize: 17, fontWeight: 800, color: "#e8eaf0" }}>Add credit scores</span>
+              <button onClick={() => { haptic(); setSheet(null); }} disabled={!!busy} aria-label="Close" style={{ ...mini, padding: "6px 10px" }}>✕</button>
+            </div>
+            {sheet.mode === "start" && (
+              <>
+                <button onClick={pick} disabled={!!busy} style={{ ...btn, width: "100%" }}>📷 Screenshot or credit report</button>
+                <div style={{ fontSize: 12.5, color: SUBTEXT, lineHeight: 1.5, margin: "6px 2px 12px" }}>Claude reads the scores off it: TransUnion, Equifax or Experian. You can also share one to Vaulted from Monzo or your photos.</div>
+                <button onClick={typeStart} style={{ ...mini, width: "100%", padding: "12px" }}>✏️ Type it in</button>
+              </>
+            )}
+            {sheet.mode === "read" && !sheet.found && <div style={{ fontSize: 14.5, fontWeight: 700, color: "#8ec5ff", padding: "14px 0" }}>Claude's reading it…</div>}
+            {(sheet.mode === "type" || (sheet.mode === "read" && Array.isArray(sheet.found) && sheet.found.length > 0)) && (
+              <>
+                <div style={{ fontSize: 12.5, color: SUBTEXT, marginBottom: 8 }}>{sheet.mode === "read" ? "Here's what Claude read. Check it, then save." : "Pick whose score it is."}</div>
+                {sheet.found.map((x, i) => {
+                  const a = creditAgency(x.agency);
+                  return (
+                    <div key={i} style={{ background: "#0f131d", border: "1px solid #1e2535", borderRadius: 10, padding: "10px", marginBottom: 8 }}>
+                      {sheet.mode === "type" ? (
+                        <div style={{ display: "flex", gap: 6, marginBottom: 8 }}>
+                          {CREDIT_AGENCIES.map(([k, n]) => <button key={k} onClick={() => { haptic(); setFound(i, "agency", k); }} style={{ ...mini, flex: 1, padding: "8px 4px", background: x.agency === k ? "#1a3a5a" : mini.background, border: "1px solid " + (x.agency === k ? "#2a5a8a" : "#2a3050") }}>{n}</button>)}
+                        </div>
+                      ) : <div style={{ fontSize: 13, fontWeight: 800, color: "#e8eaf0", marginBottom: 6 }}>{a ? a[1] : x.agency}</div>}
+                      <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+                        <input value={x.score} onChange={e => setFound(i, "score", e.target.value.replace(/[^0-9]/g, "").slice(0, 4))} inputMode="numeric" placeholder="Score" aria-label="Score" style={{ ...inp, width: 90, flex: "0 0 90px", fontSize: 17, fontWeight: 700 }}/>
+                        <span style={{ fontSize: 14, color: SUBTEXT, flexShrink: 0 }}>/{x.out_of}</span>
+                        <input type="date" value={x.on_date} max={today} onChange={e => setFound(i, "on_date", e.target.value)} aria-label="Date" style={{ ...inp, flex: 1, minWidth: 0 }}/>
+                      </div>
+                    </div>
+                  );
+                })}
+                {sheet.mode === "type" && sheet.found.length < CREDIT_AGENCIES.length && (
+                  <button onClick={() => { haptic(); setSheet(s => { const next = CREDIT_AGENCIES.find(([k]) => !s.found.some(x => x.agency === k)); return { ...s, err: null, found: [...s.found, { agency: next[0], score: "", out_of: next[2], on_date: today }] }; }); }} style={{ ...mini, width: "100%", padding: "10px", marginBottom: 8 }}>+ Another score</button>
+                )}
+                <button onClick={() => saveFound(sheet.found, sheet.mode === "type" ? "typed" : sheet.found.some(x => x.on_date !== today) ? "report" : "screenshot")} disabled={!!busy} style={{ ...btn, width: "100%", marginTop: 4, opacity: busy === "save" ? 0.6 : 1 }}>{busy === "save" ? "Saving…" : "Save"}</button>
+                {sheet.mode === "read" && <button onClick={() => { haptic(); setSheet({ mode: "start", err: null }); }} disabled={!!busy} style={{ ...mini, width: "100%", marginTop: 8, padding: "11px" }}>Try another file</button>}
+              </>
+            )}
+            {sheet.mode === "read" && Array.isArray(sheet.found) && !sheet.found.length && (
+              <>
+                <button onClick={pick} disabled={!!busy} style={{ ...btn, width: "100%" }}>📷 Try another file</button>
+                <button onClick={typeStart} style={{ ...mini, width: "100%", padding: "12px", marginTop: 8 }}>✏️ Type it in</button>
+              </>
+            )}
+            {sheet.err && <div style={{ fontSize: 13.5, color: CREDIT_DOWN, marginTop: 10, lineHeight: 1.5 }}>{sheet.err}</div>}
+            <div style={{ fontSize: 12, color: SUBTEXT, marginTop: 12, lineHeight: 1.5 }}>Only you can see your scores. One per agency per day: adding the same day again replaces it.</div>
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
 // ── Calendar settings (v1.40.0): Diag → Calendar, Glyn's only ─────────────────
 // The Google app's keys, Connect and Disconnect (two-step), and which calendars the page shows.
 function CalSettings({ mfa, onEnterCode, returned, onReturnTaken, onChanged }) {
@@ -9433,7 +9850,7 @@ function CalSettings({ mfa, onEnterCode, returned, onReturnTaken, onChanged }) {
 export default function App() {
   const [tab,setTab]=useState("Home");
   const [policyTick,setPolicyTick]=useState(0);        // pull-to-refresh reloads the Policies page too
-  const [shareAsk,setShareAsk]=useState(null);         // shared PDFs not named like payslips: payslip or policy?
+  const [shareAsk,setShareAsk]=useState(null);         // shared files not named like payslips: payslip, policy or credit score?
   const [policyShare,setPolicyShare]=useState(null);   // documents shared in, for the Policies page
   const takePolicyShare=useCallback(()=>setPolicyShare(null),[]);
   const [policyList,setPolicyList]=useState(null);     // Glyn's policies, so Budget can show which bills have one
@@ -9920,6 +10337,10 @@ export default function App() {
   // To-do (v1.42.0, both phones): the list for the Calendar page's To-do half and Home's Calendar tile,
   // read again on pull to refresh and live from the other phone. Which half the page opens on is kept here.
   const todo=useTodoData(user,policyTick);
+  // Credit scores (v1.43.0): this login's own, for Finance → Overview and Ask Vaulted. Files shared to
+  // Vaulted for them go to the card, which reads them.
+  const credit=useCreditScores(user,policyTick);
+  const [creditShare,setCreditShare]=useState(null);
   const [calView,setCalView]=useState(()=>{try{return localStorage.getItem(SK.calTab)==="todo"?"todo":"cal";}catch(e){return "cal";}});
   const pickCalView=v=>{haptic();setCalView(v);try{localStorage.setItem(SK.calTab,v);}catch(e){}};
   // Opens Diag with the Car or Calendar section open, scrolled to it.
@@ -10212,6 +10633,7 @@ export default function App() {
       settlements, gifts, scheduledBills,
       billTags, glynBillTags, movePlan,
       todo: todo.state === "ready" ? todo.data : undefined,   // jobs, ticks and quotes (not the quotes' files)
+      creditScores: credit.state === "ready" ? credit.rows : undefined,   // this login's (v1.43.0)
       exportedAt: new Date().toISOString(),
       version: APP_VERSION,
     };
@@ -11543,14 +11965,16 @@ export default function App() {
       .then(({data,error})=>{if(!gone&&!error)setPolicyList(data||[]);}).catch(()=>{});
     return()=>{gone=true;};
   },[user,isOwner,mfa.level,policyTick]);
-  // Glyn's phone: named like a payslip goes straight in, as before; anything else asks payslip or policy.
-  // Hollie's phone has no payslips or policies, so it just says so (v1.30.0).
+  // Glyn's phone: PDFs named like a payslip go straight in, as before; anything else asks payslip, policy
+  // or credit score. Hollie's phone has no payslips or policies, so what she shares goes to her credit
+  // scores (v1.43.0; before, it just said PDFs go in on Glyn's phone).
+  const toCredit=files=>{setCreditShare(files);setTab("Overview");window.scrollTo(0,0);};
   useEffect(()=>{
     if(!sharedIn||!roleKnown)return;
     const files=sharedIn;
     setSharedIn(null);
-    if(!isOwner){showUndoToast("PDFs go into Vaulted on Glyn's phone",null);return;}
-    if(files.every(f=>/pay ?slip|payroll/i.test(f.name||"")))sharedToPayslips(files).catch(e=>console.error("Share intake failed:",e));
+    if(!isOwner){toCredit(files);return;}
+    if(files.every(f=>/pay ?slip|payroll/i.test(f.name||"")&&/pdf/i.test((f.type||"")+(f.name||""))))sharedToPayslips(files).catch(e=>console.error("Share intake failed:",e));
     else setShareAsk(files);
   },[sharedIn,roleKnown,isOwner]);
 
@@ -11852,6 +12276,11 @@ export default function App() {
     if(d.gifts)await restoreGifts(d.gifts);
     if(d.scheduledBills)await restoreScheduledBills(d.scheduledBills);
     if(d.todo)await restoreTodo(d.todo);
+    if(Array.isArray(d.creditScores)&&d.creditScores.length&&user){   // put back, never removing any since
+      const rows=d.creditScores.filter(r=>r&&creditAgency(r.agency)&&r.on_date&&Number(r.score)>0)
+        .map(r=>({user_id:user.id,agency:r.agency,score:Math.round(Number(r.score)),out_of:Number(r.out_of)||null,on_date:r.on_date,source:r.source||null}));
+      if(rows.length){const{error}=await supabase.from("credit_scores").upsert(rows,{onConflict:"user_id,agency,on_date"});if(error)console.error("Credit restore failed:",error);else credit.reload();}
+    }
     restoreCats(d);
     if(d.calcInputs){const c=applyPeriodRollover(d.calcInputs);setCi(c);if(user)trackSave(db.saveAppSettings(user.id,{calc_inputs:c}));}
     if(d.notes)updNotes(d.notes);
@@ -12659,6 +13088,13 @@ const calcTimesheetTotals = days => {
       L.push("", "Calendar, the next 2 weeks (Google Calendar): " + (cal.length ? cal.map(d => calDayWord(d.day, todayIso) + (isoDaysBetween(todayIso, d.day) > 1 ? "" : " (" + calShortDate(d.day) + ")") + ": "
         + d.items.slice(0, 6).map(x => x.t + (x.all ? "" : " at " + calTime(x.s))).join(", ")).join("; ") : "nothing on") + ".");
     }
+    if (credit.rows.length) {   // Credit scores (v1.43.0): this login's own
+      const cs = creditSeries(credit.rows);
+      L.push("", "Your credit scores (logged in Vaulted from Monzo's credit insights or a credit report; only you see these): " + cs.map(s => {
+        const r = s.list[s.list.length - 1], p = s.list.length > 1 ? s.list[s.list.length - 2] : null;
+        return s.name + " " + r.score + "/" + (Number(r.out_of) || s.outOf) + " on " + r.on_date + (p ? " (" + p.score + " on " + p.on_date + " before)" : "");
+      }).join("; ") + ".");
+    }
     if (todo.data.jobs.length) {   // To-do (v1.42.0), both phones
       const whoDid = id => todoWho(id, user && user.id, isOwner);
       const item = r => {
@@ -12879,6 +13315,7 @@ const calcTimesheetTotals = days => {
                 </div>
               )}
             </>)}
+            <CreditScoreCard credit={credit} myId={user&&user.id} shared={creditShare} onShared={()=>setCreditShare(null)}/>
           </div>
         )}
 
@@ -15863,10 +16300,14 @@ const calcTimesheetTotals = days => {
             <div style={{fontSize:16,color:"#e8eaf0",fontWeight:800}}>What have you shared?</div>
             <div style={{fontSize:13,color:SUBTEXT,marginTop:4,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>{shareAsk.length===1?shareAsk[0].name:shareAsk.length+" files"}</div>
             <div style={{display:"flex",gap:8,marginTop:14}}>
-              <button onClick={()=>{haptic();const f=shareAsk;setShareAsk(null);sharedToPayslips(f);}}
-                style={{flex:1,background:"#161b28",border:"1px solid #2a3050",borderRadius:10,color:"#e8eaf0",fontSize:15,fontWeight:700,padding:"16px 8px",cursor:"pointer"}}>{shareAsk.length>1?"📄 Payslips":"📄 Payslip"}</button>
+              {shareAsk.every(f=>/pdf/i.test((f.type||"")+(f.name||"")))&&(
+                <button onClick={()=>{haptic();const f=shareAsk;setShareAsk(null);sharedToPayslips(f);}}
+                  style={{flex:1,background:"#161b28",border:"1px solid #2a3050",borderRadius:10,color:"#e8eaf0",fontSize:15,fontWeight:700,padding:"16px 6px",cursor:"pointer"}}>{shareAsk.length>1?"📄 Payslips":"📄 Payslip"}</button>
+              )}
               <button onClick={()=>{haptic();const f=shareAsk;setShareAsk(null);setPolicyShare(f);setTab("Policies");window.scrollTo(0,0);}}
-                style={{flex:1,background:"#1a3a5a",border:"1px solid #2a5a8a",borderRadius:10,color:"#8ec5ff",fontSize:15,fontWeight:700,padding:"16px 8px",cursor:"pointer"}}>{shareAsk.length>1?"🛡️ Policies":"🛡️ Policy"}</button>
+                style={{flex:1,background:"#1a3a5a",border:"1px solid #2a5a8a",borderRadius:10,color:"#8ec5ff",fontSize:15,fontWeight:700,padding:"16px 6px",cursor:"pointer"}}>{shareAsk.length>1?"🛡️ Policies":"🛡️ Policy"}</button>
+              <button onClick={()=>{haptic();const f=shareAsk;setShareAsk(null);toCredit(f);}}
+                style={{flex:1,background:"#161b28",border:"1px solid #2a3050",borderRadius:10,color:"#e8eaf0",fontSize:15,fontWeight:700,padding:"16px 6px",cursor:"pointer"}}>📈 Credit score</button>
             </div>
             <button onClick={()=>setShareAsk(null)} style={{width:"100%",background:"transparent",border:"none",color:SUBTEXT,fontSize:13.5,fontWeight:600,padding:"12px",cursor:"pointer",marginTop:4}}>Cancel</button>
           </div>

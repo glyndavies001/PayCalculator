@@ -27,14 +27,14 @@ const supabase = createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
 
 // The models Vaulted uses, with their list prices in US dollars per million tokens [input, output].
 const PRICES = {
-  "claude-sonnet-5-5": [2, 10],   // payslips, timesheets and quotes
+  "claude-sonnet-5-5": [2, 10],   // payslips, timesheets, quotes and credit scores
   "claude-opus-5-5": [4, 20],     // policy documents
   "claude-sonnet-4-6": [3, 15],   // the fallback, and phones still on an older Vaulted
 };
 const FALLBACK = "claude-sonnet-4-6";
 const MAX_TOKENS = 16000;
 const FIELDS = ["model", "max_tokens", "messages", "system", "thinking", "output_config", "stop_sequences"];
-const SOURCES = ["payslip", "timesheet", "policy", "check", "chat", "quote"];
+const SOURCES = ["payslip", "timesheet", "policy", "check", "chat", "quote", "credit"];
 const SEARCH_USD = 0.01;   // web search: $10 per 1,000 searches, on top of the tokens
 // The chat's web search: a few searches a question at most, results for the UK.
 const WEB_SEARCH = {

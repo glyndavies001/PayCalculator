@@ -22,7 +22,7 @@
     "enctype": "multipart/form-data",
     "params": {
       "files": [
-        { "name": "payslips", "accept": ["application/pdf", ".pdf"] }
+        { "name": "payslips", "accept": ["application/pdf", ".pdf", "image/*", ".png", ".jpg", ".jpeg", ".webp"] }
       ]
     }
   }

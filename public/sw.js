@@ -66,8 +66,8 @@ self.addEventListener("fetch", (event) => {
   const req = event.request;
   const url = new URL(req.url);
 
-  // Web Share Target: receive PDFs shared into the app, stash them in a cache,
-  // then redirect into the app which picks them up on load.
+  // Web Share Target: receive PDFs and (v1.43.0) photos shared into the app, stash them in a
+  // cache, then redirect into the app which picks them up on load.
   if (req.method === "POST" && url.origin === self.location.origin && url.pathname === "/share-target") {
     event.respondWith((async () => {
       try {
