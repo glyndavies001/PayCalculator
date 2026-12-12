@@ -35,7 +35,7 @@ const SUBTEXT = "#a8e0ff";   // ice blue
 
 // API calls routed through Vercel serverless proxy
 const API_PROXY = "/api/claude";
-// Claude models. Payslips and timesheets: Sonnet 5.5 as a straight read (between_tools is its
+// Claude models. Payslips, timesheets and quotes (v1.42.0): Sonnet 5.5 as a straight read (between_tools is its
 // lowest thinking setting, so no thinking without tools). Policy documents: Opus 5.5, which always
 // thinks first (slower, more careful). /api/claude falls back to Sonnet 4.6 if a model turns a
 // request down for something only it checks.
@@ -393,6 +393,8 @@ const SK = {
   calHome:      "vaulted_cal_home",      // Calendar: the last cal_home answer, so Home's tile and the page show straight away
   houseSav:     "vaulted_house_sav",     // Savings: the last house_savings answer, so the tab shows straight away
   calPush:      "vaulted_cal_push",      // Calendar: what this phone last sent to the Vaulted calendar, and when
+  calTab:       "vaulted_cal_tab",       // Calendar: the Calendar or To-do half last used on this phone (v1.42.0)
+  todo:         "vaulted_todo",          // To-do: the last jobs, ticks and quotes read, so it shows straight away
   // Below kept for backward compat - falls back to defaults if missing
   collapsed:    "vaulted_cat_collapsed", // which category cards are folded (device-local)
   billSort:     "vaulted_bill_sort",      // how bills are ordered inside a category
@@ -1024,7 +1026,7 @@ function parseTierOverride(v) {
   if (typeof v === "object" && Number.isInteger(v.tierIdx)) return v.period === getCurrentPayPeriodKey() ? v.tierIdx : null;
   return null;
 }
-const APP_VERSION = "1.41.1";
+const APP_VERSION = "1.42.0";
 // What's new: after an update, a note of what's changed shows once on each phone (every version
 // since it was last opened; not on a new install), and again from Diag → App & Status.
 // Add an entry, newest first, with every update you'd notice. Each point is {b: bold start, t: the rest}.
@@ -1033,6 +1035,10 @@ const newsFor = (notes, isOwner) => notes
   .map(n => ({ ...n, items: n.items.filter(it => (!it.owner || isOwner) && (!it.partner || !isOwner)) }))
   .filter(n => n.items.length);
 const WHATS_NEW = [
+  { v: "1.42.0", date: "12 Dec 2026", items: [
+    { b: "To-do", t: " — Calendar has a To-do tab now, shared by you both. Tick a job when it's done: for jobs you do again and again, Vaulted learns how often from your ticks and shows when each one's next due. One-off jobs go to Done once they're ticked. The Calendar tile on Home shows what's due." },
+    { b: "Quotes", t: " — any job can keep quotes. Type them in, or add a photo or PDF and Claude fills it in. Mark the one you're going with, and put it in the Budget as a one-off." },
+  ] },
   { v: "1.41.1", date: "8 Dec 2026", items: [
     { b: "Add to the calendar", t: " — tap + Add on the Calendar page to put a reminder in. Glyn sees it in his Google Calendar too, and you can delete the ones you've added.", partner: true },
     { b: "Hollie's reminders", t: " — Hollie can add reminders to the Vaulted calendar now, and delete the ones she added. Yours stay yours, and the settings are still only on your phone.", owner: true },
@@ -3536,6 +3542,7 @@ function SectionTiles({ tiles, onGo }) {
             <span style={{ display: "flex", flexDirection: "column", minWidth: 0, flex: 1 }}>
               <span style={{ fontSize: 15, fontWeight: 700, color: "#e8eaf0" }}>{s.t}</span>
               {s.sub && <span style={{ fontSize: 12.5, color: SUBTEXT, lineHeight: 1.35 }}>{s.sub}</span>}
+              {s.sub2 && <span style={{ fontSize: 12.5, color: s.sub2Color || SUBTEXT, fontWeight: s.sub2Color && s.sub2Color !== SUBTEXT ? 700 : 400, lineHeight: 1.35, marginTop: s.sub ? 2 : 0 }}>{s.sub2}</span>}
             </span>
             {wide && <LineIcon d={ICON.chevR} size={18} width={2}/>}
           </button>
@@ -5178,7 +5185,7 @@ const daysUntilIso = iso => {
   const t = new Date();
   return Math.round((new Date(y, m - 1, d) - new Date(t.getFullYear(), t.getMonth(), t.getDate())) / 86400000);
 };
-const AI_SOURCE_NAMES = { payslip: "Payslip", timesheet: "Timesheet", policy: "Policy", check: "Check", chat: "Chat", other: "Other" };
+const AI_SOURCE_NAMES = { payslip: "Payslip", timesheet: "Timesheet", policy: "Policy", check: "Check", chat: "Chat", quote: "Quote", other: "Other" };
 // What's left of the Claude credit (the balance from the Billing page less every read since), and
 // the reminder to show, if any: run out (a read was refused), expired, used up, under $2, or
 // 30 days before it expires.
@@ -8179,6 +8186,1055 @@ function CalendarPage({ reloadTick, onSettings, viewer = false, myId = null }) {
   );
 }
 
+// ── To-do (Calendar → To-do, both phones; v1.42.0) ───────────────────────────────────────────
+// Jobs around the house, shared by Glyn and Hollie (todo_jobs, todo_ticks, todo_quotes: both phones
+// can change everything). A regular job is done again and again: each tick keeps the day and who did
+// it, and the gaps between the ticks give how often it's usually done (the newest count most; from
+// three gaps on it's their weighted middle, so one long gap after a holiday hardly moves it), and so
+// when it's next due. Until there are TODO_SURE gaps, the rough "about every…" given when it was added
+// is blended in. A one-off job is done once, then it goes to Done. Any job can keep quotes, typed in or
+// read by Claude (Sonnet 5.5) from a photo or PDF, with their files in the private "quotes" bucket
+// (<job id>/<quote id>/<doc id>.<ext>); the one chosen can go into the Budget as a one-off payment.
+const TODO_LOOK = 6;           // the last few gaps between ticks count
+const TODO_FADE = 0.75;        // and each gap counts this much as the one after it
+const TODO_SURE = 3;           // gaps before the guess stops counting
+const TODO_OFTEN = [[7, "Weekly"], [14, "Fortnightly"], [30, "Monthly"], [91, "Every 3 months"], [182, "Every 6 months"], [365, "Yearly"]];
+const TODO_UNITS = [["d", "days", 1], ["w", "weeks", 7], ["m", "months", 30.44]];
+const TODO_TONE = { late: "#ff6b8a", today: "#ffb84a", soon: "#ffb84a", later: SUBTEXT, none: SUBTEXT, done: "#00c88c" };
+const TODO_EMPTY = { jobs: [], ticks: [], quotes: [] };
+const QUOTE_READ_MAX = 3 * 1024 * 1024;   // Claude reads up to this much at once
+const QUOTE_MAX_FILES = 6;                // files on one quote
+const QUOTE_FIELDS = ["company", "price", "quoted_on", "valid_until", "phone", "email", "includes", "notes"];
+const quoteFiles = () => supabase.storage.from("quotes");
+const todoMissing = error => {
+  if (!error) return false;
+  const msg = String(error.message || error.details || "");
+  return error.code === "42P01" || error.code === "PGRST205" || (/todo_/.test(msg) && /could not find|does not exist|schema cache/i.test(msg));
+};
+// How often, to follow "every": "3 days", "week", "1½ weeks", "2 months", "year".
+function todoEveryWords(days) {
+  const d = Math.round(Number(days) || 0);
+  if (d <= 0) return "";
+  if (d === 1) return "day";
+  if (d < 11) return d === 7 ? "week" : d + " days";
+  const say = (x, one, many) => {
+    const r = Math.round(x * 2) / 2;
+    return r <= 1 ? one : Math.floor(r) + (r % 1 ? "½" : "") + " " + many;
+  };
+  if (d < 25) return say(d / 7, "week", "weeks");
+  if (d < 330) return say(d / 30.44, "month", "months");
+  return say(d / 365.25, "year", "years");
+}
+// "every ~2 weeks", or "every week" (no ~ without a number).
+const todoEvery = days => { const w = todoEveryWords(days); return !w ? "" : /^\d/.test(w) ? "every ~" + w : "every " + w; };
+const todoCap = s => (s ? s.charAt(0).toUpperCase() + s.slice(1) : "");
+// The days a job was done, oldest first, each once.
+const todoDaysOf = ticks => [...new Set((ticks || []).map(t => t && t.done_on).filter(Boolean))].sort();
+// How often a regular job is usually done, in days, from the gaps between its ticks: the newest count
+// most, and from three gaps on it's their weighted middle one. The guess is blended in until there are
+// TODO_SURE gaps. {usual (null = no idea yet), gaps (oldest first), n (gaps used), guess}
+function todoUsual(job, days) {
+  const gaps = [];
+  for (let i = 1; i < days.length; i++) {
+    const g = isoDaysBetween(days[i - 1], days[i]);
+    if (g > 0) gaps.push(g);
+  }
+  const recent = gaps.slice(-TODO_LOOK).reverse();   // newest first
+  const n = recent.length;
+  const guess = Number(job && job.every_days) > 0 ? Number(job.every_days) : null;
+  let learnt = null;
+  if (n === 1) learnt = recent[0];
+  else if (n === 2) learnt = (recent[0] + recent[1] * TODO_FADE) / (1 + TODO_FADE);
+  else if (n >= 3) {
+    const ws = recent.map((g, i) => ({ g, w: Math.pow(TODO_FADE, i) })).sort((a, b) => a.g - b.g);
+    const half = ws.reduce((s, x) => s + x.w, 0) / 2;
+    let acc = 0;
+    for (const x of ws) { acc += x.w; if (acc >= half - 1e-9) { learnt = x.g; break; } }
+  }
+  const usual = guess && n < TODO_SURE ? (guess * (TODO_SURE - n) + (learnt || 0) * n) / TODO_SURE : learnt;
+  return { usual: usual ? Math.max(1, Math.round(usual)) : null, gaps, n, guess };
+}
+// How close a date is: late, today, soon (a window that grows with how often the job's done), later,
+// or none.
+function todoWhen(due, today, usual) {
+  if (!due) return { k: "none", d: null };
+  const d = isoDaysBetween(today, due);
+  const soon = usual ? Math.max(1, Math.min(7, Math.round(usual * 0.15))) : 3;
+  return { k: d < 0 ? "late" : d === 0 ? "today" : d <= soon ? "soon" : "later", d };
+}
+// Where a job stands today: done (a one-off with a tick), last (the latest day done), due, and how the
+// date came about: "set" (given by hand), "predicted", "new" (never done) or "learning" (done once and
+// no guess); a one-off's is "oneoff".
+function todoStateOf(job, ticks, today) {
+  const days = todoDaysOf(ticks);
+  const last = days.length ? days[days.length - 1] : null;
+  if (job.kind !== "regular") {
+    if (last) return { done: true, last, days, how: "oneoff", due: null, k: "done", d: null };
+    return { done: false, last: null, days, how: "oneoff", due: job.due_on || null, ...todoWhen(job.due_on || null, today, null) };
+  }
+  const u = todoUsual(job, days);
+  let due = null, how;
+  if (job.due_on && (!last || job.due_on > last)) { due = job.due_on; how = "set"; }
+  else if (!last) how = "new";
+  else if (u.usual) { due = isoAddDays(last, u.usual); how = "predicted"; }
+  else how = "learning";
+  return { done: false, last, days, how, due, usual: u.usual, gaps: u.gaps, n: u.n, guess: u.guess, ...todoWhen(due, today, u.usual) };
+}
+// A date shows its year when it's another year's and more than about six months away.
+const todoYearToo = (day, today) => day.slice(0, 4) !== today.slice(0, 4) && Math.abs(isoDaysBetween(today, day)) > 180;
+// A day, short: "Today", "Tomorrow", "Yesterday", "Tue" (this coming week), "15 Dec", "3 Mar 2028".
+function todoDayText(day, today) {
+  if (!day) return "";
+  const n = isoDaysBetween(today, day);
+  if (n === 0) return "Today";
+  if (n === 1) return "Tomorrow";
+  if (n === -1) return "Yesterday";
+  const dt = new Date(day + "T12:00:00");
+  if (n > 1 && n < 7) return dt.toLocaleDateString("en-GB", { weekday: "short" });
+  return dt.toLocaleDateString("en-GB", todoYearToo(day, today) ? { day: "numeric", month: "short", year: "numeric" } : { day: "numeric", month: "short" });
+}
+// A day in full: "Sat 12 Dec", with the year as todoYearToo says.
+const todoLongDay = (day, today) => !day ? "" : new Date(day + "T12:00:00").toLocaleDateString("en-GB",
+  todoYearToo(day, today) ? { weekday: "short", day: "numeric", month: "short", year: "numeric" } : { weekday: "short", day: "numeric", month: "short" });
+// The badge on a row: "3 days late", "Today", "Tue", "15 Dec".
+function todoDueText(st, today) {
+  if (!st || st.d == null) return "";
+  if (st.d < 0) {
+    const n = -st.d;
+    return (n < 14 ? n + (n === 1 ? " day" : " days") : n < 60 ? Math.round(n / 7) + " weeks" : Math.round(n / 30.44) + " months") + " late";
+  }
+  return todoDayText(st.due, today);
+}
+// "in 3 days", "4 days late", "today".
+function todoAway(d) {
+  if (d == null) return "";
+  if (d === 0) return "today";
+  if (d < 0) return -d + (d === -1 ? " day" : " days") + " late";
+  return d === 1 ? "tomorrow" : "in " + d + " days";
+}
+// Who did it (there are only the two of you).
+const todoWho = (id, myId, isOwner) => !id ? "" : id === myId ? (isOwner ? "Glyn" : "Hollie") : (isOwner ? "Hollie" : "Glyn");
+// The list: due (late, today or soon; the latest first), coming up (by date), no date (oldest first)
+// and done one-offs (newest first). Each row is {job, st, ticks, quotes}.
+function todoSections(data, today) {
+  const ticksBy = new Map(), quotesBy = new Map();
+  for (const t of (data && data.ticks) || []) { if (!ticksBy.has(t.job_id)) ticksBy.set(t.job_id, []); ticksBy.get(t.job_id).push(t); }
+  for (const q of (data && data.quotes) || []) { if (!quotesBy.has(q.job_id)) quotesBy.set(q.job_id, []); quotesBy.get(q.job_id).push(q); }
+  const rows = ((data && data.jobs) || []).map(job => {
+    const ticks = ticksBy.get(job.id) || [];
+    return { job, ticks, quotes: quotesBy.get(job.id) || [], st: todoStateOf(job, ticks, today) };
+  });
+  const byDue = (a, b) => a.st.d - b.st.d || String(a.job.title).localeCompare(String(b.job.title));
+  return {
+    rows,
+    due: rows.filter(r => !r.st.done && (r.st.k === "late" || r.st.k === "today" || r.st.k === "soon")).sort(byDue),
+    later: rows.filter(r => !r.st.done && r.st.k === "later").sort(byDue),
+    none: rows.filter(r => !r.st.done && r.st.k === "none").sort((a, b) => String(a.job.created_at).localeCompare(String(b.job.created_at))),
+    done: rows.filter(r => r.st.done).sort((a, b) => String(b.st.last).localeCompare(String(a.st.last)) || String(b.job.created_at).localeCompare(String(a.job.created_at))),
+  };
+}
+// Home's Calendar tile: {text, tone}. secs: todoSections' answer, when it's to hand.
+function todoTileLine(data, today, secs) {
+  if (!data || !Array.isArray(data.jobs) || !data.jobs.length) return { text: "To-do: nothing on the list", tone: SUBTEXT };
+  const s = secs || todoSections(data, today);
+  if (!s.due.length) return { text: "To-do: nothing due", tone: SUBTEXT };
+  const f = s.due[0];
+  return { text: "To-do: " + (s.due.length === 1 ? f.job.title + " · " + todoDueText(f.st, today) : s.due.length + " due · " + f.job.title), tone: TODO_TONE[f.st.k] || SUBTEXT };
+}
+
+// ── Quotes ──
+const quoteFormOf = q => ({
+  company: (q && q.company) || "", price: q && q.price != null ? Number(q.price).toFixed(2) : "",
+  quoted_on: (q && q.quoted_on) || "", valid_until: (q && q.valid_until) || "",
+  phone: (q && q.phone) || "", email: (q && q.email) || "", includes: (q && q.includes) || "", notes: (q && q.notes) || "",
+  chosen: !!(q && q.chosen),
+});
+function quoteCleanRead(raw) {
+  const r = raw && typeof raw === "object" ? raw : {};
+  const s = v => (v == null ? "" : String(v)).replace(/\s+/g, " ").trim();
+  const d = v => /^\d{4}-\d{2}-\d{2}$/.test(s(v)) && !isNaN(Date.parse(s(v))) ? s(v) : "";
+  const pn = parseFloat(s(r.price).replace(/[^0-9.]/g, ""));
+  return {
+    company: s(r.company).slice(0, 80), price: isFinite(pn) && pn > 0 ? (Math.round(pn * 100) / 100).toFixed(2) : "",
+    quoted_on: d(r.quoted_on), valid_until: d(r.valid_until), phone: s(r.phone).slice(0, 40), email: s(r.email).slice(0, 80),
+    includes: s(r.includes).slice(0, 500), notes: s(r.notes).slice(0, 500),
+  };
+}
+function quoteReadPrompt(n, title) {
+  return `${n === 1 ? "This is a quote or estimate" : `These ${n} documents are one quote or estimate`} for a job at a home in the UK${title ? ` (the job: ${JSON.stringify(String(title).slice(0, 120))})` : ""}, from a tradesperson or company. Pull out the details. Return ONLY valid JSON, no markdown, in exactly this shape:
+{"company":"","price":0,"quoted_on":"","valid_until":"","phone":"","email":"","includes":"","notes":""}
+
+company: the business or tradesperson giving the quote, as they name themselves.
+price: the total they'd charge for the job, in pounds, as a number, including VAT when VAT is added on. If there are options, the one that looks recommended, or else the first, and say so in notes. 0 if there's no price.
+quoted_on: the date of the quote, as YYYY-MM-DD.
+valid_until: the date it runs out, as YYYY-MM-DD (for "valid for 30 days", count from the quote's date), or "".
+phone and email: theirs, for getting back to them.
+includes: what the price covers, in one or two short sentences, e.g. "Outside walls and woodwork, two coats, scaffolding included".
+notes: anything else worth knowing, in a sentence or two: a deposit, payment terms, when they can start, how long it takes, a guarantee, what costs extra.
+Use "" for anything that isn't shown. Return the JSON only.`;
+}
+// Claude (Sonnet 5.5) reads a quote's photos or PDFs: the boxes it could fill, from quoteCleanRead.
+async function readQuoteFiles(preps, title) {
+  const content = [];
+  for (let i = 0; i < preps.length; i++) {
+    const p = preps[i];
+    if (!p.b64) p.b64 = await blobToBase64(p.blob);
+    content.push({ type: "text", text: "Document " + (i + 1) + ": " + p.name });
+    content.push(p.mime === "application/pdf"
+      ? { type: "document", source: { type: "base64", media_type: "application/pdf", data: p.b64 } }
+      : { type: "image", source: { type: "base64", media_type: p.mime, data: p.b64 } });
+  }
+  content.push({ type: "text", text: quoteReadPrompt(preps.length, title) });
+  const { data } = await askClaude({ ...AI_READ, max_tokens: 2000, messages: [{ role: "user", content }] }, "quote");
+  return quoteCleanRead(aiJson(aiText(data)));
+}
+// The next 12 months, this one first, for putting a quote in the Budget: [{y, m, key, label}].
+function todoBudgetMonths(today) {
+  const y0 = +today.slice(0, 4), m0 = +today.slice(5, 7);
+  return Array.from({ length: 12 }, (_, i) => {
+    const t = new Date(y0, m0 - 1 + i, 1), y = t.getFullYear(), m = t.getMonth() + 1;
+    return { y, m, key: monthKeyOf(y, m), label: MONTHS[m - 1] + (y !== y0 ? " " + String(y).slice(2) : "") };
+  });
+}
+
+// ── Looks (as the Calendar page) ──
+const TD = {
+  card: { background: "#141824", borderRadius: 12, border: "1px solid #1e2535", padding: "13px 14px", marginBottom: 10 },
+  hdr: { fontSize: 11.5, color: SUBTEXT, fontWeight: 700, letterSpacing: 1, textTransform: "uppercase", marginBottom: 2 },
+  small: { fontSize: 13, color: SUBTEXT, lineHeight: 1.5 },
+  mini: { background: "#1e2535", border: "1px solid #2a3050", borderRadius: 7, color: "#8ec5ff", fontSize: 12.5, fontWeight: 700, padding: "7px 11px", cursor: "pointer", whiteSpace: "nowrap", flexShrink: 0, fontFamily: "inherit", textDecoration: "none", display: "inline-block" },
+  btn: { background: CAL_TINT, border: "1px solid rgba(74,208,224,0.5)", borderRadius: 10, color: CAL_COLOR, fontSize: 15, fontWeight: 700, padding: "13px", cursor: "pointer", fontFamily: "inherit" },
+  inp: { width: "100%", boxSizing: "border-box", background: "#0d1117", border: "1px solid #2a3050", borderRadius: 8, color: "#e8eaf0", fontSize: 15, padding: "11px 12px", fontFamily: "inherit", colorScheme: "dark" },
+  label: { fontSize: 12, color: SUBTEXT, fontWeight: 700, letterSpacing: 0.6, textTransform: "uppercase", margin: "12px 0 6px" },
+  err: { fontSize: 13.5, color: "#ff6b8a", marginTop: 10, lineHeight: 1.5 },
+};
+const tdChip = on => ({ ...TD.mini, padding: "8px 11px", background: on ? CAL_TINT : TD.mini.background, border: "1px solid " + (on ? "rgba(74,208,224,0.6)" : "#2a3050"), color: on ? CAL_COLOR : TD.mini.color });
+const tdDim = z => ({ position: "fixed", inset: 0, background: "rgba(0,0,0,0.6)", zIndex: z });
+const tdSheet = z => ({ position: "fixed", left: 0, right: 0, bottom: 0, zIndex: z, background: "#141824", borderTop: "1px solid #2a3050", borderRadius: "16px 16px 0 0", padding: "16px 16px calc(16px + env(safe-area-inset-bottom))", maxHeight: "88vh", overflowY: "auto", maxWidth: 560, margin: "0 auto", boxSizing: "border-box" });
+function TdSheetHead({ title, onClose, busy }) {
+  return (
+    <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: 10, marginBottom: 10 }}>
+      <span style={{ fontSize: 17, fontWeight: 800, color: "#e8eaf0", minWidth: 0, wordBreak: "break-word", paddingTop: 3 }}>{title}</span>
+      <button onClick={() => { haptic(); onClose(); }} disabled={!!busy} aria-label="Close" style={{ ...TD.mini, padding: "6px 10px" }}>✕</button>
+    </div>
+  );
+}
+// Calendar's two halves (v1.42.0): the calendar and the To-do list, the last one used kept on the phone.
+function CalTabs({ view, onPick, due }) {
+  const btn = (v, label) => (
+    <button key={v} role="tab" aria-selected={view === v} onClick={() => { if (view !== v) onPick(v); }} style={{ flex: 1, background: view === v ? "#1a3a5a" : "transparent", border: "none", borderRadius: 8,
+      color: view === v ? "#8ec5ff" : SUBTEXT, fontSize: 14.5, fontWeight: 700, padding: "10px 8px", cursor: "pointer", fontFamily: "inherit" }}>{label}</button>
+  );
+  return (
+    <div role="tablist" aria-label="Calendar" style={{ display: "flex", gap: 4, background: "#141824", border: "1px solid #1e2535", borderRadius: 11, padding: 4, marginBottom: 12 }}>
+      {btn("cal", "📅 Calendar")}{btn("todo", "✅ To-do" + (due ? " · " + due : ""))}
+    </div>
+  );
+}
+
+const todoCached = () => {
+  const v = load(SK.todo, null);
+  return v && typeof v === "object" && Array.isArray(v.jobs) && Array.isArray(v.ticks) && Array.isArray(v.quotes) ? v : null;
+};
+// The to-do list for both phones: kept on the phone so it shows straight away, read again on pull to
+// refresh, and live from the other phone. change(fn) shows a change on this phone straight away (the
+// database is written separately, and the live update brings back what was saved).
+function useTodoData(user, tick) {
+  const [data, setData] = useState(todoCached);
+  const [state, setState] = useState(() => (todoCached() ? "ready" : "loading"));   // loading | ready | missing | error
+  const seq = useRef(0);
+  const reload = useCallback(async () => {
+    if (!user) return;
+    const n = ++seq.current;
+    const [j, t, q] = await Promise.all([
+      jwtRetry(() => supabase.from("todo_jobs").select("*").order("created_at", { ascending: true })),
+      jwtRetry(() => supabase.from("todo_ticks").select("id,job_id,done_on,done_by,created_at").order("done_on", { ascending: true })),
+      jwtRetry(() => supabase.from("todo_quotes").select("*").order("created_at", { ascending: true })),
+    ]);
+    if (n !== seq.current) return;   // a newer read has started
+    const error = j.error || t.error || q.error;
+    if (error) {
+      if (todoMissing(error)) { setState("missing"); return; }
+      reportDbError("getTodo", error);
+      setState(s => (s === "ready" ? "ready" : "error"));   // a blip keeps what's showing
+      return;
+    }
+    reportDbError("getTodo", null);
+    const next = { jobs: j.data || [], ticks: t.data || [], quotes: q.data || [] };
+    setData(next); save(SK.todo, next); setState("ready");
+  }, [user]);
+  useEffect(() => { reload(); }, [reload, tick]);
+  useEffect(() => {
+    if (!user) return;
+    let timer = null;
+    const soon = () => { clearTimeout(timer); timer = setTimeout(reload, 400); };
+    const ch = supabase.channel("vaulted-todo")
+      .on("postgres_changes", { event: "*", schema: "public", table: "todo_jobs" }, soon)
+      .on("postgres_changes", { event: "*", schema: "public", table: "todo_ticks" }, soon)
+      .on("postgres_changes", { event: "*", schema: "public", table: "todo_quotes" }, soon)
+      .subscribe();
+    return () => { clearTimeout(timer); supabase.removeChannel(ch); };
+  }, [user, reload]);
+  const change = useCallback(fn => setData(d => { const n = fn(d || TODO_EMPTY); save(SK.todo, n); return n; }), []);
+  return { data: data || TODO_EMPTY, state, reload, change };
+}
+
+// Calendar → To-do. onToast(msg, undo) is Vaulted's undo toast; onAddBill puts a one-off in the Budget
+// and gives back its id; schedBills (the Budget's one-offs) says whether it's still there.
+function TodoPage({ todo, myId, isOwner, schedBills, onAddBill, onToast }) {
+  const { data, state, reload, change } = todo;
+  const today = localISO();
+  const [openId, setOpenId] = useState(null);        // the job open in its sheet
+  const [form, setForm] = useState(null);            // adding or changing a job
+  const [quoteFor, setQuoteFor] = useState(null);    // the quote sheet: {jobId, quoteId (null = a new one)}
+  const [note, setNote] = useState(null);            // {ok, text} at the top of the list
+  const [sheetNote, setSheetNote] = useState(null);  // {ok, text} in the job's sheet
+  const [showDone, setShowDone] = useState(false);
+  const [doneAll, setDoneAll] = useState(false);
+  const [mode, setMode] = useState(null);            // in the job's sheet: "another" (done another day) | "move" (its date)
+  const [pickDay, setPickDay] = useState("");
+  const [allHist, setAllHist] = useState(false);
+  const [sure, setSure] = useState(null);            // a delete tapped once: "job" | "tick:<day>"
+  const [busy, setBusy] = useState(null);
+  const dataRef = useRef(data);
+  dataRef.current = data;
+  const secs = useMemo(() => todoSections(data, today), [data, today]);
+  const open = openId ? secs.rows.find(r => r.job.id === openId) || null : null;
+  // Deleted on the other phone: close its sheets.
+  useEffect(() => { if (openId && state === "ready" && !data.jobs.some(j => j.id === openId)) { setOpenId(null); setQuoteFor(null); } }, [openId, data, state]);
+  const who = id => todoWho(id, myId, isOwner);
+  const stamp = () => new Date().toISOString();
+  const failed = (where, error) => {
+    reportDbError(where, error);
+    const text = isNetworkError(error) ? "No connection, so that didn't save. Try again when you're back online." : "Couldn't save that. Pull down to refresh and try again.";
+    setNote({ ok: false, text }); setSheetNote({ ok: false, text });
+    reload();
+  };
+
+  // ── Ticking ──
+  // Done on a day (today unless given). A regular job's date moved by hand goes back to Vaulted's own.
+  const tick = async (job, day = today) => {
+    if (dataRef.current.ticks.some(t => t.job_id === job.id && t.done_on === day)) return null;   // (the latest list: an undo comes later)
+    const row = { id: genUUID(), job_id: job.id, done_on: day, done_by: myId, created_at: stamp() };
+    const cleared = job.kind === "regular" && job.due_on ? job.due_on : null;
+    change(x => ({ ...x, ticks: [...x.ticks, row], jobs: cleared ? x.jobs.map(j => (j.id === job.id ? { ...j, due_on: null } : j)) : x.jobs }));
+    haptic("success");
+    const { error } = await trackSave(supabase.from("todo_ticks").upsert(row, { onConflict: "job_id,done_on", ignoreDuplicates: true }));
+    if (error) { failed("todoTick", error); return null; }
+    if (cleared) {
+      const r = await trackSave(supabase.from("todo_jobs").update({ due_on: null, updated_at: stamp() }).eq("id", job.id));
+      if (r.error) reportDbError("todoTick", r.error);
+    }
+    return { day, cleared };
+  };
+  const untick = async (job, day, restoreDue = null) => {
+    change(x => ({ ...x, ticks: x.ticks.filter(t => !(t.job_id === job.id && t.done_on === day)),
+      jobs: restoreDue ? x.jobs.map(j => (j.id === job.id ? { ...j, due_on: restoreDue } : j)) : x.jobs }));
+    const { error } = await trackSave(supabase.from("todo_ticks").delete().eq("job_id", job.id).eq("done_on", day));
+    if (error) { failed("todoUntick", error); return; }
+    if (restoreDue) {
+      const r = await trackSave(supabase.from("todo_jobs").update({ due_on: restoreDue, updated_at: stamp() }).eq("id", job.id));
+      if (r.error) reportDbError("todoUntick", r.error);
+    }
+  };
+  // The circle on a row: done today (with undo), or not done after all.
+  const tapTick = async r => {
+    setNote(null);
+    const { job, st } = r;
+    if (st.done) {
+      haptic();
+      const day = st.last;
+      await untick(job, day);
+      onToast(job.title + " is back on the list", () => tick(job, day));
+      return;
+    }
+    if (job.kind === "regular" && st.last === today) {
+      haptic();
+      await untick(job, today);
+      onToast("Today's tick is off " + job.title, () => tick(job, today));
+      return;
+    }
+    const res = await tick(job);
+    if (res) onToast(job.title + (job.kind === "regular" ? " done" : " done, moved to Done"), () => untick(job, res.day, res.cleared));
+  };
+
+  // ── Jobs ──
+  const openAdd = () => {
+    haptic(); setNote(null);
+    setForm({ id: null, title: "", kind: "regular", often: 0, num: "", unit: "w", last: "unsure", lastDay: isoAddDays(today, -1), due: "", notes: "", err: null, locked: false });
+  };
+  const openEdit = job => {
+    haptic(); setSheetNote(null);
+    const ev = Number(job.every_days) || 0;
+    const preset = TODO_OFTEN.some(([v]) => v === ev);
+    const weeks = ev > 0 && ev % 7 === 0;
+    setForm({ id: job.id, title: job.title, kind: job.kind, often: !ev ? 0 : preset ? ev : "other",
+      num: preset || !ev ? "" : String(weeks ? ev / 7 : ev), unit: preset || !ev || weeks ? "w" : "d",
+      last: "unsure", lastDay: isoAddDays(today, -1), due: job.kind === "oneoff" ? job.due_on || "" : "", notes: job.notes || "", err: null,
+      locked: job.kind === "regular" && data.ticks.some(t => t.job_id === job.id) });
+  };
+  const saveForm = async () => {
+    const f = form;
+    if (!f || busy) return;
+    const title = f.title.replace(/\s+/g, " ").trim().slice(0, 120);
+    if (!title) { setForm(x => ({ ...x, err: "Give it a name." })); return; }
+    let every = null;
+    if (f.kind === "regular" && f.often === "other") {
+      const n = parseFloat(f.num), u = TODO_UNITS.find(x => x[0] === f.unit) || TODO_UNITS[0];
+      if (!(n > 0)) { setForm(x => ({ ...x, err: "How many days, weeks or months?" })); return; }
+      every = Math.max(1, Math.min(3660, Math.round(n * u[2])));
+    } else if (f.kind === "regular" && Number(f.often) > 0) every = Number(f.often);
+    if (f.kind === "regular" && !f.id && f.last === "day" && (!f.lastDay || f.lastDay > today)) { setForm(x => ({ ...x, err: "Pick the day it was last done (not one still to come)." })); return; }
+    const was = f.id ? data.jobs.find(j => j.id === f.id) : null;
+    const due = f.kind === "oneoff" ? f.due || null : was && was.kind === "regular" ? was.due_on || null : null;
+    const fields = { title, kind: f.kind, every_days: f.kind === "regular" ? every : null, due_on: due, notes: f.notes.trim() ? f.notes.trim().slice(0, 2000) : null, updated_at: stamp() };
+    haptic(); setBusy("form");
+    if (was) {
+      change(x => ({ ...x, jobs: x.jobs.map(j => (j.id === was.id ? { ...j, ...fields } : j)) }));
+      const { error } = await trackSave(supabase.from("todo_jobs").update(fields).eq("id", was.id));
+      setBusy(null);
+      if (error) { failed("todoJob", error); return; }
+      setForm(null);
+      return;
+    }
+    const row = { id: genUUID(), ...fields, created_by: myId, created_at: stamp() };
+    const lastDay = f.kind !== "regular" ? null : f.last === "today" ? today : f.last === "yesterday" ? isoAddDays(today, -1) : f.last === "day" ? f.lastDay : null;
+    const t = lastDay ? { id: genUUID(), job_id: row.id, done_on: lastDay, done_by: myId, created_at: stamp() } : null;
+    change(x => ({ ...x, jobs: [...x.jobs, row], ticks: t ? [...x.ticks, t] : x.ticks }));
+    const { error } = await trackSave(supabase.from("todo_jobs").insert(row));
+    if (!error && t) {
+      const r = await trackSave(supabase.from("todo_ticks").insert(t));
+      if (r.error) reportDbError("todoTick", r.error);
+    }
+    setBusy(null);
+    if (error) { failed("todoJob", error); return; }
+    haptic("success");
+    setForm(null);
+    setNote({ ok: true, text: title + " is on the list." });
+  };
+  const deleteJob = async job => {
+    if (busy) return;
+    if (sure !== "job") { haptic(); setSure("job"); return; }
+    haptic(); setSure(null); setBusy("del");
+    const paths = data.quotes.filter(q => q.job_id === job.id).flatMap(q => (Array.isArray(q.docs) ? q.docs : []).map(d => d && d.path)).filter(Boolean);
+    const { error } = await trackSave(supabase.from("todo_jobs").delete().eq("id", job.id));
+    setBusy(null);
+    if (error) { failed("todoDelete", error); return; }
+    if (paths.length) { const r = await quoteFiles().remove(paths); if (r.error) console.error("Quote files not removed:", r.error); }
+    change(x => ({ jobs: x.jobs.filter(j => j.id !== job.id), ticks: x.ticks.filter(t => t.job_id !== job.id), quotes: x.quotes.filter(q => q.job_id !== job.id) }));
+    setOpenId(null);
+    setNote({ ok: true, text: job.title + " deleted." });
+  };
+  // A regular job's next date moved by hand, or a one-off's date to do it by (null = none).
+  const setDue = async (job, day) => {
+    const v = day || null;
+    change(x => ({ ...x, jobs: x.jobs.map(j => (j.id === job.id ? { ...j, due_on: v } : j)) }));
+    haptic();
+    const { error } = await trackSave(supabase.from("todo_jobs").update({ due_on: v, updated_at: stamp() }).eq("id", job.id));
+    if (error) failed("todoMove", error);
+  };
+  const openJob = job => { haptic(); setNote(null); setSheetNote(null); setMode(null); setSure(null); setAllHist(false); setOpenId(job.id); };
+  const closeJob = () => { setOpenId(null); setMode(null); setSure(null); };
+
+  // ── A row in the list ──
+  const rowEl = (r, i, list) => {
+    const { job, st, ticks, quotes } = r;
+    const doneToday = job.kind === "regular" && st.last === today;
+    const on = st.done || doneToday;
+    const ring = on ? "#00c88c" : st.k === "late" || st.k === "today" || st.k === "soon" ? TODO_TONE[st.k] : "#3d5170";
+    const lastBy = st.last ? who((ticks.find(t => t.done_on === st.last) || {}).done_by) : "";
+    const chosen = quotes.find(q => q.chosen);
+    let sub;
+    if (job.kind === "regular") {
+      const when = st.last ? todoDayText(st.last, today) : "";
+      const last = st.last ? (lastBy ? lastBy + ", " : "last done ") + (/^(Today|Yesterday)$/.test(when) ? when.toLowerCase() : when) : "";
+      sub = !st.last ? "Not done yet" + (st.usual ? " · about " + todoEvery(st.usual) : "")
+        : (st.usual ? todoCap(todoEvery(st.usual)) : "Done once") + " · " + last;
+    } else if (st.done) sub = "Done " + todoDayText(st.last, today).replace(/^(Today|Yesterday)$/, w => w.toLowerCase()) + (lastBy ? " by " + lastBy : "");
+    else sub = "One-off" + (quotes.length ? " · " + quotes.length + (quotes.length === 1 ? " quote" : " quotes") : "") + (chosen && chosen.price != null ? " · " + fmt(chosen.price) + " chosen" : "");
+    const badge = st.done ? "" : todoDueText(st, today);
+    return (
+      <div key={job.id} style={{ display: "flex", alignItems: "center", gap: 4, padding: "4px 0", borderBottom: i === list.length - 1 ? "none" : "1px solid #1a1f2e" }}>
+        <button onClick={() => tapTick(r)} aria-label={(on ? "Not done: " : "Done: ") + job.title} style={{ width: 44, height: 44, marginLeft: -9, padding: 0, display: "flex", alignItems: "center", justifyContent: "center", background: "none", border: "none", cursor: "pointer", flexShrink: 0 }}>
+          <span style={{ width: 24, height: 24, boxSizing: "border-box", borderRadius: 12, border: "2px solid " + ring, background: on ? "#00c88c" : "transparent", color: "#0d0f14", fontSize: 14, fontWeight: 900, display: "flex", alignItems: "center", justifyContent: "center" }}>{on ? "✓" : ""}</span>
+        </button>
+        <button onClick={() => openJob(job)} style={{ flex: 1, minWidth: 0, display: "flex", alignItems: "center", gap: 10, background: "none", border: "none", padding: "5px 0", cursor: "pointer", textAlign: "left", fontFamily: "inherit" }}>
+          <span style={{ flex: 1, minWidth: 0 }}>
+            <span style={{ display: "block", fontSize: 15, fontWeight: 700, color: st.done ? SUBTEXT : "#e8eaf0", textDecoration: st.done ? "line-through" : "none", wordBreak: "break-word" }}>{job.title}</span>
+            <span style={{ display: "block", fontSize: 12.5, color: SUBTEXT, lineHeight: 1.4 }}>{sub}</span>
+          </span>
+          {badge && <span style={{ fontSize: 13, fontWeight: 700, color: TODO_TONE[st.k] || SUBTEXT, whiteSpace: "nowrap", flexShrink: 0 }}>{badge}</span>}
+        </button>
+      </div>
+    );
+  };
+  const section = (title, list, color) => list.length > 0 && (
+    <div style={TD.card}>
+      <div style={{ ...TD.hdr, color: color || SUBTEXT }}>{title}</div>
+      {list.map((r, i) => rowEl(r, i, list))}
+    </div>
+  );
+
+  if (state !== "ready") {
+    const box = (body, extra) => <div style={{ ...TD.card, textAlign: "center", padding: "22px 14px", lineHeight: 1.55 }}>{body}{extra}</div>;
+    if (state === "loading") return box(<div style={TD.small}>Loading the to-do list…</div>);
+    if (state === "missing") return box(<div style={{ ...TD.small, color: "#ffb84a" }}>To-do isn't set up on the server yet.</div>);
+    return box(<div style={{ ...TD.small, color: "#ff6b8a" }}>Couldn't load the to-do list.</div>,
+      <button onClick={() => { haptic(); reload(); }} style={{ ...TD.btn, width: "100%", marginTop: 12 }}>Try again</button>);
+  }
+  const openCount = secs.due.length + secs.later.length + secs.none.length;
+  const anyLate = secs.due.some(r => r.st.k === "late");
+  const doneShown = doneAll ? secs.done : secs.done.slice(0, 15);
+
+  return (
+    <div style={{ overflowX: "hidden" }}>
+      {note && <div style={{ ...TD.card, borderColor: note.ok ? "#1a4030" : "#5a1a2a", color: note.ok ? "#00c88c" : "#ff6b8a", fontSize: 13.5, fontWeight: 600 }}>{note.text}</div>}
+      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, marginBottom: 10 }}>
+        <span style={{ fontSize: 13, color: SUBTEXT }}>{secs.rows.length ? (secs.due.length ? secs.due.length + " due · " : "") + openCount + " on the list" : "Jobs for you both"}</span>
+        <button onClick={openAdd} style={{ ...TD.btn, padding: "9px 16px", fontSize: 14.5 }}>+ Add</button>
+      </div>
+      {!secs.rows.length && (
+        <div style={{ ...TD.card, textAlign: "center", padding: "22px 16px", lineHeight: 1.55 }}>
+          <div style={{ fontSize: 16, fontWeight: 800, color: "#e8eaf0", marginBottom: 6 }}>Nothing on the list yet</div>
+          <div style={TD.small}>Add the jobs you do again and again, like hoovering or the gutters. Tick them off when they're done and Vaulted learns how often, so it knows when they're next due. One-off jobs go to Done once they're ticked, and any job can keep quotes.</div>
+          <button onClick={openAdd} style={{ ...TD.btn, width: "100%", marginTop: 14 }}>+ Add a job</button>
+        </div>
+      )}
+      {section("Due · " + secs.due.length, secs.due, anyLate ? "#ff6b8a" : "#ffb84a")}
+      {section("Coming up", secs.later)}
+      {section("No date", secs.none)}
+      {secs.rows.length > 0 && !openCount && <div style={{ ...TD.card, textAlign: "center", padding: "18px 14px" }}><div style={{ fontSize: 15, fontWeight: 700, color: "#00c88c" }}>All done</div></div>}
+      {secs.done.length > 0 && (
+        <div style={TD.card}>
+          <button onClick={() => { haptic(); setShowDone(v => !v); }} style={{ width: "100%", display: "flex", justifyContent: "space-between", alignItems: "center", background: "none", border: "none", padding: 0, cursor: "pointer", fontFamily: "inherit" }}>
+            <span style={{ ...TD.hdr, marginBottom: 0, color: "#00c88c" }}>Done · {secs.done.length}</span>
+            <span style={{ fontSize: 12.5, color: "#8ec5ff", fontWeight: 700 }}>{showDone ? "Hide" : "Show"}</span>
+          </button>
+          {showDone && <div style={{ marginTop: 6 }}>{doneShown.map((r, i) => rowEl(r, i, doneShown))}</div>}
+          {showDone && secs.done.length > doneShown.length && <button onClick={() => { haptic(); setDoneAll(true); }} style={{ ...TD.mini, display: "block", margin: "8px auto 0" }}>Show all {secs.done.length}</button>}
+        </div>
+      )}
+
+      {/* ── A job: when it's due, ticking, history, quotes ── */}
+      {open && (() => {
+        const { job, st, ticks, quotes } = open;
+        const regular = job.kind === "regular";
+        const hist = [...st.days].reverse();   // newest first
+        const histShown = allHist ? hist : hist.slice(0, 8);
+        const byOf = day => who((ticks.find(t => t.done_on === day) || {}).done_by);
+        const doneToday = regular && st.last === today;
+        let how = "";
+        if (regular) {
+          if (st.how === "new") how = "Not done yet. Tick it when it's done and Vaulted starts learning how often." + (st.guess ? " You said about every " + todoEveryWords(st.guess) + "." : "");
+          else if (st.how === "learning") how = "Done once so far. Tick it again next time and Vaulted works out how often.";
+          else if (st.n >= TODO_SURE) {
+            const lo = Math.min(...st.gaps.slice(-TODO_LOOK)), hi = Math.max(...st.gaps.slice(-TODO_LOOK));
+            how = "Usually " + todoEvery(st.usual) + ", from the last " + Math.min(st.n, TODO_LOOK) + " gaps between ticks" + (lo !== hi ? " (" + lo + " to " + hi + " days)" : "") + ".";
+          } else if (st.n > 0) how = "About every " + todoEveryWords(st.usual) + ": your guess, adjusted by " + (st.n === 1 ? "the first gap" : "the first " + st.n + " gaps") + ". It's all from your ticks after " + TODO_SURE + ".";
+          else how = "About every " + todoEveryWords(st.usual) + ", your guess until it's been done a few times.";
+        }
+        const quoteRow = q => {
+          const vd = q.valid_until ? isoDaysBetween(today, q.valid_until) : null;
+          const bits = [q.quoted_on ? todoDayText(q.quoted_on, today) : null,
+            vd == null ? null : vd < 0 ? "ran out " + todoDayText(q.valid_until, today) : "valid to " + todoDayText(q.valid_until, today)].filter(Boolean);
+          const live = q.bill_id != null && (schedBills || []).some(b => String(b.id) === String(q.bill_id));
+          return (
+            <button key={q.id} onClick={() => { haptic(); setQuoteFor({ jobId: job.id, quoteId: q.id }); }} style={{ width: "100%", display: "flex", alignItems: "center", gap: 10, background: "none", border: "none", borderTop: "1px solid #1a1f2e", padding: "9px 0", cursor: "pointer", textAlign: "left", fontFamily: "inherit" }}>
+              <span style={{ flex: 1, minWidth: 0 }}>
+                <span style={{ display: "block", fontSize: 14.5, fontWeight: 700, color: "#e8eaf0", wordBreak: "break-word" }}>{q.chosen ? "✓ " : ""}{q.company || "Quote"}</span>
+                <span style={{ display: "block", fontSize: 12.5, color: vd != null && vd < 0 ? "#ff6b8a" : vd != null && vd <= 7 ? "#ffb84a" : SUBTEXT }}>
+                  {[...bits, q.chosen ? "chosen" : null, live ? "in the Budget" : null, (Array.isArray(q.docs) && q.docs.length) ? "📄 " + q.docs.length : null].filter(Boolean).join(" · ") || "No dates"}
+                </span>
+              </span>
+              <span style={{ fontSize: 15, fontWeight: 800, color: q.chosen ? "#00c88c" : "#e8eaf0", whiteSpace: "nowrap" }}>{q.price != null ? fmt(q.price) : "—"}</span>
+            </button>
+          );
+        };
+        return (
+          <>
+            <div onClick={() => { if (!busy) closeJob(); }} style={tdDim(224)}/>
+            <div role="dialog" aria-label={job.title} style={tdSheet(225)}>
+              <TdSheetHead title={job.title} onClose={closeJob} busy={busy}/>
+              {sheetNote && <div style={{ fontSize: 13.5, fontWeight: 600, color: sheetNote.ok ? "#00c88c" : "#ff6b8a", marginBottom: 10, lineHeight: 1.5 }}>{sheetNote.text}</div>}
+              <div style={{ ...TD.small, marginBottom: 8 }}>{regular ? how : st.done ? "One-off job, done." : "One-off job: once it's ticked, it goes to Done."}</div>
+
+              {/* When */}
+              {!st.done && (
+                <div style={{ ...TD.card, background: "#0f131d", marginBottom: 10 }}>
+                  <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10 }}>
+                    <span style={{ minWidth: 0 }}>
+                      <span style={{ display: "block", fontSize: 12, color: SUBTEXT, fontWeight: 700, letterSpacing: 0.6, textTransform: "uppercase" }}>{regular ? "Next time" : "Do by"}</span>
+                      <span style={{ display: "block", fontSize: 15.5, fontWeight: 800, color: st.due ? TODO_TONE[st.k] === SUBTEXT ? "#e8eaf0" : TODO_TONE[st.k] : SUBTEXT }}>
+                        {st.due ? todoLongDay(st.due, today) + " · " + todoAway(st.d) : regular ? "Not known yet" : "No date"}
+                      </span>
+                      {regular && st.how === "set" && <span style={{ display: "block", fontSize: 12.5, color: SUBTEXT }}>Moved by hand</span>}
+                    </span>
+                    {mode !== "move" && <button onClick={() => { haptic(); setMode("move"); setPickDay(st.due || today); }} style={TD.mini}>{st.due ? "Change" : "Set a date"}</button>}
+                  </div>
+                  {mode === "move" && (
+                    <div style={{ marginTop: 10 }}>
+                      <input type="date" value={pickDay} min={regular ? today : undefined} onChange={e => setPickDay(e.target.value)} style={TD.inp}/>
+                      <div style={{ display: "flex", gap: 8, marginTop: 8, flexWrap: "wrap" }}>
+                        <button onClick={() => { if (pickDay) { setDue(job, pickDay); setMode(null); } }} disabled={!pickDay} style={{ ...TD.btn, flex: 1, padding: "10px" }}>Save</button>
+                        {(regular ? st.how === "set" : !!job.due_on) && <button onClick={() => { setDue(job, null); setMode(null); }} style={{ ...TD.mini, padding: "10px 12px" }}>{regular ? "Use Vaulted's date" : "No date"}</button>}
+                        <button onClick={() => { haptic(); setMode(null); }} style={{ ...TD.mini, padding: "10px 12px" }}>Cancel</button>
+                      </div>
+                    </div>
+                  )}
+                  {regular && st.how === "set" && mode !== "move" && <button onClick={() => setDue(job, null)} style={{ ...TD.mini, marginTop: 8 }}>Use Vaulted's date</button>}
+                </div>
+              )}
+
+              {/* Done */}
+              {st.done ? (
+                <div style={{ display: "flex", gap: 8, alignItems: "center", marginBottom: 12 }}>
+                  <span style={{ flex: 1, fontSize: 14.5, fontWeight: 700, color: "#00c88c" }}>✓ Done {todoLongDay(st.last, today)}{byOf(st.last) ? " by " + byOf(st.last) : ""}</span>
+                  <button onClick={async () => { haptic(); await untick(job, st.last); setSheetNote({ ok: true, text: "It's back on the list." }); }} style={TD.mini}>Not done</button>
+                </div>
+              ) : doneToday ? (
+                <div style={{ display: "flex", gap: 8, alignItems: "center", marginBottom: 12 }}>
+                  <span style={{ flex: 1, fontSize: 14.5, fontWeight: 700, color: "#00c88c" }}>✓ Done today{byOf(today) ? " by " + byOf(today) : ""}</span>
+                  <button onClick={async () => { haptic(); await untick(job, today); setSheetNote({ ok: true, text: "Today's tick is off." }); }} style={TD.mini}>Take it off</button>
+                </div>
+              ) : (
+                <div style={{ marginBottom: 12 }}>
+                  <div style={{ display: "flex", gap: 8 }}>
+                    <button onClick={async () => { setSheetNote(null); const res = await tick(job); if (res) { setSheetNote({ ok: true, text: regular ? "Ticked for today." : "Done. It's in Done now." }); setMode(null); } }} style={{ ...TD.btn, flex: 1 }}>✓ Done today</button>
+                    {mode !== "another" && <button onClick={() => { haptic(); setMode("another"); setPickDay(isoAddDays(today, -1)); }} style={{ ...TD.mini, padding: "12px 12px" }}>Another day</button>}
+                  </div>
+                  {mode === "another" && (
+                    <div style={{ display: "flex", gap: 8, marginTop: 8 }}>
+                      <input type="date" value={pickDay} max={today} onChange={e => setPickDay(e.target.value)} style={{ ...TD.inp, flex: 1 }}/>
+                      <button onClick={async () => {
+                        if (!pickDay || pickDay > today) return;
+                        if (st.days.includes(pickDay)) { setSheetNote({ ok: false, text: "It's already ticked for that day." }); return; }
+                        const res = await tick(job, pickDay);
+                        if (res) { setSheetNote({ ok: true, text: "Ticked for " + todoLongDay(pickDay, today) + "." }); setMode(null); }
+                      }} disabled={!pickDay} style={{ ...TD.btn, padding: "10px 14px" }}>Tick</button>
+                      <button onClick={() => { haptic(); setMode(null); }} aria-label="Cancel" style={{ ...TD.mini, padding: "10px 12px" }}>✕</button>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* History */}
+              {regular && hist.length > 0 && (
+                <div style={{ ...TD.card, background: "#0f131d" }}>
+                  <div style={TD.hdr}>Done {hist.length === 1 ? "once" : hist.length === 2 ? "twice" : hist.length + " times"}</div>
+                  {histShown.map((day, i) => {
+                    const before = hist[i + 1];
+                    const gap = before ? isoDaysBetween(before, day) : null;
+                    const key = "tick:" + day;
+                    return (
+                      <div key={day} style={{ display: "flex", alignItems: "center", gap: 8, padding: "7px 0", borderTop: i ? "1px solid #1a1f2e" : "none" }}>
+                        <span style={{ flex: 1, minWidth: 0 }}>
+                          <span style={{ display: "block", fontSize: 14, fontWeight: 700, color: "#e8eaf0" }}>{todoLongDay(day, today)}{byOf(day) ? " · " + byOf(day) : ""}</span>
+                          {gap != null && <span style={{ display: "block", fontSize: 12.5, color: SUBTEXT }}>{gap} {gap === 1 ? "day" : "days"} after the time before</span>}
+                        </span>
+                        <button onClick={async () => { if (sure !== key) { haptic(); setSure(key); return; } haptic(); setSure(null); await untick(job, day); }} style={{ ...TD.mini, color: "#ff6b8a" }}>{sure === key ? "Remove?" : "✕"}</button>
+                      </div>
+                    );
+                  })}
+                  {hist.length > histShown.length && <button onClick={() => { haptic(); setAllHist(true); }} style={{ ...TD.mini, display: "block", margin: "8px auto 0" }}>Show all {hist.length}</button>}
+                </div>
+              )}
+
+              {/* Quotes (a regular job without any just gets the button) */}
+              {regular && !quotes.length ? (
+                <button onClick={() => { haptic(); setQuoteFor({ jobId: job.id, quoteId: null }); }} style={{ ...TD.mini, width: "100%", padding: "11px", marginBottom: 10 }}>+ Add a quote</button>
+              ) : <div style={{ ...TD.card, background: "#0f131d" }}>
+                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, marginBottom: quotes.length ? 2 : 6 }}>
+                  <span style={{ ...TD.hdr, marginBottom: 0 }}>Quotes{quotes.length ? " · " + quotes.length : ""}</span>
+                  <button onClick={() => { haptic(); setQuoteFor({ jobId: job.id, quoteId: null }); }} style={TD.mini}>+ Add a quote</button>
+                </div>
+                {!quotes.length && <div style={{ ...TD.small, fontSize: 12.5 }}>Keep quotes here: type them in, or add a photo or PDF and Claude fills it in.</div>}
+                {[...quotes].sort((a, b) => Number(b.chosen) - Number(a.chosen) || (Number(a.price) || 0) - (Number(b.price) || 0)).map(quoteRow)}
+              </div>}
+
+              {job.notes && <div style={{ ...TD.card, background: "#0f131d" }}><div style={TD.hdr}>Notes</div><div style={{ fontSize: 14, color: "#e8eaf0", lineHeight: 1.5, whiteSpace: "pre-wrap", wordBreak: "break-word" }}>{job.notes}</div></div>}
+
+              <div style={{ display: "flex", gap: 8, marginTop: 4 }}>
+                <button onClick={() => openEdit(job)} disabled={!!busy} style={{ ...TD.mini, flex: 1, padding: "12px" }}>Edit</button>
+                <button onClick={() => deleteJob(job)} disabled={!!busy} style={{ ...TD.mini, flex: 1, padding: "12px", color: "#ff6b8a" }}>{busy === "del" ? "Deleting…" : sure === "job" ? "Delete? Tap again" : "Delete"}</button>
+              </div>
+              {sure === "job" && (ticks.length > 0 || quotes.length > 0) && <div style={{ ...TD.small, fontSize: 12.5, marginTop: 6, textAlign: "center" }}>Its history and quotes go too.</div>}
+            </div>
+          </>
+        );
+      })()}
+
+      {/* ── Add or change a job ── */}
+      {form && (
+        <>
+          <div onClick={() => { if (!busy) setForm(null); }} style={tdDim(226)}/>
+          <div role="dialog" aria-label={form.id ? "Edit the job" : "Add a job"} style={tdSheet(227)}>
+            <TdSheetHead title={form.id ? "Edit the job" : "Add a job"} onClose={() => setForm(null)} busy={busy}/>
+            <input value={form.title} onChange={e => { const v = e.target.value; setForm(x => ({ ...x, title: v, err: null })); }} placeholder="What needs doing, e.g. Clean the gutters" maxLength={120} autoFocus={!form.id} style={TD.inp}/>
+            <div style={TD.label}>What kind</div>
+            <div style={{ display: "flex", gap: 6 }}>
+              <button onClick={() => { haptic(); setForm(x => ({ ...x, kind: "regular", err: null })); }} style={{ ...tdChip(form.kind === "regular"), flex: 1 }}>Regular</button>
+              <button onClick={() => { if (form.locked) return; haptic(); setForm(x => ({ ...x, kind: "oneoff", err: null })); }} disabled={form.locked} style={{ ...tdChip(form.kind === "oneoff"), flex: 1, opacity: form.locked ? 0.5 : 1 }}>One-off</button>
+            </div>
+            <div style={{ ...TD.small, fontSize: 12.5, marginTop: 6 }}>
+              {form.kind === "regular" ? (form.locked ? "Done again and again. It's been ticked, so it stays regular." : "Done again and again. Vaulted learns how often from your ticks.") : "Done once, then it goes to Done."}
+            </div>
+            {form.kind === "regular" ? (
+              <>
+                <div style={TD.label}>Roughly how often</div>
+                <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+                  {[...TODO_OFTEN, [0, "Not sure"], ["other", "Other"]].map(([v, l]) => <button key={String(v)} onClick={() => { haptic(); setForm(x => ({ ...x, often: v, err: null })); }} style={tdChip(form.often === v)}>{l}</button>)}
+                </div>
+                {form.often === "other" && (
+                  <div style={{ display: "flex", gap: 6, marginTop: 8, alignItems: "center" }}>
+                    <span style={{ fontSize: 14, color: SUBTEXT, flexShrink: 0 }}>Every</span>
+                    <input type="number" inputMode="decimal" min="1" value={form.num} onChange={e => { const v = e.target.value; setForm(x => ({ ...x, num: v, err: null })); }} placeholder="10" style={{ ...TD.inp, width: 76, flex: "0 0 76px" }}/>
+                    {TODO_UNITS.map(([k, l]) => <button key={k} onClick={() => { haptic(); setForm(x => ({ ...x, unit: k })); }} style={{ ...tdChip(form.unit === k), padding: "8px 9px" }}>{l}</button>)}
+                  </div>
+                )}
+                <div style={{ ...TD.small, fontSize: 12.5, marginTop: 6 }}>A starting guess: your ticks take over once it's been done a few times.</div>
+                {!form.id && (
+                  <>
+                    <div style={TD.label}>Last done</div>
+                    <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+                      {[["today", "Today"], ["yesterday", "Yesterday"], ["day", "Pick a day"], ["unsure", "Not sure"]].map(([v, l]) => <button key={v} onClick={() => { haptic(); setForm(x => ({ ...x, last: v, err: null })); }} style={tdChip(form.last === v)}>{l}</button>)}
+                    </div>
+                    {form.last === "day" && <input type="date" value={form.lastDay} max={today} onChange={e => { const v = e.target.value; setForm(x => ({ ...x, lastDay: v, err: null })); }} style={{ ...TD.inp, marginTop: 8 }}/>}
+                  </>
+                )}
+              </>
+            ) : (
+              <>
+                <div style={TD.label}>Do by (if there's a date)</div>
+                <div style={{ display: "flex", gap: 8 }}>
+                  <input type="date" value={form.due} onChange={e => { const v = e.target.value; setForm(x => ({ ...x, due: v })); }} style={{ ...TD.inp, flex: 1 }}/>
+                  {form.due && <button onClick={() => { haptic(); setForm(x => ({ ...x, due: "" })); }} style={{ ...TD.mini, padding: "10px 12px" }}>Clear</button>}
+                </div>
+              </>
+            )}
+            <div style={TD.label}>Notes</div>
+            <textarea value={form.notes} onChange={e => { const v = e.target.value; setForm(x => ({ ...x, notes: v })); }} rows={3} maxLength={2000} placeholder="Anything worth remembering" style={{ ...TD.inp, resize: "vertical", lineHeight: 1.45 }}/>
+            {form.err && <div style={TD.err}>{form.err}</div>}
+            <button onClick={saveForm} disabled={!!busy} style={{ ...TD.btn, width: "100%", marginTop: 14, opacity: busy === "form" ? 0.6 : 1 }}>{busy === "form" ? "Saving…" : form.id ? "Save" : "Add to the list"}</button>
+          </div>
+        </>
+      )}
+
+      {/* ── A quote ── */}
+      {quoteFor && (() => {
+        const job = data.jobs.find(j => j.id === quoteFor.jobId);
+        if (!job) return null;
+        const quote = quoteFor.quoteId ? data.quotes.find(q => q.id === quoteFor.quoteId) || null : null;
+        if (quoteFor.quoteId && !quote) return null;
+        return <TodoQuoteSheet key={quoteFor.quoteId || "new"} job={job} quote={quote} siblings={data.quotes.filter(q => q.job_id === job.id)}
+          myId={myId} today={today} schedBills={schedBills} onAddBill={onAddBill} change={change} onFailed={failed}
+          onClose={msg => { setQuoteFor(null); if (msg) setSheetNote({ ok: true, text: msg }); }}/>;
+      })()}
+    </div>
+  );
+}
+
+// A quote: typed in, or read by Claude from a photo or PDF; its files; the one you're going with,
+// and putting it in the Budget as a one-off.
+function TodoQuoteSheet({ job, quote, siblings, myId, today, schedBills, onAddBill, change, onFailed, onClose }) {
+  const [f, setF] = useState(() => quoteFormOf(quote));
+  const fRef = useRef(f);
+  fRef.current = f;
+  const [docs] = useState(() => (quote && Array.isArray(quote.docs) ? quote.docs.filter(d => d && d.path) : []));
+  const [gone, setGone] = useState([]);       // kept files to take off when it's saved
+  const [adds, setAdds] = useState([]);       // new files: {key, blob, mime, name, ext}
+  const addsRef = useRef(adds);
+  addsRef.current = adds;
+  const [links, setLinks] = useState({});     // a kept file's path -> a link to open it
+  const [reading, setReading] = useState(false);
+  const [busy, setBusy] = useState(null);
+  const [err, setErr] = useState("");
+  const [info, setInfo] = useState("");      // what Claude filled in
+  const [sure, setSure] = useState(false);
+  const months = useMemo(() => todoBudgetMonths(today), [today]);
+  const [bud, setBud] = useState(() => ({ on: false, key: months[1].key, scope: "shared" }));
+  const bill = quote && quote.bill_id != null ? (schedBills || []).find(b => String(b.id) === String(quote.bill_id)) || null : null;
+  const set = (k, v) => { setErr(""); setInfo(""); setF(x => ({ ...x, [k]: v })); };
+  const kept = docs.filter(d => !gone.includes(d.path));
+
+  // Links to open the files already kept.
+  useEffect(() => {
+    const paths = docs.map(d => d.path);
+    if (!paths.length) return;
+    let live = true;
+    quoteFiles().createSignedUrls(paths, 3600).then(({ data }) => {
+      if (!live || !Array.isArray(data)) return;
+      const m = {};
+      data.forEach(x => { if (x && x.path && x.signedUrl) m[x.path] = x.signedUrl; });
+      setLinks(m);
+    }).catch(() => {});
+    return () => { live = false; };
+  }, [docs]);
+
+  // ── Claude fills in the empty boxes ──
+  const readFrom = async preps => {
+    let size = 0;
+    const use = [];
+    for (const p of preps) { if (size + p.blob.size <= QUOTE_READ_MAX) { use.push(p); size += p.blob.size; } }
+    if (!use.length) { setErr("That's too big for Claude to read, so fill it in yourself. The file will still be kept."); return; }
+    setReading(true); setErr(""); setInfo("");
+    try {
+      const r = await readQuoteFiles(use, job.title);
+      const fill = QUOTE_FIELDS.filter(k => !String(fRef.current[k] || "").trim() && r[k]);
+      if (!r.company && !r.price) setErr("Claude couldn't find a quote in that, so fill it in yourself. The file will still be kept.");
+      else setInfo(fill.length ? "Claude filled in " + fill.length + (fill.length === 1 ? " box" : " boxes") + ". Check them before you save." : "Every box Claude could fill already has something in it, so nothing's changed.");
+      if (fill.length) setF(x => { const n = { ...x }; for (const k of fill) if (!String(n[k] || "").trim()) n[k] = r[k]; return n; });
+      haptic("success");
+    } catch (e) {
+      setErr("Couldn't read it (" + String((e && e.message) || e).slice(0, 90) + "), so fill it in yourself. The file will still be kept.");
+    } finally { setReading(false); }
+  };
+  const readAll = async () => {
+    if (reading || busy) return;
+    haptic();
+    const preps = [...addsRef.current];
+    for (const d of kept) {
+      const { data: blob, error } = await quoteFiles().download(d.path);
+      if (!error && blob) preps.push({ blob, mime: d.mime || blob.type, name: d.name || "Document" });
+    }
+    if (!preps.length) return;
+    await readFrom(preps);
+  };
+
+  // ── Files (with the rescue for Android not saying a file was picked, as Policies) ──
+  const fileInput = useRef(null);
+  const tapAt = useRef(0), gotAt = useRef(0), lastSig = useRef(null);
+  const addFiles = async files => {
+    setErr("");
+    const room = QUOTE_MAX_FILES - kept.length - addsRef.current.length;
+    const take = files.slice(0, Math.max(0, room));
+    const problems = [];
+    if (files.length > take.length) problems.push("A quote can keep " + QUOTE_MAX_FILES + " files.");
+    const preps = [];
+    for (const file of take) {
+      try {
+        const p = await preparePolicyFile(file);
+        if (p.blob.size > POLICY_FILE_MAX) problems.push(p.name + " is over 20 MB, too big to keep.");
+        else preps.push({ key: genUUID(), ...p });
+      } catch (e) { problems.push((file.name || "A file") + " " + ((e && e.message) || "couldn't be opened") + "."); }
+    }
+    if (problems.length) setErr(problems.join(" "));
+    if (!preps.length) return;
+    setAdds(a => [...a, ...preps]);
+    // A quote with nothing typed in yet: Claude fills it in straight away.
+    const x = fRef.current;
+    if (!x.company.trim() && !String(x.price).trim()) await readFrom(preps);
+  };
+  const intake = async (files, input) => {
+    gotAt.current = Date.now();
+    const fs = Array.from(files || []);
+    if (!fs.length) { if (input) input.value = ""; return; }
+    const sig = fs.map(x => x.name + ":" + x.size + ":" + (x.lastModified || 0)).join("|");
+    if (lastSig.current && lastSig.current.sig === sig && lastSig.current.tap === tapAt.current) { if (input) input.value = ""; return; }
+    lastSig.current = { sig, tap: tapAt.current };
+    try { await addFiles(fs); } finally { if (input) input.value = ""; }
+  };
+  const intakeRef = useRef(intake);
+  intakeRef.current = intake;
+  const pick = () => {
+    if (reading || busy) return;
+    haptic();
+    tapAt.current = Date.now();
+    const el = fileInput.current;
+    if (el) { el.value = ""; el.click(); }
+  };
+  useEffect(() => {
+    const rescue = () => setTimeout(() => {
+      const el = fileInput.current;
+      if (!el || !tapAt.current || Date.now() - tapAt.current > 3 * 60000 || gotAt.current >= tapAt.current) return;
+      const files = Array.from(el.files || []);
+      if (files.length) intakeRef.current(files, el);
+    }, 180);
+    const onVis = () => { if (!document.hidden) rescue(); };
+    document.addEventListener("visibilitychange", onVis);
+    window.addEventListener("focus", rescue);
+    return () => { document.removeEventListener("visibilitychange", onVis); window.removeEventListener("focus", rescue); };
+  }, []);
+
+  // ── Saving ──
+  const pn = parseFloat(String(f.price).replace(/[^0-9.]/g, ""));
+  const price = String(f.price).trim() !== "" && isFinite(pn) && pn >= 0 ? Math.round(pn * 100) / 100 : null;
+  const budMonth = months.find(m => m.key === bud.key) || months[0];
+  const saveQuote = async () => {
+    if (busy || reading) return;
+    const company = f.company.replace(/\s+/g, " ").trim().slice(0, 80);
+    if (String(f.price).trim() !== "" && price == null) { setErr("That price doesn't look right."); return; }
+    if (!company && price == null && !adds.length && !kept.length) { setErr("Add who it's from or the price."); return; }
+    haptic(); setBusy("save"); setErr("");
+    const id = quote ? quote.id : genUUID();
+    const up = [];
+    for (const a of adds) {
+      const docId = genUUID();
+      const path = job.id + "/" + id + "/" + docId + "." + a.ext;
+      const { error } = await trackSave(quoteFiles().upload(path, a.blob, { contentType: a.mime, upsert: false }));
+      if (error) {
+        if (up.length) await quoteFiles().remove(up.map(u => u.path));
+        setBusy(null);
+        setErr("Couldn't upload " + a.name + " (" + String(error.message || error).slice(0, 80) + "), so nothing's been saved yet. Try again.");
+        return;
+      }
+      up.push({ id: docId, path, name: policyFileLabel(a.name), mime: a.mime, size: a.blob.size, added: new Date().toISOString() });
+    }
+    const now = new Date().toISOString();
+    const t = v => { const s = String(v || "").trim(); return s || null; };
+    const row = {
+      id, job_id: job.id, company: company || null, price, quoted_on: f.quoted_on || null, valid_until: f.valid_until || null,
+      phone: t(f.phone), email: t(f.email), includes: t(f.includes), notes: t(f.notes), docs: [...kept, ...up], chosen: !!f.chosen,
+      bill_id: quote ? quote.bill_id ?? null : null, updated_at: now, ...(quote ? {} : { created_by: myId, created_at: now }),
+    };
+    const { error } = await trackSave(supabase.from("todo_quotes").upsert(row, { onConflict: "id" }));
+    if (error) {
+      if (up.length) await quoteFiles().remove(up.map(u => u.path));
+      setBusy(null);
+      reportDbError("todoQuote", error);
+      setErr(isNetworkError(error) ? "No connection, so it wasn't saved. Try again when you're back online." : "Couldn't save the quote. Try again in a moment.");
+      return;
+    }
+    // Only one is the one you're going with.
+    if (row.chosen) {
+      const others = siblings.filter(q => q.id !== id && q.chosen).map(q => q.id);
+      if (others.length) {
+        const r = await trackSave(supabase.from("todo_quotes").update({ chosen: false, updated_at: now }).in("id", others));
+        if (r.error) reportDbError("todoQuote", r.error);
+      }
+    }
+    if (gone.length) { const r = await quoteFiles().remove(gone); if (r.error) console.error("Quote files not removed:", r.error); }
+    // Into the Budget as a one-off in the month picked.
+    let added = null;
+    if (row.chosen && bud.on && !bill && price > 0 && onAddBill) {
+      const billId = onAddBill({ name: job.title.slice(0, 60), total: price, scope: bud.scope, month: budMonth.m, year: budMonth.y });
+      if (billId != null) {
+        row.bill_id = billId;
+        added = budMonth;
+        const r = await trackSave(supabase.from("todo_quotes").update({ bill_id: billId }).eq("id", id));
+        if (r.error) reportDbError("todoQuote", r.error);
+      }
+    }
+    change(x => ({ ...x, quotes: [...x.quotes.filter(q => q.id !== id).map(q => (row.chosen && q.job_id === job.id ? { ...q, chosen: false } : q)), row] }));
+    setBusy(null);
+    haptic("success");
+    onClose(added ? "Quote saved, and " + fmt(price) + " is in the Budget for " + MONTHS[added.m - 1] + " " + added.y + "." : "Quote saved.");
+  };
+  const deleteQuote = async () => {
+    if (!quote || busy) return;
+    if (!sure) { haptic(); setSure(true); return; }
+    haptic(); setSure(false); setBusy("del");
+    const { error } = await trackSave(supabase.from("todo_quotes").delete().eq("id", quote.id));
+    if (error) { setBusy(null); onFailed("todoQuoteDelete", error); return; }
+    const paths = docs.map(d => d.path);
+    if (paths.length) { const r = await quoteFiles().remove(paths); if (r.error) console.error("Quote files not removed:", r.error); }
+    change(x => ({ ...x, quotes: x.quotes.filter(q => q.id !== quote.id) }));
+    setBusy(null);
+    onClose(bill ? "Quote deleted. Its payment is still in the Budget: delete it there if it's not needed." : "Quote deleted.");
+  };
+
+  const field = (k, l, props = {}) => (
+    <>
+      <div style={TD.label}>{l}</div>
+      <input value={f[k]} onChange={e => set(k, e.target.value)} style={TD.inp} {...props}/>
+    </>
+  );
+  const fileRows = [
+    ...kept.map(d => ({ key: d.path, name: d.name || "Document", url: links[d.path], drop: () => { haptic(); setGone(g => [...g, d.path]); } })),
+    ...adds.map(a => ({ key: a.key, name: policyFileLabel(a.name), url: null, fresh: true, drop: () => { haptic(); setAdds(x => x.filter(y => y.key !== a.key)); } })),
+  ];
+  const vd = f.valid_until ? isoDaysBetween(today, f.valid_until) : null;
+  return (
+    <>
+      <div onClick={() => { if (!busy && !reading) onClose(null); }} style={tdDim(226)}/>
+      <div role="dialog" aria-label={quote ? "Quote" : "Add a quote"} style={tdSheet(227)}>
+        <TdSheetHead title={quote ? (quote.company || "Quote") : "Add a quote"} onClose={() => onClose(null)} busy={busy || reading}/>
+        <div style={{ ...TD.small, fontSize: 12.5, marginTop: -4, marginBottom: 6 }}>For {job.title}</div>
+        <input ref={fileInput} type="file" accept="application/pdf,image/*" multiple onChange={e => intake(e.target.files, e.target)} onInput={e => intake(e.target.files, e.target)} style={{ display: "none" }}/>
+
+        {/* Files, and Claude reading them */}
+        <div style={{ ...TD.card, background: "#0f131d", marginTop: 8 }}>
+          {fileRows.map(x => (
+            <div key={x.key} style={{ display: "flex", alignItems: "center", gap: 8, padding: "5px 0" }}>
+              <span style={{ flex: 1, minWidth: 0, fontSize: 14, color: "#e8eaf0", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>📄 {x.name}</span>
+              {x.url ? <a href={x.url} target="_blank" rel="noopener noreferrer" style={TD.mini}>Open</a> : x.fresh ? <span style={{ fontSize: 12, color: SUBTEXT, flexShrink: 0 }}>new</span> : null}
+              <button onClick={x.drop} disabled={!!busy || reading} aria-label={"Remove " + x.name} style={{ ...TD.mini, color: "#ff6b8a" }}>✕</button>
+            </div>
+          ))}
+          {reading ? <div style={{ fontSize: 14, fontWeight: 700, color: CAL_COLOR, padding: "6px 0" }}>Claude's reading it…</div> : (
+            <div style={{ display: "flex", gap: 8, marginTop: fileRows.length ? 6 : 0 }}>
+              <button onClick={pick} disabled={!!busy || fileRows.length >= QUOTE_MAX_FILES} style={{ ...TD.mini, flex: 1, padding: "11px 8px" }}>📷 {fileRows.length ? "Add another" : "Add a photo or PDF"}</button>
+              {fileRows.length > 0 && <button onClick={readAll} disabled={!!busy} style={{ ...TD.mini, flex: 1, padding: "11px 8px", color: CAL_COLOR }}>✨ Fill in from it</button>}
+            </div>
+          )}
+          {!fileRows.length && !reading && <div style={{ ...TD.small, fontSize: 12.5, marginTop: 6 }}>Add the quote's photo or PDF and Claude fills the boxes in, or type it in below.</div>}
+          {info && !reading && <div style={{ fontSize: 13, fontWeight: 600, color: "#00c88c", marginTop: 8, lineHeight: 1.45 }}>{info}</div>}
+        </div>
+
+        {field("company", "Who from", { placeholder: "e.g. Smith Decorators", maxLength: 80 })}
+        <div style={TD.label}>Price</div>
+        <div style={{ position: "relative" }}>
+          <span style={{ position: "absolute", left: 12, top: "50%", transform: "translateY(-50%)", color: SUBTEXT, fontSize: 15 }}>£</span>
+          <input value={f.price} onChange={e => set("price", e.target.value)} inputMode="decimal" placeholder="0.00" style={{ ...TD.inp, paddingLeft: 26 }}/>
+        </div>
+        <div style={{ display: "flex", gap: 8 }}>
+          <div style={{ flex: 1, minWidth: 0 }}>{field("quoted_on", "Quote date", { type: "date" })}</div>
+          <div style={{ flex: 1, minWidth: 0 }}>{field("valid_until", "Valid until", { type: "date" })}</div>
+        </div>
+        {vd != null && <div style={{ fontSize: 12.5, fontWeight: 600, marginTop: 6, color: vd < 0 ? "#ff6b8a" : vd <= 7 ? "#ffb84a" : SUBTEXT }}>{vd < 0 ? "This quote has run out." : vd === 0 ? "It runs out today." : "It runs out " + todoAway(vd) + "."}</div>}
+        <div style={{ display: "flex", gap: 8 }}>
+          <div style={{ flex: 1, minWidth: 0 }}>{field("phone", "Phone", { type: "tel", maxLength: 40 })}</div>
+          <div style={{ flex: 1, minWidth: 0 }}>{field("email", "Email", { type: "email", maxLength: 80 })}</div>
+        </div>
+        {(f.phone.trim() || f.email.trim()) && (
+          <div style={{ display: "flex", gap: 8, marginTop: 8 }}>
+            {f.phone.trim() && <a href={"tel:" + f.phone.replace(/[^0-9+]/g, "")} style={{ ...TD.mini, flex: 1, textAlign: "center" }}>📞 Call</a>}
+            {f.email.trim() && <a href={"mailto:" + f.email.trim()} style={{ ...TD.mini, flex: 1, textAlign: "center" }}>✉️ Email</a>}
+          </div>
+        )}
+        <div style={TD.label}>What's included</div>
+        <textarea value={f.includes} onChange={e => set("includes", e.target.value)} rows={2} maxLength={500} placeholder="e.g. Outside walls and woodwork, two coats" style={{ ...TD.inp, resize: "vertical", lineHeight: 1.45 }}/>
+        <div style={TD.label}>Notes</div>
+        <textarea value={f.notes} onChange={e => set("notes", e.target.value)} rows={2} maxLength={500} placeholder="Deposit, start date, guarantee…" style={{ ...TD.inp, resize: "vertical", lineHeight: 1.45 }}/>
+
+        {/* The one you're going with, and the Budget */}
+        <button onClick={() => { haptic(); set("chosen", !f.chosen); }} style={{ width: "100%", display: "flex", alignItems: "center", gap: 10, marginTop: 14, background: f.chosen ? "rgba(0,200,140,0.1)" : "#0f131d", border: "1px solid " + (f.chosen ? "#1a6a4a" : "#2a3050"), borderRadius: 10, padding: "12px", cursor: "pointer", fontFamily: "inherit", textAlign: "left" }}>
+          <span style={{ width: 22, height: 22, boxSizing: "border-box", borderRadius: 6, border: "2px solid " + (f.chosen ? "#00c88c" : "#3d5170"), background: f.chosen ? "#00c88c" : "transparent", color: "#0d0f14", fontSize: 13, fontWeight: 900, display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0 }}>{f.chosen ? "✓" : ""}</span>
+          <span style={{ fontSize: 14.5, fontWeight: 700, color: f.chosen ? "#00c88c" : "#e8eaf0" }}>We're going with this one</span>
+        </button>
+        {f.chosen && bill && (
+          <div style={{ ...TD.small, fontSize: 13, marginTop: 8 }}>✓ In the Budget: {fmt(bill.total)} in {MONTHS[((bill.months || [1])[0] || 1) - 1]} {bill.year || ""}. Change it in the Budget.</div>
+        )}
+        {f.chosen && !bill && price > 0 && onAddBill && (
+          <div style={{ ...TD.card, background: "#0f131d", marginTop: 8, marginBottom: 0 }}>
+            <button onClick={() => { haptic(); setBud(b => ({ ...b, on: !b.on })); }} style={{ width: "100%", display: "flex", alignItems: "center", gap: 10, background: "none", border: "none", padding: 0, cursor: "pointer", fontFamily: "inherit", textAlign: "left" }}>
+              <span style={{ width: 22, height: 22, boxSizing: "border-box", borderRadius: 6, border: "2px solid " + (bud.on ? CAL_COLOR : "#3d5170"), background: bud.on ? CAL_COLOR : "transparent", color: "#0d0f14", fontSize: 13, fontWeight: 900, display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0 }}>{bud.on ? "✓" : ""}</span>
+              <span style={{ fontSize: 14.5, fontWeight: 700, color: "#e8eaf0" }}>Put {fmt(price)} in the Budget</span>
+            </button>
+            {bud.on && (
+              <>
+                <div style={TD.label}>The month it's paid</div>
+                <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+                  {months.map(m => <button key={m.key} onClick={() => { haptic(); setBud(b => ({ ...b, key: m.key })); }} style={{ ...tdChip(bud.key === m.key), padding: "7px 9px" }}>{m.label}</button>)}
+                </div>
+                <div style={TD.label}>Who pays</div>
+                <div style={{ display: "flex", gap: 6 }}>
+                  <button onClick={() => { haptic(); setBud(b => ({ ...b, scope: "shared" })); }} style={{ ...tdChip(bud.scope === "shared"), flex: 1 }}>Shared</button>
+                  <button onClick={() => { haptic(); setBud(b => ({ ...b, scope: "personal" })); }} style={{ ...tdChip(bud.scope === "personal"), flex: 1 }}>Just me</button>
+                </div>
+                <div style={{ ...TD.small, fontSize: 12.5, marginTop: 6 }}>It goes in as a one-off when you save{bud.scope === "shared" ? ", split half and half (change the split in the Budget)" : ""}.</div>
+              </>
+            )}
+          </div>
+        )}
+
+        {err && <div style={TD.err}>{err}</div>}
+        <button onClick={saveQuote} disabled={!!busy || reading} style={{ ...TD.btn, width: "100%", marginTop: 14, opacity: busy === "save" || reading ? 0.6 : 1 }}>{busy === "save" ? "Saving…" : quote ? "Save" : "Save the quote"}</button>
+        {quote && <button onClick={deleteQuote} disabled={!!busy || reading} style={{ ...TD.mini, width: "100%", marginTop: 8, padding: "11px", color: "#ff6b8a" }}>{busy === "del" ? "Deleting…" : sure ? "Delete this quote? Tap again" : "Delete this quote"}</button>}
+      </div>
+    </>
+  );
+}
+
 // ── Calendar settings (v1.40.0): Diag → Calendar, Glyn's only ─────────────────
 // The Google app's keys, Connect and Disconnect (two-step), and which calendars the page shows.
 function CalSettings({ mfa, onEnterCode, returned, onReturnTaken, onChanged }) {
@@ -8840,6 +9896,11 @@ export default function App() {
   // and when the calendar's settings change.
   // Both phones (v1.41.0): Hollie's gets what Glyn shows, to look at only.
   const calHome=useCalHome(user,roleKnown,policyTick*4+calTick*2+(tab==="Home"?1:0));
+  // To-do (v1.42.0, both phones): the list for the Calendar page's To-do half and Home's Calendar tile,
+  // read again on pull to refresh and live from the other phone. Which half the page opens on is kept here.
+  const todo=useTodoData(user,policyTick);
+  const [calView,setCalView]=useState(()=>{try{return localStorage.getItem(SK.calTab)==="todo"?"todo":"cal";}catch(e){return "cal";}});
+  const pickCalView=v=>{haptic();setCalView(v);try{localStorage.setItem(SK.calTab,v);}catch(e){}};
   // Opens Diag with the Car or Calendar section open, scrolled to it.
   const openSettings=useCallback(which=>{
     if(which==="car")setShowDiagCar(true);else setShowDiagCal(true);
@@ -9128,6 +10189,7 @@ export default function App() {
       accumulated, tierOverride,
       settlements, gifts, scheduledBills,
       billTags, glynBillTags, movePlan,
+      todo: todo.state === "ready" ? todo.data : undefined,   // jobs, ticks and quotes (not the quotes' files)
       exportedAt: new Date().toISOString(),
       version: APP_VERSION,
     };
@@ -9186,6 +10248,29 @@ export default function App() {
       for (const x of scenarios) if (!keep.has(x.name)) await db.deleteScenario(x.id);
       setScenarios(arr);
     } catch (e) { console.error("Scenarios restore failed:", e); }
+  };
+  // To-do (v1.42.0): the backup's jobs, ticks and quotes, and nothing else. Quote files aren't in backups.
+  const restoreTodo = async (t) => {
+    if (!user || !t || !Array.isArray(t.jobs)) return;
+    try {
+      const pickRow = (r, keys) => Object.fromEntries(keys.filter(k => r[k] !== undefined).map(k => [k, r[k]]));
+      const jobs = t.jobs.filter(j => j && j.id && j.title).map(j => pickRow(j, ["id", "title", "kind", "every_days", "due_on", "notes", "created_by", "created_at", "updated_at"]));
+      const keepJ = new Set(jobs.map(j => j.id));
+      const ticks = (Array.isArray(t.ticks) ? t.ticks : []).filter(x => x && x.id && keepJ.has(x.job_id) && x.done_on).map(x => pickRow(x, ["id", "job_id", "done_on", "done_by", "created_at"]));
+      const quotes = (Array.isArray(t.quotes) ? t.quotes : []).filter(q => q && q.id && keepJ.has(q.job_id)).map(q => pickRow(q, ["id", "job_id", "company", "price", "quoted_on", "valid_until", "phone", "email", "includes", "notes", "docs", "chosen", "bill_id", "created_by", "created_at", "updated_at"]));
+      const keepT = new Set(ticks.map(x => x.id)), keepQ = new Set(quotes.map(q => q.id));
+      const cur = todo.data;
+      if (jobs.length) { const { error } = await supabase.from("todo_jobs").upsert(jobs, { onConflict: "id" }); if (error) throw error; }
+      const dropT = cur.ticks.filter(x => !keepT.has(x.id)).map(x => x.id);   // first, so a day ticked since can't clash
+      if (dropT.length) await supabase.from("todo_ticks").delete().in("id", dropT);
+      if (ticks.length) { const { error } = await supabase.from("todo_ticks").upsert(ticks, { onConflict: "id" }); if (error) throw error; }
+      const dropQ = cur.quotes.filter(q => !keepQ.has(q.id)).map(q => q.id);
+      if (dropQ.length) await supabase.from("todo_quotes").delete().in("id", dropQ);
+      if (quotes.length) { const { error } = await supabase.from("todo_quotes").upsert(quotes, { onConflict: "id" }); if (error) throw error; }
+      const dropJ = cur.jobs.filter(j => !keepJ.has(j.id)).map(j => j.id);
+      if (dropJ.length) await supabase.from("todo_jobs").delete().in("id", dropJ);
+      todo.reload();
+    } catch (e) { console.error("To-do restore failed:", e); }
   };
   const restoreScheduledBills = async (arr) => {
     if (!user || !Array.isArray(arr)) return;
@@ -9820,6 +10905,15 @@ export default function App() {
   };
   const schedShares=(sb)=>billShares({total:Number(sb.total)||0,splitMode:sb.split_mode,splitValue:sb.split_value});
   const myId=user?user.id:null;
+  // A quote from To-do into the Budget (v1.42.0): a one-off in the month picked, shared (half and half)
+  // or just this phone's person. Gives back the new payment's id, which the quote keeps.
+  const addTodoBill=({name,total,scope,month,year})=>{
+    if(!user)return null;
+    const row={id:Date.now(),name,total,split_mode:null,split_value:null,scope:scope==="personal"?"personal":"shared",owner:myId,freq:"once",months:[month],year};
+    setScheduledBills(prev=>[...prev,row]);
+    trackSave(db.upsertScheduledBill(row));
+    return row.id;
+  };
   const activeSchedShared=scheduledBills.filter(b=>b.scope==="shared"&&schedActive(b));
   const activeSchedPersonal=scheduledBills.filter(b=>b.scope==="personal"&&b.owner===myId&&schedActive(b));
   // Same figures as the Budget tab's current month: variable bills use this month's
@@ -10735,6 +11829,7 @@ export default function App() {
     if(d.settlements)await restoreSettlements(d.settlements);
     if(d.gifts)await restoreGifts(d.gifts);
     if(d.scheduledBills)await restoreScheduledBills(d.scheduledBills);
+    if(d.todo)await restoreTodo(d.todo);
     restoreCats(d);
     if(d.calcInputs){const c=applyPeriodRollover(d.calcInputs);setCi(c);if(user)trackSave(db.saveAppSettings(user.id,{calc_inputs:c}));}
     if(d.notes)updNotes(d.notes);
@@ -11430,15 +12525,22 @@ const calcTimesheetTotals = days => {
     return next.g.name + "'s birthday " + (next.b.days === 0 ? "today" : next.b.days === 1 ? "tomorrow" : next.b.next.toLocaleDateString("en-GB", { day: "numeric", month: "short" }));
   })();
   const movePrice = movePlan && movePlan.mc ? Number(movePlan.mc.newPrice) || 0 : 0;
+  // Calendar's tile (v1.42.0): the calendar's next thing, then the To-do list's line under it. Hollie's
+  // shows even when Glyn's calendar isn't connected, for To-do (just its line then).
+  const todoSecs = todoSections(todo.data, todayIso);
+  const todoDue = todoSecs.due.length;   // on the Calendar page's To-do tab too
+  const todoLine = todoTileLine(todo.data, todayIso, todoSecs);
+  const calLineShown = isOwner || !!(calHome && calHome.linked);
   const sectionTiles = (isOwner ? SECTION_TABS : PARTNER_SECTION_TABS).filter(t => t === "Spotify" ? isOwner && roleKnown
-    : t === "Calendar" ? roleKnown && (isOwner || !!(calHome && calHome.linked)) : true).map(t => ({ t,
+    : t === "Calendar" ? roleKnown : true).map(t => ({ t,
     sub: t === "Policies" ? (policyNext ? "Next due " + policyDayNear(policyNext.end_date, todayIso) : "Your policies and deals")
       : t === "Energy" ? (energyPounds != null ? "Heading for £" + Math.round(energyPounds).toLocaleString("en-GB") + " this month" : "Electricity and gas")
       : t === "Gifts" ? giftLine
       : t === "Spotify" ? spotifyTileLine(spotifyHome)
       : t === "Car" ? carTileLine(carHome, isOwner && roleKnown)
-      : t === "Calendar" ? calTileLine(calHome, nowTick)
-      : movePrice > 0 ? "£" + Math.round(movePrice / 1000) + "k house plan" : "Plan the move" }));
+      : t === "Calendar" ? (calLineShown ? calTileLine(calHome, nowTick) : null)
+      : movePrice > 0 ? "£" + Math.round(movePrice / 1000) + "k house plan" : "Plan the move",
+    ...(t === "Calendar" ? { sub2: todoLine.text, sub2Color: todoLine.tone } : {}) }));
   // Spotify (Glyn only): signed out after 6 months, or that coming up in the next fortnight (✕ hides it for this sign-in).
   const spotifyAlert = (() => {
     if (!isOwner || !roleKnown || !spotifyHome || !spotifyHome.linked) return null;
@@ -11534,6 +12636,22 @@ const calcTimesheetTotals = days => {
       const cal = calAgenda(calHome.events, todayIso, CAL_DAYS).slice(0, 14);
       L.push("", "Calendar, the next 2 weeks (Google Calendar): " + (cal.length ? cal.map(d => calDayWord(d.day, todayIso) + (isoDaysBetween(todayIso, d.day) > 1 ? "" : " (" + calShortDate(d.day) + ")") + ": "
         + d.items.slice(0, 6).map(x => x.t + (x.all ? "" : " at " + calTime(x.s))).join(", ")).join("; ") : "nothing on") + ".");
+    }
+    if (todo.data.jobs.length) {   // To-do (v1.42.0), both phones
+      const whoDid = id => todoWho(id, user && user.id, isOwner);
+      const item = r => {
+        const lastT = r.st.last ? r.ticks.find(t => t.done_on === r.st.last) : null;
+        return r.job.title + " (" + [r.job.kind === "regular" ? (r.st.usual ? "regular, usually " + todoEvery(r.st.usual) : "regular") : "one-off",
+          r.st.due ? "due " + r.st.due + (r.st.d < 0 ? ", " + (-r.st.d) + " days late" : "") : null,
+          r.st.last ? "last done " + r.st.last + (lastT && whoDid(lastT.done_by) ? " by " + whoDid(lastT.done_by) : "") : null,
+          r.quotes.length ? r.quotes.length + (r.quotes.length === 1 ? " quote: " : " quotes: ") + r.quotes.map(q => (q.company || "quote") + (q.price != null ? " " + gbp(q.price) : "") + (q.chosen ? " (the one chosen)" : "")).join(", ") : null,
+        ].filter(Boolean).join("; ") + ")";
+      };
+      L.push("", "To-do (shared by Glyn and Hollie, in Calendar → To-do; a regular job's next date is predicted from how often it's been done): due now: "
+        + (todoSecs.due.length ? todoSecs.due.slice(0, 12).map(item).join("; ") : "nothing") + ".");
+      if (todoSecs.later.length) L.push("Coming up: " + todoSecs.later.slice(0, 12).map(item).join("; ") + ".");
+      if (todoSecs.none.length) L.push("No date yet: " + todoSecs.none.slice(0, 12).map(item).join("; ") + ".");
+      if (todoSecs.done.length) L.push("Done one-off jobs, latest first: " + todoSecs.done.slice(0, 5).map(r => r.job.title + " (" + r.st.last + ")").join("; ") + ".");
     }
     if (gifts.length) L.push("Gifts: " + gifts.length + " people on the list; " + gifts.filter(g => g.christmas_year === giftYear).length + " ticked for Christmas " + giftYear
       + "; " + gbp(gifts.reduce((a, g) => a + giftSpent(g, giftYear), 0)) + " spent this year.");
@@ -14145,9 +15263,12 @@ const calcTimesheetTotals = days => {
           <CarPage isOwner={isOwner&&roleKnown} reloadTick={policyTick} onSettings={()=>openSettings("car")}/>
         )}
 
-        {tab==="Calendar"&&roleKnown&&(
-          <CalendarPage reloadTick={policyTick} viewer={!isOwner} myId={user&&user.id} onSettings={isOwner?()=>openSettings("cal"):null}/>
-        )}
+        {tab==="Calendar"&&roleKnown&&(<>
+          <CalTabs view={calView} onPick={pickCalView} due={todoDue}/>
+          {calView==="todo"
+            ?<TodoPage todo={todo} myId={user&&user.id} isOwner={isOwner} schedBills={scheduledBills} onAddBill={addTodoBill} onToast={showUndoToast}/>
+            :<CalendarPage reloadTick={policyTick} viewer={!isOwner} myId={user&&user.id} onSettings={isOwner?()=>openSettings("cal"):null}/>}
+        </>)}
 
         {tab==="Spotify"&&isOwner&&roleKnown&&(
           <SpotifyPage user={user} mfa={mfa} reloadTick={policyTick} returned={spotifyNote} onReturnTaken={takeSpotifyNote}
