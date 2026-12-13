@@ -1057,7 +1057,7 @@ function parseTierOverride(v) {
   if (typeof v === "object" && Number.isInteger(v.tierIdx)) return v.period === getCurrentPayPeriodKey() ? v.tierIdx : null;
   return null;
 }
-const APP_VERSION = "1.46.3";
+const APP_VERSION = "1.47.0";
 // What's new: after an update, a note of what's changed shows once on each phone (every version
 // since it was last opened; not on a new install), and again from Diag → App & Status.
 // Add an entry, newest first, with every update you'd notice. Each point is {b: bold start, t: the rest}.
@@ -1066,6 +1066,12 @@ const newsFor = (notes, isOwner) => notes
   .map(n => ({ ...n, items: n.items.filter(it => (!it.owner || isOwner) && (!it.partner || !isOwner)) }))
   .filter(n => n.items.length);
 const WHATS_NEW = [
+  { v: "1.47.0", date: "13 Dec 2026", items: [
+    { b: "Drives", t: " — the Car page lists each drive with its miles and roughly what it cost in fuel, plus this week's total. The car now sends updates within minutes of a drive." },
+    { b: "Fill-ups", t: " — each one in the Car pot's list shows the jump on the fuel gauge, matched to the pot's payment by when it happened." },
+    { b: "Colours", t: " — the fuel goes from red when it's nearly empty to green when it's full, and the Car page only uses amber or red when something needs a look." },
+    { b: "Lock status gone", t: " — the car's own locked or unlocked reading wasn't reliable, so it's off the Car page and Home. Anything left open still shows." },
+  ] },
   { v: "1.46.3", date: "13 Dec 2026", items: [
     { b: "Behind the scenes", t: " — if Vaulted ever stops with an error, it now notes what went wrong, so it can be fixed without a screenshot." },
   ] },
@@ -6917,7 +6923,7 @@ const CAR_FUEL_LOW = 15;              // Home warns at or under this %…
 const CAR_RANGE_LOW_MI = 50;          // …or this many miles of range
 const CAR_TYRE_LOW_PSI = 28;
 const CAR_OIL_LOW = 15;
-const CAR_UNLOCKED_MIN = 10;          // a parked car unlocked this long counts as left unlocked
+const CAR_FILL_SLACK_MS = 15 * 60000; // a Car pot payment this close either side of a gauge rise is that fill-up (v1.47.0)
 const CAR_MOT_DAYS = 30, CAR_TAX_DAYS = 14;
 const CAR_DIAG = {
   abs: "ABS", activesafety: "Safety systems", airbag: "Airbag", brakefluid: "Brake fluid", driverassistance: "Driver assistance",
@@ -7036,6 +7042,55 @@ function carWarnings(l) {
   if (Number(l.dtc_count) > 0 && !w.length) w.push("Fault code");
   return w;
 }
+// A level as a colour (v1.47.0): red when it's nearly empty, amber around a quarter, green from about two-thirds,
+// shading in between, so a full tank reads green.
+function carLevelColour(pct) {
+  const p = Math.max(0, Math.min(100, Number(pct) || 0));
+  const stops = [[0, [255, 107, 138]], [15, [255, 107, 138]], [30, [255, 184, 74]], [65, [0, 200, 140]], [100, [0, 200, 140]]];
+  for (let i = 1; i < stops.length; i++) {
+    const [p1, c1] = stops[i], [p0, c0] = stops[i - 1];
+    if (p <= p1) { const f = p1 === p0 ? 1 : (p - p0) / (p1 - p0); return "rgb(" + c0.map((v, k) => Math.round(v + (c1[k] - v) * f)).join(",") + ")"; }
+  }
+  return "rgb(0,200,140)";
+}
+// Monday 00:00 of this week, local time.
+function carWeekStart(now = Date.now()) {
+  const d = new Date(now);
+  return new Date(d.getFullYear(), d.getMonth(), d.getDate() - ((d.getDay() + 6) % 7)).getTime();
+}
+const carDayTime = t => new Date(t).toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short" }) + ", " + new Date(t).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
+// Drives (v1.47.0): each rise in the mileage between two readings, newest first: {from, to (ms), km, lat, lng,
+// home}. With live updates (the Smartcar webhook, from 13 Dec 2026) the car reports after each drive, so a
+// drive's start is its report before; before that it reported about once a day, so one "drive" can be a day's
+// driving. A reading that goes backwards is a glitch and is skipped. Rows: car_history's [epoch s, km, fuel %,
+// litres, lat, lng, at home]; the place only comes with Smartcar's location permission.
+function carTrips(rows, { minKm = 0.3 } = {}) {
+  const pts = (Array.isArray(rows) ? rows : [])
+    .map(r => ({ t: Number(r[0]) * 1000, km: r[1] == null ? null : Number(r[1]), lat: r[4] == null ? null : Number(r[4]), lng: r[5] == null ? null : Number(r[5]), home: r[6] == null ? null : r[6] === true }))
+    .filter(x => Number.isFinite(x.t) && x.t > 0 && x.km != null && Number.isFinite(x.km)).sort((a, b) => a.t - b.t);
+  const out = [];
+  let prev = null;
+  for (const x of pts) {
+    if (prev && x.km - prev.km >= minKm) out.push({ from: prev.t, to: x.t, km: x.km - prev.km, lat: x.lat, lng: x.lng, home: x.home });
+    if (!prev || x.km >= prev.km) prev = x;
+  }
+  return out.reverse();
+}
+// Each Car pot fill-up's jump on the fuel gauge (v1.47.0): the rise between two readings either side of the
+// payment (with CAR_FILL_SLACK_MS to spare), each rise used once. {[fill t]: {from, to}} in %.
+function carFillGauge(rows, fills) {
+  const pts = (Array.isArray(rows) ? rows : []).map(r => ({ t: Number(r[0]) * 1000, pct: r[2] == null ? null : Number(r[2]) }))
+    .filter(x => Number.isFinite(x.t) && x.t > 0 && x.pct != null && Number.isFinite(x.pct)).sort((a, b) => a.t - b.t);
+  const out = {}, used = new Set();
+  for (const f of (Array.isArray(fills) ? fills : [])) {
+    for (let i = 1; i < pts.length; i++) {
+      const a = pts[i - 1], b = pts[i];
+      if (used.has(i) || b.pct - a.pct < 5) continue;
+      if (f.t > a.t - CAR_FILL_SLACK_MS && f.t <= b.t + CAR_FILL_SLACK_MS) { out[f.t] = { from: a.pct, to: b.pct }; used.add(i); break; }
+    }
+  }
+  return out;
+}
 // The readings (car_history: [epoch s, km, fuel %, litres]) worked into miles each month, the last 30 days
 // (miles, litres used, fill-ups) and this year, real MPG and the yearly pace. Litres come from the car,
 // else from the fuel % and the tank size (as set, else worked out from litres ÷ %).
@@ -7077,8 +7132,9 @@ function carStats(rows, { now = Date.now(), tank = null, fills = null, fillsFrom
     return { used: Math.max(0, used), added, fills };
   };
   // The Car pot's fill-ups in a window (v1.39.0), when its history covers the window and there's a price.
-  // A fill-up the gauge shows (a rise of more than 3 litres) with no pot payment in the day before was paid
-  // some other way, so it counts at the price.
+  // A fill-up the gauge shows (a rise of more than 3 litres) is the pot's when the pot paid between the reading
+  // before the rise and the one that shows it (v1.47.0, each payment once; with live updates that's the minutes
+  // around the pump). One with no pot payment then was paid some other way, so it counts at the price.
   const potFills = (Array.isArray(fills) ? fills : []).filter(x => x && Number.isFinite(x.t) && x.litres > 0 && x.pounds > 0).sort((a, b) => a.t - b.t);
   const levelAt = t => { let v = null; for (const p of pts) { if (p.t > t) break; const x = litresOf(p); if (x != null) v = x; } return v; };
   const potWindow = (from, to) => {
@@ -7088,13 +7144,19 @@ function carStats(rows, { now = Date.now(), tank = null, fills = null, fillsFrom
     const end = levelAt(to);
     if (end == null) return null;
     const bought = potFills.filter(x => x.t > from && x.t <= to);
-    let prev = null, extraL = 0, extraN = 0;
+    const usedFills = new Set();
+    const paidByPot = (a, b) => {
+      const i = potFills.findIndex((x, k) => !usedFills.has(k) && x.t > a - CAR_FILL_SLACK_MS && x.t <= b + CAR_FILL_SLACK_MS);
+      if (i >= 0) usedFills.add(i);
+      return i >= 0;
+    };
+    let prev = null, prevT = null, extraL = 0, extraN = 0;
     for (const p of pts) {
       if (p.t > to) break;
       const v = litresOf(p);
       if (v == null) continue;
-      if (prev != null && p.t > from && v - prev > 3 && !potFills.some(x => x.t <= p.t && x.t > p.t - DAY_MS)) { extraL += v - prev; extraN++; }
-      prev = v;
+      if (prev != null && p.t > from && v - prev > 3 && !paidByPot(prevT, p.t)) { extraL += v - prev; extraN++; }
+      prev = v; prevT = p.t;
     }
     const boughtL = bought.reduce((a, x) => a + x.litres, 0);
     const paid = bought.reduce((a, x) => a + x.pounds, 0);
@@ -7258,14 +7320,13 @@ function carAlerts(h, { now = Date.now(), today = localISO(), isOwner = false, p
   const out = [];
   if (!h) return out;
   const l = h.latest || null;
-  const at = Date.parse(h.latest_at || "") || 0;
   if (h.linked && h.status === "reauth" && isOwner) out.push({ key: "reauth:" + (h.last_poll_at || ""), level: "out", title: "The car's disconnected", text: "Smartcar has lost access to it. Tap to connect it again." });
   if (h.linked && h.status === "ok" && l) {
+    // Anything left open. Not the lock (v1.47.0): Kia's own locked flag said unlocked when the doors were locked.
     const open = carOpenBits(l);
-    const unlocked = l.locked === false && now - at >= CAR_UNLOCKED_MIN * 60000;
-    if (unlocked || open.length) out.push({
-      key: "lock:" + (h.latest_at || ""), level: "out",
-      title: unlocked ? (open.length ? "The car might be unlocked, and " + open[0] + " open" : "The car might be unlocked") : carCap(open[0]) + " might be open",
+    if (open.length) out.push({
+      key: "open:" + (h.latest_at || ""), level: "out",
+      title: carCap(open[0]) + " might be open",
       text: "That's how it was when it last reported in, " + playedWhen(h.latest_at, new Date(now)) + ". Tap to see it.",
     });
     const mi = carMi(l.range_km);
@@ -7305,6 +7366,7 @@ function CarPage({ isOwner, reloadTick, onSettings }) {
   const [checking, setChecking] = useState(false);   // asking Smartcar and DVLA for anything newer
   const [showMore, setShowMore] = useState(false);   // the costs' working
   const [fillsOpen, setFillsOpen] = useState(false); // the Car pot's fill-ups, closed until tapped (v1.39.1)
+  const [tripsOpen, setTripsOpen] = useState(false); // every drive, not just the last 5 (v1.47.0)
   const retries = useRef(0);
   const today = localISO();
 
@@ -7360,7 +7422,7 @@ function CarPage({ isOwner, reloadTick, onSettings }) {
   const hdr = { fontSize: 11.5, color: SUBTEXT, fontWeight: 700, letterSpacing: 1, textTransform: "uppercase", marginBottom: 6 };
   const small = { fontSize: 13, color: SUBTEXT, lineHeight: 1.5 };
   const bigBtn = { background: "#1a3a5a", border: "1px solid #2a5a8a", borderRadius: 10, color: "#8ec5ff", fontSize: 15, fontWeight: 700, padding: "13px", cursor: "pointer", fontFamily: "inherit" };
-  const carBtn = { ...bigBtn, background: CAR_TINT, border: "1px solid rgba(255,140,74,0.5)", color: CAR_COLOR };
+  const carBtn = bigBtn;   // v1.47.0: orange is only the Car section's own colour now
   const linkBtn = { background: "transparent", border: "none", color: "#8ec5ff", fontSize: 13.5, fontWeight: 700, padding: "10px 0 2px", cursor: "pointer", fontFamily: "inherit", textAlign: "left" };
   const rowS = { display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, padding: "8px 0", borderBottom: "1px solid #1a1f2e", fontSize: 14.5 };
 
@@ -7404,6 +7466,13 @@ function CarPage({ isOwner, reloadTick, onSettings }) {
   const hasHealth = !!(l && ((l.tyres && l.tyres.length) || l.oil_pct != null || l.lv_pct != null || l.lv_status || warns.length || hasDiag));
   const mapsUrl = l && l.lat != null && l.lng != null ? "https://www.google.com/maps/search/?api=1&query=" + l.lat + "," + l.lng : null;
   const sinceText = w => (!w ? "" : w.days >= 29.5 ? "Last 30 days" : "Since " + new Date(w.since).toLocaleDateString("en-GB", { day: "numeric", month: "short" }));
+  // v1.47.0: colours that mean something (the fuel shades red → amber → green), drives, and each fill-up's gauge.
+  const fuelCol = l && l.fuel_pct != null ? carLevelColour(l.fuel_pct) : fuelLow ? "#ffb84a" : "#e8eaf0";
+  const trips = carTrips(hist || []);
+  const wkStart = carWeekStart();
+  const tripWeek = trips.filter(t => t.to >= wkStart).reduce((a, t) => ({ n: a.n + 1, km: a.km + t.km }), { n: 0, km: 0 });
+  const fuelPerMi = price && stats.mpg ? (price * CAR_L_GAL) / stats.mpg : cpm.fuel != null && cpm.mi > 0 ? cpm.fuel / cpm.mi : null;
+  const fillGauge = pv ? carFillGauge(hist || [], pv.fills) : {};
   const problem = linked && !reauth ? st.problem || h.problem || null : null;
 
   return (
@@ -7443,10 +7512,10 @@ function CarPage({ isOwner, reloadTick, onSettings }) {
         <div style={card}>
           <div style={hdr}>Fuel</div>
           <div style={{ display: "flex", alignItems: "flex-end", justifyContent: "space-between", gap: 10 }}>
-            <div style={{ fontSize: 30, fontWeight: 800, color: fuelLow ? "#ffb84a" : "#e8eaf0", lineHeight: 1.15 }}>{l.fuel_pct != null ? Math.round(l.fuel_pct) + "%" : l.fuel_l.toFixed(1) + " L"}</div>
-            {l.range_km != null && <div style={{ textAlign: "right" }}><div style={{ fontSize: 20, fontWeight: 800, color: fuelLow ? "#ffb84a" : "#e8eaf0", lineHeight: 1.3 }}>{Math.round(carMi(l.range_km)).toLocaleString("en-GB")} mi</div><div style={{ fontSize: 12.5, color: SUBTEXT }}>of range</div></div>}
+            <div style={{ fontSize: 30, fontWeight: 800, color: fuelCol, lineHeight: 1.15 }}>{l.fuel_pct != null ? Math.round(l.fuel_pct) + "%" : l.fuel_l.toFixed(1) + " L"}</div>
+            {l.range_km != null && <div style={{ textAlign: "right" }}><div style={{ fontSize: 20, fontWeight: 800, color: fuelCol, lineHeight: 1.3 }}>{Math.round(carMi(l.range_km)).toLocaleString("en-GB")} mi</div><div style={{ fontSize: 12.5, color: SUBTEXT }}>of range</div></div>}
           </div>
-          {l.fuel_pct != null && <div style={{ height: 10, background: "#1e2535", borderRadius: 5, overflow: "hidden", marginTop: 8 }}><div style={{ height: "100%", width: Math.max(2, Math.round(l.fuel_pct)) + "%", background: fuelLow ? "#ffb84a" : CAR_COLOR, borderRadius: 5 }}/></div>}
+          {l.fuel_pct != null && <div style={{ height: 10, background: "#1e2535", borderRadius: 5, overflow: "hidden", marginTop: 8 }}><div style={{ height: "100%", width: Math.max(2, Math.round(l.fuel_pct)) + "%", background: fuelCol, borderRadius: 5 }}/></div>}
           {fuelLeft != null && <div style={{ ...small, marginTop: 8 }}>{Math.round(fuelLeft) + " litres in"}</div>}
           {fill != null && fill >= 1 && <div style={{ fontSize: 15, color: "#e8eaf0", marginTop: 6 }}>About <b>{fmt(fill)}</b> to fill up at {carPence(price)} a litre</div>}
           {!stats.tankL && isOwner && <button onClick={settings} style={linkBtn}>Set the tank size to see the litres and the cost to fill up</button>}
@@ -7468,7 +7537,7 @@ function CarPage({ isOwner, reloadTick, onSettings }) {
             </div>
           </div>
           {pv.topup && pv.topup.amount > 0 && <div style={{ height: 10, background: "#1e2535", borderRadius: 5, overflow: "hidden", marginTop: 8 }} aria-label={"Fuel this month against the " + carPounds(pv.topup.amount) + " that goes in"}>
-            <div style={{ height: "100%", width: Math.max(2, Math.min(100, Math.round(pv.month.fuel / pv.topup.amount * 100))) + "%", background: pv.month.fuel > pv.topup.amount ? "#ffb84a" : CAR_COLOR, borderRadius: 5 }}/>
+            <div style={{ height: "100%", width: Math.max(2, Math.min(100, Math.round(pv.month.fuel / pv.topup.amount * 100))) + "%", background: pv.month.fuel > pv.topup.amount ? "#ff6b8a" : pv.month.fuel > pv.topup.amount * 0.9 ? "#ffb84a" : "#00c88c", borderRadius: 5 }}/>
           </div>}
           <div style={{ ...small, marginTop: 8 }}>{[potLeft ? carCap(potLeft) + " left" : null, pv.topup ? carPounds(pv.topup.amount) + " goes in on " + carShortDay(pv.topup.next) : null].filter(Boolean).join(" · ")}</div>
           {potWarn && <div style={{ fontSize: 13, color: "#ffb84a", marginTop: 4, lineHeight: 1.5 }}>{potWarn}</div>}
@@ -7480,7 +7549,7 @@ function CarPage({ isOwner, reloadTick, onSettings }) {
             ))}
             {pv.avg != null && <div style={{ ...rowS, borderBottom: "none" }}>
               <span style={{ color: "#e8eaf0", fontWeight: 700 }}>Average</span>
-              <b style={{ color: pv.topup && pv.avg > pv.topup.amount + 0.5 ? "#ffb84a" : CAR_COLOR }}>{carPounds(Math.round(pv.avg))} a month</b>
+              <b style={{ color: pv.topup && pv.avg > pv.topup.amount + 0.5 ? "#ffb84a" : "#e8eaf0" }}>{carPounds(Math.round(pv.avg))} a month</b>
             </div>}
           </>}
           {/* Every fill-up, closed until tapped (v1.39.1) */}
@@ -7493,7 +7562,7 @@ function CarPage({ isOwner, reloadTick, onSettings }) {
               <div key={f.t + ":" + i} style={{ ...rowS, alignItems: "flex-start", borderBottom: i === arr.length - 1 ? "none" : rowS.borderBottom }}>
                 <span style={{ minWidth: 0 }}>
                   <span style={{ display: "block", fontSize: 14.5, fontWeight: 700, color: "#e8eaf0" }}>{f.station}{f.town ? <span style={{ fontWeight: 600, color: SUBTEXT }}>{", " + f.town}</span> : null}</span>
-                  <span style={{ display: "block", fontSize: 12.5, color: SUBTEXT }}>{[new Date(f.t).toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short" }), f.litres ? "about " + Math.round(f.litres) + " litres" : null, f.pending ? "amount not final yet" : null].filter(Boolean).join(" · ")}</span>
+                  <span style={{ display: "block", fontSize: 12.5, color: SUBTEXT }}>{[new Date(f.t).toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short" }), f.litres ? "about " + Math.round(f.litres) + " litres" : null, fillGauge[f.t] ? "fuel " + Math.round(fillGauge[f.t].from) + "% → " + Math.round(fillGauge[f.t].to) + "%" : null, f.pending ? "amount not final yet" : null].filter(Boolean).join(" · ")}</span>
                 </span>
                 <b style={{ color: "#e8eaf0", flexShrink: 0 }}>{fmt(f.pounds)}</b>
               </div>
@@ -7518,7 +7587,7 @@ function CarPage({ isOwner, reloadTick, onSettings }) {
           {shownMonths.length > 1 && <>
             <div style={{ display: "flex", alignItems: "flex-end", gap: 4, height: 84, marginTop: 12 }} aria-label="Miles each month">
               {shownMonths.map(m => (
-                <div key={m.key} title={m.label + ": " + (m.km != null ? Math.round(carMi(m.km)) + " miles" : "no readings")} style={{ flex: 1, minWidth: 0, height: m.km ? Math.max(3, Math.round(m.km / maxMonth * 84)) : 2, borderRadius: 3, background: m.km ? (m.current ? CAR_COLOR : "rgba(255,140,74,0.5)") : "#1e2535" }}/>
+                <div key={m.key} title={m.label + ": " + (m.km != null ? Math.round(carMi(m.km)) + " miles" : "no readings")} style={{ flex: 1, minWidth: 0, height: m.km ? Math.max(3, Math.round(m.km / maxMonth * 84)) : 2, borderRadius: 3, background: m.km ? (m.current ? "#4a9eff" : "rgba(74,158,255,0.45)") : "#1e2535" }}/>
               ))}
             </div>
             <div style={{ display: "flex", gap: 4, marginTop: 4 }}>
@@ -7528,6 +7597,35 @@ function CarPage({ isOwner, reloadTick, onSettings }) {
           {lastMonth && lastMonth.km != null && <div style={rowS}><span style={{ color: SUBTEXT }}>{energyMonthName(lastMonth.key + "-01")}</span><b style={{ color: "#e8eaf0" }}>{Math.round(carMi(lastMonth.km)).toLocaleString("en-GB")} mi</b></div>}
           {stats.year && stats.yearFromStart && <div style={rowS}><span style={{ color: SUBTEXT }}>This year so far</span><b style={{ color: "#e8eaf0" }}>{Math.round(carMi(stats.year.km)).toLocaleString("en-GB")} mi</b></div>}
           {stats.perYearMi != null && <div style={{ ...rowS, borderBottom: "none" }}><span style={{ color: SUBTEXT }}>On course for</span><b style={{ color: "#e8eaf0" }}>about {(Math.round(stats.perYearMi / 100) * 100).toLocaleString("en-GB")} mi a year</b></div>}
+        </div>
+      )}
+
+      {/* ── Drives (v1.47.0): each rise in the mileage, newest first, with roughly what it cost in fuel ── */}
+      {trips.length > 0 && (
+        <div style={card}>
+          <div style={hdr}>Drives</div>
+          {tripWeek.n > 0 ? <div style={{ fontSize: 15, color: "#e8eaf0", lineHeight: 1.5, marginBottom: 2 }}>This week: <b>{tripWeek.n === 1 ? "1 drive" : tripWeek.n + " drives"}</b> · <b>{Math.round(carMi(tripWeek.km)).toLocaleString("en-GB")} mi</b>{fuelPerMi != null ? <> · about <b>{fmt(carMi(tripWeek.km) * fuelPerMi)}</b> in fuel</> : null}</div>
+            : <div style={{ ...small, marginBottom: 2 }}>No drives yet this week.</div>}
+          {(tripsOpen ? trips.slice(0, 50) : trips.slice(0, 5)).map((t, i, arr) => {
+            const mi = carMi(t.km);
+            const mins = (t.to - t.from) / 60000;
+            const span = mins <= 180 ? "about " + Math.max(1, Math.round(mins)) + " min" : "since " + carDayTime(t.from);
+            const map = t.lat != null && t.lng != null ? "https://www.google.com/maps/search/?api=1&query=" + t.lat + "," + t.lng : null;
+            return (
+              <div key={t.to} style={{ ...rowS, alignItems: "flex-start", borderBottom: i === arr.length - 1 ? "none" : rowS.borderBottom }}>
+                <span style={{ minWidth: 0 }}>
+                  <span style={{ display: "block", fontSize: 14.5, fontWeight: 700, color: "#e8eaf0" }}>{carDayTime(t.to)}</span>
+                  <span style={{ display: "block", fontSize: 12.5, color: SUBTEXT }}>{[span, t.home === true ? "ended at home" : null].filter(Boolean).join(" · ")}{map ? <> · <a href={map} target="_blank" rel="noopener noreferrer" style={{ color: "#8ec5ff" }}>where it ended</a></> : null}</span>
+                </span>
+                <span style={{ textAlign: "right", flexShrink: 0 }}>
+                  <b style={{ display: "block", color: "#e8eaf0" }}>{mi < 10 ? mi.toFixed(1) : Math.round(mi).toLocaleString("en-GB")} mi</b>
+                  {fuelPerMi != null && <span style={{ display: "block", fontSize: 12.5, color: SUBTEXT }}>{fmt(mi * fuelPerMi)} fuel</span>}
+                </span>
+              </div>
+            );
+          })}
+          {trips.length > 5 && <button onClick={() => { haptic(); setTripsOpen(v => !v); }} style={linkBtn}>{tripsOpen ? "Show fewer" : "All drives (" + Math.min(trips.length, 50) + ")"}</button>}
+          {isOwner && !trips.some(t => t.lat != null || t.home != null) && <div style={{ ...small, marginTop: 6 }}>To see where each drive ended, turn on location for your app in Smartcar's dashboard, then connect the car again.</div>}
         </div>
       )}
 
@@ -7547,20 +7645,20 @@ function CarPage({ isOwner, reloadTick, onSettings }) {
               <div key={k} style={rowS}><span style={{ color: SUBTEXT }}>{label}</span><b style={{ color: "#e8eaf0" }}>{fmt(Number(h.costs[k]))}</b></div>
             ))}
             {fuelMonth != null && <div style={rowS}><span style={{ color: SUBTEXT }}>{pv && pv.avg != null ? "Fuel (an average month)" : "Fuel (at this pace)"}</span><b style={{ color: "#e8eaf0" }}>{fmt(fuelMonth)}</b></div>}
-            <div style={{ ...rowS, borderBottom: "none" }}><span style={{ color: "#e8eaf0", fontWeight: 700 }}>A month</span><b style={{ color: CAR_COLOR }}>{fmt(cpm.fixedMonth + (fuelMonth || 0))}</b></div>
+            <div style={{ ...rowS, borderBottom: "none" }}><span style={{ color: "#e8eaf0", fontWeight: 700 }}>A month</span><b style={{ color: "#e8eaf0" }}>{fmt(cpm.fixedMonth + (fuelMonth || 0))}</b></div>
           </div>}
         </div>
       )}
 
-      {/* ── Parked: locked or not, anything open, where ── */}
-      {l && (l.locked != null || mapsUrl || open.length > 0 || l.doors || l.windows || l.boot) && (
+      {/* ── Parked: anything open, and where. Not the lock (v1.47.0): Kia's own locked flag was wrong ── */}
+      {l && (mapsUrl || open.length > 0 || l.doors || l.windows || l.boot) && (
         <div style={card}>
           <div style={hdr}>Parked</div>
           <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-            <span style={{ fontSize: 18, fontWeight: 800, color: l.locked === false ? "#ffb84a" : l.locked === true ? "#00c88c" : "#e8eaf0" }}>{l.locked === true ? "Locked" : l.locked === false ? "Unlocked" : "Lock not known"}</span>
+            {(open.length > 0 || l.doors || l.windows || l.boot) && <span style={{ fontSize: 18, fontWeight: 800, color: open.length ? "#ffb84a" : "#00c88c" }}>{open.length ? carCap(open.join(", ")) + " open" : "Everything's shut"}</span>}
             {l.at_home === true && <span style={{ fontSize: 12, fontWeight: 700, color: "#00c88c", background: "rgba(0,200,140,0.14)", borderRadius: 6, padding: "3px 8px" }}>At home</span>}
           </div>
-          {open.length > 0 && <div style={{ ...small, marginTop: 4, color: "#ffb84a" }}>{carCap(open.join(", ")) + " open"}</div>}
+          {!open.length && (l.doors || l.windows || l.boot) && <div style={{ ...small, marginTop: 2 }}>Doors, boot and windows, when it last reported in</div>}
           {mapsUrl && <a href={mapsUrl} target="_blank" rel="noopener noreferrer" style={{ ...carBtn, display: "block", textAlign: "center", textDecoration: "none", marginTop: 10 }}>Open in Maps</a>}
         </div>
       )}
@@ -14307,8 +14405,7 @@ const calcTimesheetTotals = days => {
         + [cl.odometer_km != null ? carMiText(cl.odometer_km) + " on the clock" : null,
            carHome.month_km != null ? Math.round(carMi(carHome.month_km)) + " miles this month" : null,
            cl.fuel_pct != null ? Math.round(cl.fuel_pct) + "% fuel" : null,
-           cl.range_km != null ? "about " + Math.round(carMi(cl.range_km)) + " miles of range" : null,
-           cl.locked != null ? (cl.locked ? "locked" : "unlocked") : null].filter(Boolean).join(", ") + ".");
+           cl.range_km != null ? "about " + Math.round(carMi(cl.range_km)) + " miles of range" : null].filter(Boolean).join(", ") + ".");   // not the lock (v1.47.0)
       if (cd.mot || cd.tax) L.push("Car MOT due " + (cd.mot || "not known") + "; car tax due " + (cd.tax || "not known") + ".");
     }
     const cpv = carPotView(carHome);   // the Car pot (v1.39.0)

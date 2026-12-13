@@ -166,6 +166,83 @@ const near = (a, b) => Math.abs(Number(a) - Number(b)) < 0.001;
     await page.close();
   }
 
+  console.log("G. The Car page's sums (v1.47.0)");
+  {
+    const { page } = await open(browser, seed([OCT, NOV], []), CORRECTION);
+    await waitFor(page, () => !!(window.__fns && window.__fns.carTrips));
+    const r = await page.evaluate(() => {
+      const F = window.__fns, H = 3600, t0 = 1797000000;
+      const rows = [[t0, 1000, 50, null], [t0 + H, 1000.1, 50, null], [t0 + 2 * H, 1012.5, 48, null], [t0 + 3 * H, 1012.4, 48, null], [t0 + 4 * H, 1020.4, 47, null, 51.7, -4.9, true]];
+      const trips = F.carTrips(rows);
+      const fills = [{ t: (t0 + 10 * H + 1800) * 1000 }, { t: (t0 + 10 * H + 1900) * 1000 }, { t: (t0 + 20 * H) * 1000 }];
+      const g = F.carFillGauge([[t0 + 10 * H, null, 30], [t0 + 11 * H, null, 100], [t0 + 30 * H, null, 90]], fills);
+      const now = (t0 + 12 * H) * 1000;
+      const sRows = [[t0 - 20 * 24 * H, 900, 80, null], [t0 + 10 * H, 1000, 30, null], [t0 + 11 * H, 1010, 100, null]];
+      const base = { tank: 54, price: 1.4, fillsFrom: (t0 - 40 * 24 * H) * 1000, now };
+      const inTime = F.carStats(sRows, { ...base, fills: [{ t: (t0 + 10 * H + 1800) * 1000, litres: 37, pounds: 52 }] }).last30;
+      const early = F.carStats(sRows, { ...base, fills: [{ t: (t0 + 8 * H) * 1000, litres: 37, pounds: 52 }] }).last30;
+      const shut = { linked: true, status: "ok", latest_at: new Date(now).toISOString(), latest: { locked: false, doors: [{ open: false }], windows: [{ open: false }], boot: { open: false } } };
+      const win = { ...shut, latest: { ...shut.latest, windows: [{ open: true }] } };
+      return {
+        trips: trips.map(x => [Math.round(x.km * 10) / 10, x.home, x.lat]),
+        colours: [F.carLevelColour(100), F.carLevelColour(10), F.carLevelColour(30), F.carLevelColour(50)],
+        gauge: Object.keys(g).length, gaugeFirst: g[fills[0].t] || null,
+        fillsInTime: inTime && inTime.fills, fillsEarly: early && early.fills,
+        alertsShut: F.carAlerts(shut, { now }).map(a => a.title), alertsWin: F.carAlerts(win, { now }).map(a => a.title),
+        monday: new Date(F.carWeekStart(new Date(2026, 11, 13, 7, 0).getTime())).toDateString(),
+      };
+    });
+    ok(JSON.stringify(r.trips) === JSON.stringify([[7.9, true, 51.7], [12.4, null, null]]), "drives: newest first, tiny and backwards readings skipped, place kept", r.trips);
+    ok(r.colours[0] === "rgb(0,200,140)" && r.colours[1] === "rgb(255,107,138)" && r.colours[2] === "rgb(255,184,74)", "fuel colours: full green, nearly empty red, a quarter amber", r.colours);
+    ok(r.gauge === 1 && r.gaugeFirst && r.gaugeFirst.from === 30 && r.gaugeFirst.to === 100, "a fill-up gets its gauge jump, once", r);
+    ok(r.fillsInTime === 1 && r.fillsEarly === 2, "a pot payment counts only when it's between the readings either side", [r.fillsInTime, r.fillsEarly]);
+    ok(r.alertsShut.length === 0 && r.alertsWin.length === 1 && /window might be open/i.test(r.alertsWin[0]), "Home: no lock alert, an open window still shows", r);
+    ok(r.monday === "Mon Dec 07 2026", "a week starts on Monday", r.monday);
+    await page.close();
+  }
+
+  console.log("H. The Car page itself (v1.47.0)");
+  {
+    const H = 3600, now = Math.floor(Date.now() / 1000), day = 24 * H;
+    const hist = [[now - 8 * day, 57500, 40, null], [now - 7 * day, 57508, 38, null], [now - 6 * day, 57516, 36, null], [now - 3 * day - 2 * H, 57560, 30, null],
+      [now - 3 * day - H, 57562, 100, null], [now - 2 * day, 57600, 96, null], [now - day, 57650, 94, null], [now - 1200, 57712.2, 92, null]];
+    const latest = { odometer_km: 57712.2, fuel_pct: 92, range_km: 600, lv_pct: 99, lv_status: "OK", locked: false, bonnet_open: false,
+      doors: [0, 1].flatMap(r => [0, 1].map(c => ({ r, c, open: false, locked: true }))), windows: [0, 1].flatMap(r => [0, 1].map(c => ({ r, c, open: false }))), boot: { open: false, locked: true } };
+    const carHome = { linked: true, status: "ok", make: "KIA", model: "Sportage", year: 2023, latest, latest_at: new Date((now - 1200) * 1000).toISOString(),
+      tank_l: 54, fuel_price: 1.329, month_km: 480, costs: { insurance: 45.59 }, prices: [[now - 30 * day, 132.9]],
+      pot: { name: "Car", balance: 8512, since: new Date((now - 60 * day) * 1000).toISOString(), tx: [[now - 3 * day - H - 1500, -6500, "fuel", "TESCO PEMBROKE DOCK", "SA72", null, false, false, "Pembroke Dock SA72"]] } };
+    const page = await browser.newPage({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2 });
+    const errs = [];
+    page.on("pageerror", e => errs.push(String(e.message).slice(0, 150)));
+    await page.addInitScript(([d, ch, hi]) => {
+      window.__seed = d;
+      window.__rpc = { car_home: ch, car_history: hi };
+      try { localStorage.setItem("vaulted_seen_version", "9.99.99"); } catch (e) {}
+    }, [seed([OCT, NOV], []), carHome, hist]);
+    await page.goto("http://localhost:" + port + "/");
+    await waitFor(page, () => document.body.innerText.includes("Finance"));
+    await page.getByText("Car", { exact: true }).first().click();
+    const shown = await waitFor(page, () => /\bDrives\b/i.test(document.body.innerText));   // headings show in capitals
+    ok(shown, "the Car page has Drives");
+    const text = await page.evaluate(() => document.body.innerText);
+    ok(/This week: \d+ drives?/.test(text), "with this week's total", (text.match(/This week:[^\n]*/) || [""])[0]);
+    ok(!/\bUnlocked\b|\bLocked\b|Lock not known/.test(text), "no locked or unlocked anywhere");
+    ok(text.includes("Everything's shut"), "Parked says everything's shut");
+    const bar = await page.evaluate(() => { const el = [...document.querySelectorAll("div")].find(d => d.style.width === "92%" && d.style.height === "100%"); return el ? el.style.background : null; });
+    ok(!!bar && /rgb\(\s*\d+,\s*(1[6-9]\d|2\d\d),/.test(bar.replace(/\s/g, " ")) && !/255,\s*140,\s*74/.test(bar), "the fuel bar at 92% is green, not orange", bar);
+    await page.getByText(/^Fill-ups \(/).first().click();
+    const gaugeShown = await waitFor(page, () => /fuel 30% → 100%/.test(document.body.innerText), null, 3000);
+    ok(gaugeShown, "the fill-up shows its gauge jump");
+    ok(errs.length === 0, "no errors", errs);
+    await page.evaluate(() => window.scrollTo(0, 0));
+    await page.screenshot({ path: "/tmp/apptest/car-top.png" });
+    await page.evaluate(() => window.scrollBy(0, 760));
+    await page.screenshot({ path: "/tmp/apptest/car-mid.png" });
+    await page.evaluate(() => window.scrollBy(0, 760));
+    await page.screenshot({ path: "/tmp/apptest/car-low.png" });
+    await page.close();
+  }
+
   await browser.close();
   console.log("\n" + pass + " passed, " + fail + " failed");
   process.exit(fail ? 1 : 0);
