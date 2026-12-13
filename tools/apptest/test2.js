@@ -243,6 +243,45 @@ const near = (a, b) => Math.abs(Number(a) - Number(b)) < 0.001;
     await page.close();
   }
 
+  console.log("I. The to-do list says Done without names (v1.47.1)");
+  {
+    const PARTNER = "00000000-0000-4000-8000-000000000002";
+    const iso = n => { const d = new Date(); d.setDate(d.getDate() + n); return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0"); };
+    const at = new Date().toISOString();
+    const job = (id, title, kind) => ({ id, title, kind, every_days: kind === "regular" ? 7 : null, due_on: null, notes: null, created_by: OWNER, created_at: at });
+    const tick = (id, job_id, n, by) => ({ id, job_id, done_on: iso(n), done_by: by, created_at: at });
+    const db = { ...seed([OCT, NOV], []), profiles: [{ id: OWNER, role: "owner" }, { id: PARTNER, role: "partner" }],
+      todo_jobs: [job("j1", "Hoover the stairs", "regular"), job("j2", "Clean the oven", "regular"), job("j3", "Paint the fence", "oneoff")],
+      todo_ticks: [tick("t1", "j1", -8, PARTNER), tick("t3", "j2", -7, OWNER), tick("t2", "j1", -1, PARTNER), tick("t5", "j3", -1, OWNER), tick("t4", "j2", 0, PARTNER)],
+      todo_quotes: [] };
+    const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
+    const errs = [];
+    page.on("pageerror", e => errs.push(String(e.message).slice(0, 150)));
+    await page.addInitScript(([d]) => {
+      window.__seed = d;
+      try { localStorage.setItem("vaulted_seen_version", "9.99.99"); localStorage.setItem("vaulted_cal_tab", "todo"); } catch (e) {}
+    }, [db]);
+    await page.goto("http://localhost:" + port + "/");
+    await waitFor(page, () => document.body.innerText.includes("Finance"));
+    await page.getByText("Calendar", { exact: true }).first().click();
+    ok(await waitFor(page, () => document.body.innerText.includes("Hoover the stairs")), "the To-do tab lists the jobs");
+    const names = /(?:\bby|·)\s+(?:Glyn|Hollie)\b|\b(?:Glyn|Hollie), /;
+    const line = t => (t.match(new RegExp("[^\\n]*(?:" + names.source + ")[^\\n]*")) || [""])[0];
+    await page.getByText("Show", { exact: true }).first().click();   // open the Done section
+    await waitFor(page, () => document.body.innerText.includes("Paint the fence"), null, 3000);
+    let text = await page.evaluate(() => document.body.innerText);
+    ok(/Every week · done yesterday/.test(text) && /Every week · done today/.test(text), "regular jobs: \"done yesterday\", \"done today\"", text.match(/[^\n]*· done [^\n]*/g));
+    ok(/Done yesterday/.test(text), "a finished one-off: \"Done yesterday\"", text.match(/[^\n]*Done yesterday[^\n]*/));
+    ok(!names.test(text), "no names on the list", line(text));
+    await page.getByText("Clean the oven", { exact: true }).first().click();
+    ok(await waitFor(page, () => /✓ Done today/.test(document.body.innerText), null, 5000), "the job's sheet says ✓ Done today");
+    text = await page.evaluate(() => document.body.innerText);
+    ok(!names.test(text), "no names in the sheet or its history", line(text));
+    ok(errs.length === 0, "no errors", errs);
+    await page.screenshot({ path: "/tmp/apptest/todo-sheet.png" });
+    await page.close();
+  }
+
   await browser.close();
   console.log("\n" + pass + " passed, " + fail + " failed");
   process.exit(fail ? 1 : 0);

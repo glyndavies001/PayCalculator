@@ -1057,7 +1057,7 @@ function parseTierOverride(v) {
   if (typeof v === "object" && Number.isInteger(v.tierIdx)) return v.period === getCurrentPayPeriodKey() ? v.tierIdx : null;
   return null;
 }
-const APP_VERSION = "1.47.0";
+const APP_VERSION = "1.47.1";
 // What's new: after an update, a note of what's changed shows once on each phone (every version
 // since it was last opened; not on a new install), and again from Diag → App & Status.
 // Add an entry, newest first, with every update you'd notice. Each point is {b: bold start, t: the rest}.
@@ -1066,6 +1066,9 @@ const newsFor = (notes, isOwner) => notes
   .map(n => ({ ...n, items: n.items.filter(it => (!it.owner || isOwner) && (!it.partner || !isOwner)) }))
   .filter(n => n.items.length);
 const WHATS_NEW = [
+  { v: "1.47.1", date: "13 Dec 2026", items: [
+    { b: "To-do", t: " — ticked jobs just say Done now, without who did them." },
+  ] },
   { v: "1.47.0", date: "13 Dec 2026", items: [
     { b: "Drives", t: " — the Car page lists each drive with its miles and roughly what it cost in fuel, plus this week's total. The car now sends updates within minutes of a drive." },
     { b: "Fill-ups", t: " — each one in the Car pot's list shows the jump on the fuel gauge, matched to the pot's payment by when it happened." },
@@ -8606,8 +8609,6 @@ function todoAway(d) {
   if (d < 0) return -d + (d === -1 ? " day" : " days") + " late";
   return d === 1 ? "tomorrow" : "in " + d + " days";
 }
-// Who did it (there are only the two of you).
-const todoWho = (id, myId, isOwner) => !id ? "" : id === myId ? (isOwner ? "Glyn" : "Hollie") : (isOwner ? "Hollie" : "Glyn");
 // The list: due (late, today or soon; the latest first), coming up (by date), no date (oldest first)
 // and done one-offs (newest first). Each row is {job, st, ticks, quotes}.
 function todoSections(data, today) {
@@ -8800,7 +8801,6 @@ function TodoPage({ todo, myId, isOwner, schedBills, onAddBill, onToast, payees 
   const open = openId ? secs.rows.find(r => r.job.id === openId) || null : null;
   // Deleted on the other phone: close its sheets.
   useEffect(() => { if (openId && state === "ready" && !data.jobs.some(j => j.id === openId)) { setOpenId(null); setQuoteFor(null); } }, [openId, data, state]);
-  const who = id => todoWho(id, myId, isOwner);
   const stamp = () => new Date().toISOString();
   const failed = (where, error) => {
     reportDbError(where, error);
@@ -8950,15 +8950,14 @@ function TodoPage({ todo, myId, isOwner, schedBills, onAddBill, onToast, payees 
     const doneToday = job.kind === "regular" && st.last === today;
     const on = st.done || doneToday;
     const ring = on ? "#00c88c" : st.k === "late" || st.k === "today" || st.k === "soon" ? TODO_TONE[st.k] : "#3d5170";
-    const lastBy = st.last ? who((ticks.find(t => t.done_on === st.last) || {}).done_by) : "";
     const chosen = quotes.find(q => q.chosen);
     let sub;
     if (job.kind === "regular") {
       const when = st.last ? todoDayText(st.last, today) : "";
-      const last = st.last ? (lastBy ? lastBy + ", " : "last done ") + (/^(Today|Yesterday)$/.test(when) ? when.toLowerCase() : when) : "";
+      const last = st.last ? "done " + (/^(Today|Yesterday)$/.test(when) ? when.toLowerCase() : when) : "";   // v1.47.1: just done, no names
       sub = !st.last ? "Not done yet" + (st.usual ? " · about " + todoEvery(st.usual) : "")
         : (st.usual ? todoCap(todoEvery(st.usual)) : "Done once") + " · " + last;
-    } else if (st.done) sub = "Done " + todoDayText(st.last, today).replace(/^(Today|Yesterday)$/, w => w.toLowerCase()) + (lastBy ? " by " + lastBy : "");
+    } else if (st.done) sub = "Done " + todoDayText(st.last, today).replace(/^(Today|Yesterday)$/, w => w.toLowerCase());
     else sub = "One-off" + (quotes.length ? " · " + quotes.length + (quotes.length === 1 ? " quote" : " quotes") : "") + (chosen && chosen.price != null ? " · " + fmt(chosen.price) + " chosen" : "");
     const badge = st.done ? "" : todoDueText(st, today);
     return (
@@ -9031,7 +9030,6 @@ function TodoPage({ todo, myId, isOwner, schedBills, onAddBill, onToast, payees 
         const regular = job.kind === "regular";
         const hist = [...st.days].reverse();   // newest first
         const histShown = allHist ? hist : hist.slice(0, 8);
-        const byOf = day => who((ticks.find(t => t.done_on === day) || {}).done_by);
         const doneToday = regular && st.last === today;
         let how = "";
         if (regular) {
@@ -9098,12 +9096,12 @@ function TodoPage({ todo, myId, isOwner, schedBills, onAddBill, onToast, payees 
               {/* Done */}
               {st.done ? (
                 <div style={{ display: "flex", gap: 8, alignItems: "center", marginBottom: 12 }}>
-                  <span style={{ flex: 1, fontSize: 14.5, fontWeight: 700, color: "#00c88c" }}>✓ Done {todoLongDay(st.last, today)}{byOf(st.last) ? " by " + byOf(st.last) : ""}</span>
+                  <span style={{ flex: 1, fontSize: 14.5, fontWeight: 700, color: "#00c88c" }}>✓ Done {todoLongDay(st.last, today)}</span>
                   <button onClick={async () => { haptic(); await untick(job, st.last); setSheetNote({ ok: true, text: "It's back on the list." }); }} style={TD.mini}>Not done</button>
                 </div>
               ) : doneToday ? (
                 <div style={{ display: "flex", gap: 8, alignItems: "center", marginBottom: 12 }}>
-                  <span style={{ flex: 1, fontSize: 14.5, fontWeight: 700, color: "#00c88c" }}>✓ Done today{byOf(today) ? " by " + byOf(today) : ""}</span>
+                  <span style={{ flex: 1, fontSize: 14.5, fontWeight: 700, color: "#00c88c" }}>✓ Done today</span>
                   <button onClick={async () => { haptic(); await untick(job, today); setSheetNote({ ok: true, text: "Today's tick is off." }); }} style={TD.mini}>Take it off</button>
                 </div>
               ) : (
@@ -9138,7 +9136,7 @@ function TodoPage({ todo, myId, isOwner, schedBills, onAddBill, onToast, payees 
                     return (
                       <div key={day} style={{ display: "flex", alignItems: "center", gap: 8, padding: "7px 0", borderTop: i ? "1px solid #1a1f2e" : "none" }}>
                         <span style={{ flex: 1, minWidth: 0 }}>
-                          <span style={{ display: "block", fontSize: 14, fontWeight: 700, color: "#e8eaf0" }}>{todoLongDay(day, today)}{byOf(day) ? " · " + byOf(day) : ""}</span>
+                          <span style={{ display: "block", fontSize: 14, fontWeight: 700, color: "#e8eaf0" }}>{todoLongDay(day, today)}</span>
                           {gap != null && <span style={{ display: "block", fontSize: 12.5, color: SUBTEXT }}>{gap} {gap === 1 ? "day" : "days"} after the time before</span>}
                         </span>
                         <button onClick={async () => { if (sure !== key) { haptic(); setSure(key); return; } haptic(); setSure(null); await untick(job, day); }} style={{ ...TD.mini, color: "#ff6b8a" }}>{sure === key ? "Remove?" : "✕"}</button>
@@ -14427,12 +14425,10 @@ const calcTimesheetTotals = days => {
       }).join("; ") + ".");
     }
     if (todo.data.jobs.length) {   // To-do (v1.42.0), both phones
-      const whoDid = id => todoWho(id, user && user.id, isOwner);
-      const item = r => {
-        const lastT = r.st.last ? r.ticks.find(t => t.done_on === r.st.last) : null;
+      const item = r => {   // v1.47.1: says a job's done, never who did it
         return r.job.title + " (" + [r.job.kind === "regular" ? (r.st.usual ? "regular, usually " + todoEvery(r.st.usual) : "regular") : "one-off",
           r.st.due ? "due " + r.st.due + (r.st.d < 0 ? ", " + (-r.st.d) + " days late" : "") : null,
-          r.st.last ? "last done " + r.st.last + (lastT && whoDid(lastT.done_by) ? " by " + whoDid(lastT.done_by) : "") : null,
+          r.st.last ? "last done " + r.st.last : null,
           r.quotes.length ? r.quotes.length + (r.quotes.length === 1 ? " quote: " : " quotes: ") + r.quotes.map(q => (q.company || "quote") + (q.price != null ? " " + gbp(q.price) : "") + (q.chosen ? " (the one chosen)" : "")).join(", ") : null,
         ].filter(Boolean).join("; ") + ")";
       };
