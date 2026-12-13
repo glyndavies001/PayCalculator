@@ -452,6 +452,7 @@ const db = {
   async upsertPayslip(userId, p) {
     const { error } = await supabase.from("payslips").upsert({ user_id: userId, month: p.month, date: p.date, gross: p.gross, net: p.net, tax: p.tax, ni: p.ni, nest: p.nest, sl: p.sl, bonus: p.bonus, ot: p.ot, weekend_ot: p.weekendOt || 0, holiday_pay: p.holidayPay || 0, hourly_allowance: p.hourlyAllowance || 0, regular_pay: p.regularPay || 0, note: p.note || null, next_allowance: p.nextAllowance ?? null }, { onConflict: "user_id,month" });
     reportDbError("upsertPayslip", error);
+    return { error };
   },
   // Many payslips in one request (used by restore).
   async upsertPayslips(userId, list) {
@@ -940,10 +941,14 @@ const SLIP_SUMS = ["gross", "net", "tax", "ni", "nest", "sl", "bonus", "ot", "we
 const slipPence = n => Math.round((Number(n) || 0) * 100);
 const samePayslip = (a, b) => !!a && !!b && String(a.date || "") === String(b.date || "")
   && slipPence(a.gross) === slipPence(b.gross) && slipPence(a.net) === slipPence(b.net);
+// The line an extra payrun adds to its month's note (and how one already added is recognised).
+const extraPayLine = extra => "Extra payrun" + (extra.date ? " paid " + extra.date : "") + ": " + fmtS(extra.gross) + " gross, " + fmtS(extra.net) + " net";
+// "Oct 2026" as a number that sorts by date (null if it isn't a month).
+const monthNum = str => { const m = normaliseMonth(str); return m ? Number(m.slice(4)) * 12 + MONTHS.indexOf(m.slice(0, 3)) : null; };
 function addPayslip(main, extra) {
   const out = { ...main };
   for (const k of SLIP_SUMS) out[k] = (slipPence(main[k]) + slipPence(extra[k])) / 100;
-  const line = "Extra payrun" + (extra.date ? " paid " + extra.date : "") + ": " + fmtS(extra.gross) + " gross, " + fmtS(extra.net) + " net";
+  const line = extraPayLine(extra);
   out.note = main.note ? main.note + "\n" + line : line;
   if (saidAllowance(out) == null && saidAllowance(extra) != null) out.nextAllowance = saidAllowance(extra);
   return out;
@@ -1030,7 +1035,7 @@ function parseTierOverride(v) {
   if (typeof v === "object" && Number.isInteger(v.tierIdx)) return v.period === getCurrentPayPeriodKey() ? v.tierIdx : null;
   return null;
 }
-const APP_VERSION = "1.46.1";
+const APP_VERSION = "1.46.2";
 // What's new: after an update, a note of what's changed shows once on each phone (every version
 // since it was last opened; not on a new install), and again from Diag → App & Status.
 // Add an entry, newest first, with every update you'd notice. Each point is {b: bold start, t: the rest}.
@@ -1039,6 +1044,10 @@ const newsFor = (notes, isOwner) => notes
   .map(n => ({ ...n, items: n.items.filter(it => (!it.owner || isOwner) && (!it.partner || !isOwner)) }))
   .filter(n => n.items.length);
 const WHATS_NEW = [
+  { v: "1.46.2", date: "13 Dec 2026", items: [
+    { b: "Extra payslips", t: " — a second payslip from your email goes on top of the month's by itself, or on top of the month it makes up for when it says so (like October's missed overtime). Post lists it, with Undo.", owner: true },
+    { b: "Documents from email", t: " — statements never make a new policy, and Vaulted won't make a copy of one you already have.", owner: true },
+  ] },
   { v: "1.46.1", date: "13 Dec 2026", items: [
     { b: "Fixed", t: " — Vaulted stopping with an error straight after it opened." },
   ] },
@@ -4026,6 +4035,12 @@ function policyMatch(list, read) {
     (p.provider.toLowerCase().includes(prov) || prov.includes(p.provider.toLowerCase())));
   return same.length === 1 ? same[0] : null;
 }
+// Live policies from this provider (either name inside the other: "Direct Line" and "Direct Line Insurance").
+function policyFromProvider(list, provider) {
+  const prov = String(provider || "").trim().toLowerCase();
+  if (prov.length < 3) return [];
+  return (list || []).filter(p => !p.archived && p.provider && (p.provider.toLowerCase().includes(prov) || prov.includes(p.provider.toLowerCase())));
+}
 // Two detail labels about the same thing ("Excess" / "Policy excess", "Unoccupied limit" /
 // "Unoccupancy limit"), but not "Excess" / "Property damage excess".
 const DETAIL_FILLER = new Set(["the", "and", "for", "per", "your", "you", "policy", "limit", "limits", "amount", "total", "cover", "covered"]);
@@ -4369,6 +4384,21 @@ async function savePolicyCore({ user, f, base, files, bills, today, budget = tru
   reportDbError("savePolicy", null);
   return { ok: true, id, row: data || row, uploaded, change };
 }
+// What filing from email does with one document group (v1.46.2): {match, statements} to save it (match null = a new
+// policy), or {why} to leave it for Glyn. A statement (a vet's ledger, say) never makes a new policy or changes one's
+// details: it's only kept with the policy it's about (by its number, or the only one from that provider). A new
+// policy needs a policy document (schedule, renewal or contract) from a provider there's no policy from yet, so it
+// can't be a copy of one he has.
+function autoFileChoice(mine, read, fs, why) {
+  const statements = fs.length > 0 && fs.every(x => x.docType === "statement");
+  const sameProvider = read ? policyFromProvider(mine, read.provider) : [];
+  const match = policyMatch(mine, read) || (statements && sameProvider.length === 1 ? sameProvider[0] : null);
+  const policyDoc = fs.some(x => ["policy", "renewal", "contract"].includes(x.docType));
+  if (!read || (!match && (!policyDoc || !(read.provider || read.policy_number))))
+    return { why: why || (statements ? "It's a statement, and Vaulted couldn't tell which policy it's for." : "Vaulted couldn't tell it's about one of your policies.") };
+  if (!match && sameProvider.length) return { why: "It's from " + sameProvider[0].provider + ", but Vaulted couldn't tell which of your policies it's for, so it didn't make a new one." };
+  return { match, statements };
+}
 // Documents from email filed by themselves (v1.46.0, Glyn's phone): read as Policies reads them, then saved to the
 // policy they match (or as a new one) when they're clearly about a policy. Anything unclear is left for Glyn.
 // One result per policy found: {ok: true, policy, created, base, uploaded, change, names} or {ok: false, why, names}.
@@ -4386,10 +4416,10 @@ async function autoFilePolicies({ user, files, list, bills, today }) {
     const fs = g.idx.map(i => ({ ...preps[i], docType: res.types[i] || "other", label: res.names[i] || policyFileLabel(preps[i].name) }));
     const names = fs.map(x => x.label), fileNames = fs.map(x => x.name);
     const termsOnly = fs.length > 0 && fs.every(x => x.docType === "terms");
-    const match = policyMatch(mine, g.read);
-    const clear = !!g.read && (!!match || (fs.some(x => x.docType !== "other") && !!(g.read.provider || g.read.policy_number)));
-    if (!clear) { out.push({ ok: false, why: g.why || "Vaulted couldn't tell it's about one of your policies.", names, files: fileNames }); continue; }
-    const f = match ? policyMergeRead(policyFormOf(match), g.read, termsOnly) : policyFormFromRead(g.read);
+    const pick = autoFileChoice(mine, g.read, fs, g.why);
+    if (pick.why) { out.push({ ok: false, why: pick.why, names, files: fileNames }); continue; }
+    const match = pick.match;
+    const f = match ? (pick.statements ? policyFormOf(match) : policyMergeRead(policyFormOf(match), g.read, termsOnly)) : policyFormFromRead(g.read);
     if (!policyTrim(f.name) && !policyTrim(f.provider) && !policyTrim(f.policy_number)) { out.push({ ok: false, why: "Vaulted couldn't tell whose policy it is.", names, files: fileNames }); continue; }
     const saved = await savePolicyCore({ user, f, base: match, files: fs, bills, today, budget: true });
     if (!saved.ok) { out.push({ ok: false, why: saved.err, names, files: fileNames }); continue; }
@@ -9994,7 +10024,7 @@ function useAutoDone(user, on, tick) {
   const reload = useCallback(async () => {
     if (!uid || !on) { setList([]); return; }
     const since = new Date(Date.now() - 30 * 86400000).toISOString();
-    const { data, error } = await jwtRetry(() => supabase.from("auto_done").select("id,ref,kind,title,detail,undo,at,undone_at").gte("at", since).order("at", { ascending: false }).limit(100));
+    const { data, error } = await jwtRetry(() => supabase.from("auto_done").select("id,ref,kind,title,detail,undo,at,undone_at").gte("at", since).not("ref", "like", "lock:%").order("at", { ascending: false }).limit(100));
     if (error) { if (!/auto_done|schema cache|does not exist/i.test(String(error.message || ""))) reportDbError("getDone", error); return; }
     setList(data || []); setReady(true);
   }, [uid, on]);
@@ -10004,7 +10034,7 @@ function useAutoDone(user, on, tick) {
     const { data, error } = await supabase.from("auto_done").upsert({ ...row, user_id: uid }, { onConflict: "user_id,ref", ignoreDuplicates: true }).select("id,ref,kind,title,detail,undo,at,undone_at");
     if (error) { reportDbError("claimDone", error); return null; }
     const got = Array.isArray(data) && data[0] ? data[0] : null;
-    if (got) setList(l => [got, ...l.filter(x => x.id !== got.id)]);
+    if (got && !String(got.ref).startsWith("lock:")) setList(l => [got, ...l.filter(x => x.id !== got.id)]);
     return got;
   }, [uid]);
   const mark = useCallback(async (id, patch) => {
@@ -12600,7 +12630,7 @@ export default function App() {
 
   // Shared by the upload box and the Android share-target intake.
   // One result per file, in order ({ok, parsed, same} or {ok:false, err}): emailed payslips (v1.45.0) use it.
-  const processPayslipFiles=async files=>{
+  const processPayslipFiles=async(files,{auto=false}={})=>{
     setUploading(true);
     setMultiResults([]);
     const results=[];
@@ -12618,7 +12648,7 @@ export default function App() {
           const b64=await new Promise((res,rej)=>{const r=new FileReader();r.onload=()=>res(r.result.split(",")[1]);r.onerror=rej;r.readAsDataURL(file);});
           const {data}=await askClaude({...AI_READ,max_tokens:2000,messages:[{role:"user",content:[
               {type:"document",source:{type:"base64",media_type:"application/pdf",data:b64}},
-              {type:"text",text:'Extract payslip data. Return ONLY valid JSON with this exact shape:\n{"month":"Mon YYYY","date":"DD/MM/YYYY","gross":0.00,"net":0.00,"tax":0.00,"ni":0.00,"nest":0.00,"sl":0.00,"bonus":0.00,"ot":0.00,"weekendOt":0.00,"holidayPay":0.00,"hourlyAllowance":0.00,"regularPay":0.00,"nextAllowance":null}\n\nField definitions:\n- month: payment month/year (e.g. "May 2026")\n- date: payment date as DD/MM/YYYY\n- gross: TOTAL gross pay (sum of all earnings)\n- net: net pay (gross minus all deductions)\n- tax: PAYE total\n- ni: Employee National Insurance Contribution\n- nest: NEST pension contribution\n- sl: Student Loan deduction\n- bonus: Performance Bonus line only\n- ot: Overtime line ONLY (not weekend hours, not holiday pay)\n- weekendOt: Weekend Hours line (£ amount)\n- holidayPay: SUM of all "Holiday" earning lines (could be multiple, may include "Holiday (Contracted Staff YYYY)")\n- hourlyAllowance: SUM of all "Hourly Allowance" lines including any with brackets like "Hourly Allowance (Hols)"\n- regularPay: Regular Hours line (£ amount only)\n- nextAllowance: from the MESSAGES section, the £ amount in "Your additional hourly allowance for <month> will be £X" (e.g. 0.80), as a number. null if there is no such message.\nAmounts printed as negative (reversals or adjustments) stay negative.\nIf a field is not present, use 0.00 (nextAllowance: null). Return JSON only, no markdown, no explanation.'}
+              {type:"text",text:'Extract payslip data. Return ONLY valid JSON with this exact shape:\n{"month":"Mon YYYY","date":"DD/MM/YYYY","gross":0.00,"net":0.00,"tax":0.00,"ni":0.00,"nest":0.00,"sl":0.00,"bonus":0.00,"ot":0.00,"weekendOt":0.00,"holidayPay":0.00,"hourlyAllowance":0.00,"regularPay":0.00,"nextAllowance":null,"corrects":null}\n\nField definitions:\n- month: payment month/year (e.g. "May 2026")\n- date: payment date as DD/MM/YYYY\n- gross: TOTAL gross pay (sum of all earnings)\n- net: net pay (gross minus all deductions)\n- tax: PAYE total\n- ni: Employee National Insurance Contribution\n- nest: NEST pension contribution\n- sl: Student Loan deduction\n- bonus: Performance Bonus line only\n- ot: Overtime line ONLY (not weekend hours, not holiday pay)\n- weekendOt: Weekend Hours line (£ amount)\n- holidayPay: SUM of all "Holiday" earning lines (could be multiple, may include "Holiday (Contracted Staff YYYY)")\n- hourlyAllowance: SUM of all "Hourly Allowance" lines including any with brackets like "Hourly Allowance (Hols)"\n- regularPay: Regular Hours line (£ amount only)\n- nextAllowance: from the MESSAGES section, the £ amount in "Your additional hourly allowance for <month> will be £X" (e.g. 0.80), as a number. null if there is no such message.\n- corrects: from the MESSAGES section, when it says a payment on this payslip was missed or wrong in an earlier month (e.g. "A missed overtime payment from October has been added to this pay"), that earlier month as "Mon YYYY" (the latest such month before the payment month). null if it does not say so.\nAmounts printed as negative (reversals or adjustments) stay negative.\nIf a field is not present, use 0.00 (nextAllowance and corrects: null). Return JSON only, no markdown, no explanation.'}
             ]}]},"payslip");
           const rawText = aiText(data);
           let parsed;
@@ -12631,10 +12661,16 @@ export default function App() {
           // Next month's hourly allowance, from the payslip's Messages (null when it doesn't say).
           parsed.nextAllowance = readAllowance(parsed.nextAllowance);
           // A month that already has a payslip: an extra payrun goes on top, a corrected one replaces it.
-          let slip=parsed, extra=false;
-          const saved=have.get(month);
+          // From email (v1.46.2) that's decided here, with Undo in Post: a payslip that says it pays something
+          // missed in an earlier month goes on top of that month's (October's missed overtime, say), and one paid
+          // on another day than the month's own payslip, or much smaller, on top of it. A re-issued copy of the
+          // same payrun still asks. One already added (its line is in the note) isn't added again.
+          let slip=parsed, extra=false, prev=null;
+          const corr=auto?normaliseMonth(parsed.corrects):null;
+          const into=corr&&corr!==month&&monthNum(corr)<monthNum(month)&&have.get(corr)?corr:month;
+          const saved=have.get(into);
           if (saved) {
-            if (samePayslip(saved, parsed)) {
+            if (samePayslip(saved, parsed)||String(saved.note||"").includes(extraPayLine(parsed))) {
               // The same payslip again: keep next month's allowance if it's only now been read.
               if (saidAllowance(saved) == null && parsed.nextAllowance != null) {
                 const upd = { ...saved, nextAllowance: parsed.nextAllowance };
@@ -12645,20 +12681,25 @@ export default function App() {
               } else results.push({ok:true,parsed:saved,same:true});
               continue;
             }
-            setUploadProgress(`${month} already has a payslip`);
-            const choice=await askSlip(saved, parsed);
-            if (choice==="add") { slip=addPayslip(saved, parsed); extra=true; }
-            else if (choice!=="replace") { results.push({ok:false,name:file.name,err:`not saved, as ${month} already has a payslip`}); continue; }
+            const onTop=auto&&(into!==month||String(saved.date||"")!==String(parsed.date||"")||slipPence(parsed.gross)*2<slipPence(saved.gross));
+            if (onTop) { slip=addPayslip(saved, parsed); extra=true; }
+            else {
+              setUploadProgress(`${month} already has a payslip`);
+              const choice=await askSlip(saved, parsed);
+              if (choice==="add") { slip=addPayslip(saved, parsed); extra=true; }
+              else if (choice!=="replace") { results.push({ok:false,name:file.name,err:`not saved, as ${month} already has a payslip`}); continue; }
+            }
+            prev=saved;
           }
           // Save to Supabase
           if (user) {
             try { await trackSave(db.upsertPayslip(user.id, slip)); }
             catch(dbErr) { console.error("Supabase save failed:", dbErr); }
           }
-          have.set(month, slip);
+          have.set(into, slip);
           successful.push(slip);
           if (!extra) mains.push(slip);
-          results.push({ok:true,parsed:slip,extra:extra?parsed:null});
+          results.push({ok:true,parsed:slip,extra:extra?parsed:null,prev,corrects:into!==month?into:null});
         } catch(err){
           console.error("Upload error for", file.name, err);
           results.push({ok:false,name:file.name,err:err.message||String(err)||"Unknown error"});
@@ -12764,20 +12805,35 @@ export default function App() {
     inboxSlipBusy.current=true;
     (async()=>{
       try{
-        const files=[],got=[];
+        // One copy of Vaulted at a time (v1.46.2): two open at once (a tab Google sent you back to, say) would both
+        // save it. A lock lasts ten minutes, so one left by a copy that closed half way frees itself.
+        const files=[],got=[],locks=[];
         for(const it of slips){
-          try{files.push(await inbox.file(it));got.push(it);}
-          catch(e){if(!isNetworkError(e))inbox.mark(it,"error","The PDF wasn't there to read.");}
+          const lk=await autoDone.claim({ref:"lock:payslip:"+it.id+":"+Math.floor(Date.now()/600000),kind:"payslip",title:"In hand"});
+          if(!lk)continue;
+          try{files.push(await inbox.file(it));got.push(it);locks.push(lk);}
+          catch(e){autoDone.drop(lk.id);if(!isNetworkError(e))inbox.mark(it,"error","The PDF wasn't there to read.");}
         }
         if(!files.length)return;
-        const results=await processPayslipFiles(files);
+        const results=await processPayslipFiles(files,{auto:true});
         const added=[];
         (results||[]).forEach((r,i)=>{
           const it=got[i];if(!it)return;
-          if(r&&r.ok){inbox.mark(it,"done");if(!r.same&&r.parsed&&r.parsed.month){added.push(r.parsed.month);autoDone.claim({ref:"payslip:"+it.id,kind:"payslip",title:"Payslip for "+r.parsed.month+" saved",detail:"From Xero's email"+(r.parsed.net?" · take-home "+fmt(r.parsed.net):"")});}}
-          else inbox.mark(it,"error",(r&&r.err)||"Couldn't read it.");
+          if(r&&r.ok){
+            inbox.mark(it,"done");
+            if(!r.same&&r.parsed&&r.parsed.month){
+              const x=r.extra;
+              added.push(x?"an extra payslip for "+r.parsed.month:"the payslip for "+r.parsed.month);
+              autoDone.claim({ref:"payslip:"+it.id,kind:"payslip",
+                title:x?"Extra payslip added to "+r.parsed.month:"Payslip for "+r.parsed.month+" saved",
+                detail:x?fmtS(x.gross)+" gross, "+fmtS(x.net)+" take-home"+(r.corrects?" · missed pay from "+r.corrects:x.date?" · paid "+x.date:"")
+                  :"From Xero's email"+(r.parsed.net?" · take-home "+fmt(r.parsed.net):""),
+                undo:r.prev?{payslip:r.prev}:null});
+            }
+          }
+          else{autoDone.drop(locks[i].id);inbox.mark(it,"error",(r&&r.err)||"Couldn't read it.");}
         });
-        if(added.length)showUndoToast("Payslip for "+added.join(" and ")+" added from your email",null);
+        if(added.length)showUndoToast("Added "+added.join(" and ")+" from your email",null);
       }finally{inboxSlipBusy.current=false;}
     })();
   },[inbox.items,isOwner,roleKnown,user,dataLoading,uploading]);
@@ -13871,6 +13927,12 @@ const calcTimesheetTotals = days => {
         }
         if (Array.isArray(u.uploaded) && u.uploaded.length) policyFiles().remove(u.uploaded).catch(() => {});
         if (u.bill) setBillNow(u.bill.ref, u.bill.from, u.bill.mk);
+      } else if (d.kind === "payslip") {
+        const p = u.payslip;
+        if (!p || !p.month || !user) return;
+        const res = await trackSave(db.upsertPayslip(user.id, p));
+        if (res && res.error) throw res.error;
+        setHistory(h => sortH((h || []).map(x => (x.month === p.month ? p : x))));
       } else return;
       await autoDone.mark(d.id, { undone_at: new Date().toISOString() });
       haptic("medium");
@@ -13911,7 +13973,11 @@ const calcTimesheetTotals = days => {
     group.forEach(x => filedTried.current.add(x.id));
     filing.current = true;
     (async () => {
+      let lock = null;
       try {
+        // One copy of Vaulted at a time (v1.46.2: two open at once each filed a vet statement as a new policy).
+        lock = await autoDone.claim({ ref: "lock:file:" + msgId + ":" + Math.floor(Date.now() / 600000), kind: "policy", title: "In hand" });
+        if (!lock) return;
         const files = [], items = [];
         for (const it of group) {
           try { files.push(await inbox.file(it)); items.push(it); }
@@ -13939,7 +14005,7 @@ const calcTimesheetTotals = days => {
       } catch (e) {
         console.error("Filing documents from email:", e);
         if (!isNetworkError(e)) group.forEach(it => inbox.mark(it, "error", "Vaulted couldn't read it (" + String((e && e.message) || e).slice(0, 80) + ")."));
-        else group.forEach(it => filedTried.current.delete(it.id));
+        else { group.forEach(it => filedTried.current.delete(it.id)); if (lock) autoDone.drop(lock.id); }
       } finally { filing.current = false; }
     })();
   }, [inbox.items, user, isOwner, roleKnown, mfa.level, myPolicies]);
