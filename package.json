@@ -29,9 +29,13 @@
     "extends": [
       "react-app/base"
     ],
+    "plugins": [
+      "react-hooks"
+    ],
     "rules": {
       "no-undef": "error",
-      "react/jsx-no-undef": "error"
+      "react/jsx-no-undef": "error",
+      "react-hooks/rules-of-hooks": "error"
     }
   }
 }

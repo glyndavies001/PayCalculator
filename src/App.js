@@ -17,20 +17,22 @@ const SUBTEXT = "#a8e0ff";   // ice blue
       </div>`;
     }
   };
-  window.addEventListener("error", (e) =>
+  window.addEventListener("error", (e) => {
     showError("Vaulted failed to load",
       `<strong>Error:</strong> ${e.message || "Unknown"}<br>
        <strong>Source:</strong> ${e.filename || "Unknown"}<br>
        <strong>Line:</strong> ${e.lineno || "?"}:${e.colno || "?"}<br><br>
        <strong>Stack:</strong><br>${(e.error && e.error.stack) || "No stack trace"}`
-    )
-  );
-  window.addEventListener("unhandledrejection", (e) =>
+    );
+    reportCrash("error", (e.error && e.error.message) || e.message, e.error && e.error.stack, (e.filename || "?") + ":" + (e.lineno || "?") + ":" + (e.colno || "?"));
+  });
+  window.addEventListener("unhandledrejection", (e) => {
     showError("Vaulted promise rejected",
       `${e.reason && e.reason.message ? e.reason.message : String(e.reason)}<br><br>
        ${e.reason && e.reason.stack ? e.reason.stack : ""}`
-    )
-  );
+    );
+    reportCrash("promise", e.reason && e.reason.message ? e.reason.message : String(e.reason), e.reason && e.reason.stack, null);
+  });
 })();
 
 // API calls routed through Vercel serverless proxy
@@ -47,6 +49,26 @@ const AI_BILLING_URL = "https://platform.claude.com/settings/billing";
 // Supabase client -- real connection
 const SUPABASE_URL = "https://yfbarahnwcrwewtpithb.supabase.co";
 const SUPABASE_KEY = "sb_publishable_ItUAbr04KIijWuO-JWgDNg_J5YCwaqK";
+// Crashes (v1.46.3): each goes to app_errors with the version and where it happened, so a release can be checked
+// without a screenshot. Signed in only (the table only takes a row for its own login); once per message per launch
+// and at most 5 a launch; a failed connection (offline, say) isn't a crash. Never throws.
+const crashSent = new Set();
+function reportCrash(kind, message, stack, place) {
+  try {
+    const msg = String(message || "Unknown").slice(0, 1000);
+    if (crashSent.size >= 5 || crashSent.has(kind + ":" + msg)) return;
+    if (/Failed to fetch|NetworkError|Load failed|network error|AbortError|ChunkLoadError/i.test(msg)) return;
+    crashSent.add(kind + ":" + msg);
+    supabase.auth.getSession().then(({ data }) => {
+      if (!data || !data.session) return null;
+      return supabase.from("app_errors").insert({
+        kind, message: msg, stack: String(stack || "").slice(0, 4000) || null, place: place ? String(place).slice(0, 300) : null,
+        version: APP_VERSION, page: String(window.location.pathname + window.location.search).slice(0, 200),
+        agent: String(navigator.userAgent || "").slice(0, 200),
+      });
+    }).catch(() => {});
+  } catch (e) { /* reporting must never break anything */ }
+}
 const supabase = createClient(SUPABASE_URL, SUPABASE_KEY);
 
 // Charts (Recharts, about a quarter of the app's code) load the first time one is shown (v1.40.1), so a
@@ -1035,7 +1057,7 @@ function parseTierOverride(v) {
   if (typeof v === "object" && Number.isInteger(v.tierIdx)) return v.period === getCurrentPayPeriodKey() ? v.tierIdx : null;
   return null;
 }
-const APP_VERSION = "1.46.2";
+const APP_VERSION = "1.46.3";
 // What's new: after an update, a note of what's changed shows once on each phone (every version
 // since it was last opened; not on a new install), and again from Diag → App & Status.
 // Add an entry, newest first, with every update you'd notice. Each point is {b: bold start, t: the rest}.
@@ -1044,6 +1066,9 @@ const newsFor = (notes, isOwner) => notes
   .map(n => ({ ...n, items: n.items.filter(it => (!it.owner || isOwner) && (!it.partner || !isOwner)) }))
   .filter(n => n.items.length);
 const WHATS_NEW = [
+  { v: "1.46.3", date: "13 Dec 2026", items: [
+    { b: "Behind the scenes", t: " — if Vaulted ever stops with an error, it now notes what went wrong, so it can be fixed without a screenshot." },
+  ] },
   { v: "1.46.2", date: "13 Dec 2026", items: [
     { b: "Extra payslips", t: " — a second payslip from your email goes on top of the month's by itself, or on top of the month it makes up for when it says so (like October's missed overtime). Post lists it, with Undo.", owner: true },
     { b: "Documents from email", t: " — statements never make a new policy, and Vaulted won't make a copy of one you already have.", owner: true },
@@ -2661,7 +2686,10 @@ const miniBtn = { background: "#1e2535", border: "1px solid #2a3050", borderRadi
 class ErrorBoundary extends React.Component {
   constructor(props) { super(props); this.state = { error: null }; }
   static getDerivedStateFromError(error) { return { error }; }
-  componentDidCatch(error, info) { console.error("Vaulted crash:", error, info); }
+  componentDidCatch(error, info) {
+    console.error("Vaulted crash:", error, info);
+    reportCrash("screen", error && error.message, String((error && error.stack) || "") + "\n" + String((info && info.componentStack) || ""), "ErrorBoundary");
+  }
   render() {
     if (this.state.error) {
       return (
