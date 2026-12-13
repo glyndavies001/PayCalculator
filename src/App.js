@@ -1030,7 +1030,7 @@ function parseTierOverride(v) {
   if (typeof v === "object" && Number.isInteger(v.tierIdx)) return v.period === getCurrentPayPeriodKey() ? v.tierIdx : null;
   return null;
 }
-const APP_VERSION = "1.46.0";
+const APP_VERSION = "1.46.1";
 // What's new: after an update, a note of what's changed shows once on each phone (every version
 // since it was last opened; not on a new install), and again from Diag → App & Status.
 // Add an entry, newest first, with every update you'd notice. Each point is {b: bold start, t: the rest}.
@@ -1039,6 +1039,9 @@ const newsFor = (notes, isOwner) => notes
   .map(n => ({ ...n, items: n.items.filter(it => (!it.owner || isOwner) && (!it.partner || !isOwner)) }))
   .filter(n => n.items.length);
 const WHATS_NEW = [
+  { v: "1.46.1", date: "13 Dec 2026", items: [
+    { b: "Fixed", t: " — Vaulted stopping with an error straight after it opened." },
+  ] },
   { v: "1.46.0", date: "12 Dec 2026", items: [
     { b: "Post 📬", t: " — a new tile on Home with your email. Claude flags anything that needs you, and you can read each one in Vaulted or open it in Gmail. Connect it in Diag → Email (Vaulted can only read it).", owner: true },
     { b: "Done for you", t: " — no more approving: a bill Monzo took a different amount for, to-do jobs you've paid for and policy documents from your email all happen by themselves. Post lists each one, with Undo.", owner: true },
@@ -13745,140 +13748,16 @@ const calcTimesheetTotals = days => {
     return [...history].reverse().filter(r=>r.month.toLowerCase().includes(q));
   },[history,payslipSearch]);
 
-  // Auth loading
-  if (authLoading) {
-    return <div style={{minHeight:"100vh",background:"#0d0f14",display:"flex",flexDirection:"column",alignItems:"center",justifyContent:"center",gap:16}}>
-      <div style={{fontSize:42,opacity:0.7}}>🔐</div>
-      <h1 style={{margin:0,fontSize:18,fontWeight:800,color:"#fff",letterSpacing:3}}><span style={{color:"#4a9eff"}}>V</span>AULTED</h1>
-      <div style={{color:SUBTEXT,fontSize:12.5}}>Checking session...</div>
-    </div>;
-  }
-
-  // Not logged in
-  if (!user) {
-    return <LoginScreen onLogin={u => setUser(u)} />;
-  }
-
-  // Two-step is on for this login and this phone hasn't had a code yet
-  if (mfa.need) {
-    return <TwoStepScreen factorId={mfa.factorId}
-      onDone={()=>{setMfa(m=>({...m,need:false,skipped:false,level:"aal2"}));checkMfa();}}
-      onSkip={()=>setMfa(m=>({...m,need:false,skipped:true}))}
-      onSignOut={handleSignOut}/>;
-  }
-
-  // Data loading - show skeleton matching dashboard shape
-  if ((dataLoading && !bootShown) || !mfa.checked) {
-    const skBox = { background:"#141824", borderRadius:12, border:"1px solid #1e2535", animation:"pulse 1.5s ease-in-out infinite" };
-    return (
-      <div style={{minHeight:"100vh",background:"#0d0f14",color:"#e8eaf0",fontFamily:"'DM Sans','Segoe UI',sans-serif",paddingBottom:80}}>
-        <style>{`@keyframes pulse { 0%,100% { opacity: 0.4; } 50% { opacity: 0.7; } }`}</style>
-        <div style={{background:"linear-gradient(135deg,#1a1f2e,#0d1117)",borderBottom:"1px solid #1e2535",padding:"14px 14px 12px",position:"sticky",top:0,zIndex:10}}>
-          <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:10}}>
-            <h1 style={{margin:0,fontSize:20,fontWeight:800,color:"#fff",letterSpacing:3}}><span style={{color:"#4a9eff"}}>V</span>AULTED</h1>
-            <div style={{color:"#4a9eff",fontSize:12.5,fontWeight:600}}>Loading...</div>
-          </div>
-        </div>
-        <div style={{padding:"14px 12px"}}>
-          <div style={{...skBox, height:80, marginBottom:14}}/>
-          <div style={{display:"grid",gridTemplateColumns:"1fr 1fr 1fr",gap:8,marginBottom:14}}>
-            <div style={{...skBox, height:62}}/>
-            <div style={{...skBox, height:62}}/>
-            <div style={{...skBox, height:62}}/>
-          </div>
-          <div style={{...skBox, height:140, marginBottom:14}}/>
-          <div style={{...skBox, height:200}}/>
-        </div>
-      </div>
-    );
-  }
-
-
-  const bankLinkInfo=bank.link&&bank.link.linked?bank.link:null;
-  const bankAttention=!bankLinkInfo||!mfaAal2||linkSheet?null
-    :bankLinkInfo.status==="reauth"?"Your Monzo link has stopped. Tap to link it again."
-    :bankLinkInfo.status==="approve"&&!(bankLinkInfo.authorisedAt&&Date.now()-Date.parse(bankLinkInfo.authorisedAt)<20*60000)?"Monzo wants you to approve Vaulted again (it asks every 90 days). Tap to do it."
-    :null;
-  // Home's sections and Finance's tabs (the hidden ones too when Diag's "Show hidden tabs" is on).
-  const financeTabs = isOwner ? FINANCE_TABS : PARTNER_FINANCE_TABS;
-  const financeTabsShown = isOwner && showHiddenTabs ? [...FINANCE_TABS, ...HIDDEN_TABS] : financeTabs;
-  const inFinance = financeTabsShown.includes(tab);
-  const goTab = t => { haptic(); setTab(t); window.scrollTo(0, 0); };
+  // Done for you and Post (v1.46.0). These use hooks, so they sit above the sign-in and loading screens' early
+  // returns below: a hook after those only runs once Vaulted has loaded, and React stops with error #310
+  // (v1.46.1 fix). Anything signed-in only checks user itself.
   const todayIso = localISO(new Date(nowTick));
-  const homePayday = (() => {
-    const today = new Date(nowTick); today.setHours(0, 0, 0, 0);
-    const date = upcomingPayday(new Date(nowTick));
-    return { date, days: Math.round((date - today) / DAY_MS) };
-  })();
-  // This phone's own policies in their "time to act" window (quotes, renewal price, switching), soonest
-  // first, and the next one due. Each of you sees your own here (v1.44.0; Glyn's only before).
-  const livePolicies = myPolicies ? myPolicies.filter(p => !p.archived && p.end_date) : [];
-  const policyActs = livePolicies.filter(p => policyStatus(p, todayIso).k === "act").sort((a, b) => a.end_date.localeCompare(b.end_date));
-  const policyKey = p => p.id + ":" + p.end_date;   // a renewal (new end date) counts as new
-  const policyActsNew = policyActs.filter(p => !policySeen.includes(policyKey(p)));
-  const policyNext = livePolicies.filter(p => p.end_date >= todayIso).sort((a, b) => a.end_date.localeCompare(b.end_date))[0] || null;
-  const energyPounds = homeEnergyPounds(homeEnergy, new Date(nowTick));
-  // Gifts: Christmas ticks through November and up to Christmas Day, otherwise the next birthday.
-  const giftLine = (() => {
-    if (!gifts.length) return "Birthdays and Christmas";
-    const now = new Date(nowTick), y = now.getFullYear();
-    if (now.getMonth() === 10 || (now.getMonth() === 11 && now.getDate() <= 25)) {
-      const n = gifts.filter(g => g.christmas_year === y).length;
-      const toGo = Math.round((new Date(y, 11, 25) - new Date(y, now.getMonth(), now.getDate())) / DAY_MS);
-      return n ? n + " ticked for Christmas" : toGo === 0 ? "Christmas today" : "Christmas in " + toGo + " days";
-    }
-    const next = gifts.map(g => ({ g, b: nextBirthday(g.dob) })).filter(x => x.b).sort((a, b) => a.b.days - b.b.days)[0];
-    if (!next) return "Birthdays and Christmas";
-    return next.g.name + "'s birthday " + (next.b.days === 0 ? "today" : next.b.days === 1 ? "tomorrow" : next.b.next.toLocaleDateString("en-GB", { day: "numeric", month: "short" }));
-  })();
-  const movePrice = movePlan && movePlan.mc ? Number(movePlan.mc.newPrice) || 0 : 0;
-  // Calendar's tile (v1.42.0): the calendar's next thing, then the To-do list's line under it. Hollie's
-  // shows even when Glyn's calendar isn't connected, for To-do (just its line then).
-  const todoSecs = todoSections(todo.data, todayIso);
-  const todoDue = todoSecs.due.length;   // on the Calendar page's To-do tab too
-  const todoLine = todoTileLine(todo.data, todayIso, todoSecs);
-  const calLineShown = isOwner || !!(calHome && calHome.linked);
-  // Post's tile (v1.46.0): what needs him, or what Vaulted's done for him today.
-  const postLine = (() => {
-    const h = mailHome.data;
-    if (!h) return { sub: "Your email" };
-    if (!h.linked) return { sub: "Connect your email" };
-    if (h.status === "reauth") return { sub: "Connect your email again", sub2: "Google signed Vaulted out", sub2Color: "#ffb84a" };
-    const today = autoDone.list.filter(d => !d.undone_at && Date.now() - Date.parse(d.at) < 86400000).length;
-    const doneText = today ? today + " done for you today" : null;
-    if (h.needs > 0) return { sub: doneText || (h.synced_at ? "Checked " + mailAgo(h.synced_at) : "Your email"), sub2: h.needs + (h.needs === 1 ? " needs you" : " need you"), sub2Color: "#ffb84a" };
-    const doneLine = doneText ? { sub2: doneText, sub2Color: "#00c88c" } : {};
-    if (h.waiting > 0 && mfa.level === "aal2") return { sub: "Reading your new post…", ...doneLine };
-    return { sub: "Nothing needs you", ...doneLine };
-  })();
-  const sectionTiles = (isOwner ? SECTION_TABS : PARTNER_SECTION_TABS).filter(t => t === "Spotify" || t === "Calendar" ? roleKnown : t === "Post" ? isOwner && roleKnown : true).map(t => ({ t,
-    sub: t === "Policies" ? (policyNext ? "Next due " + policyDayNear(policyNext.end_date, todayIso) : "Your policies and deals")
-      : t === "Energy" ? (energyPounds != null ? "Heading for £" + Math.round(energyPounds).toLocaleString("en-GB") + " this month" : "Electricity and gas")
-      : t === "Gifts" ? giftLine
-      : t === "Spotify" ? spotifyTileLine(spotifyHome)
-      : t === "Car" ? carTileLine(carHome, isOwner && roleKnown)
-      : t === "Calendar" ? (calLineShown ? calTileLine(calHome, nowTick) : null)
-      : t === "Post" ? postLine.sub
-      : movePrice > 0 ? "£" + Math.round(movePrice / 1000) + "k house plan" : "Plan the move",
-    ...(t === "Calendar" ? { sub2: todoLine.text, sub2Color: todoLine.tone } : {}),
-    ...(t === "Post" && postLine.sub2 ? { sub2: postLine.sub2, sub2Color: postLine.sub2Color } : {}) }));
-  // Spotify (each your own): signed out after 6 months, or that coming up in the next fortnight (✕ hides it for this sign-in).
-  const spotifyAlert = (() => {
-    if (!roleKnown || !spotifyHome || !spotifyHome.linked) return null;
-    if (spotifyHome.status === "reauth") return { level: "out", title: "Spotify needs you to sign in again", text: "Your plays aren't being saved until you do. Tap to sign in." };
-    const r = spotifyReauth(spotifyHome.consented_at, nowTick);
-    if (!r || r.days > SPOTIFY_REMIND_DAYS || spotifyNoticeSeen === spotifyHome.consented_at) return null;
-    return { level: "low", key: spotifyHome.consented_at, title: "Spotify sign-in runs out " + (r.days <= 0 ? "today" : r.days === 1 ? "tomorrow" : "in " + r.days + " days"), text: "Spotify asks for a fresh sign-in every 6 months. Tap to do it now." };
-  })();
-  // The car (both of you): what Home should flag, less what's been hidden on this phone.
-  const carAlertsShown = carAlerts(carHome, { now: nowTick, today: todayIso, isOwner: isOwner && roleKnown, policyKinds: isOwner ? policyActs.map(p => p.kind) : [] })
-    .filter(a => !carSeen.includes(a.key)).slice(0, 2);
   // Done by itself (v1.46.0, Glyn's phone; v1.45.0 asked first), each once (auto_done) and listed in Post's Done for
   // you with Undo. A bill Monzo took a different amount for this month (one payment, not through a pot, for a bill
   // with a set amount: one that varies fills itself in already): the Budget from that month, and its policy's price.
   const doneRefs = useMemo(() => new Set(autoDone.list.map(d => d.ref)), [autoDone.list]);
   const priceChecks = (() => {
-    if (!isOwner || !roleKnown || !bankMatch || !autoDone.ready) return [];
+    if (!user || !isOwner || !roleKnown || !bankMatch || !autoDone.ready) return [];
     const mk = bankMatch.mk, out = [];
     const all = [...sharedBills.map(b => ({ ref: "s:" + b.id, b, shared: true })), ...glynBills.map(b => ({ ref: "g:" + b.id, b, shared: false }))];
     for (const x of all) {
@@ -13897,7 +13776,7 @@ const calcTimesheetTotals = days => {
   })();
   // To-do jobs linked to a payee who's been paid since the job was last done: ticked for the day it was paid.
   const todoChecks = (() => {
-    if (!isOwner || !roleKnown || !autoDone.ready || !bank.txns.length || !todo.data.jobs.length) return [];
+    if (!user || !isOwner || !roleKnown || !autoDone.ready || !bank.txns.length || !todo.data.jobs.length) return [];
     const out = [];
     for (const job of todo.data.jobs) {
       const hit = todoPaymentFor(job, todo.data.ticks, bank.txns, todayIso);
@@ -14106,7 +13985,7 @@ const calcTimesheetTotals = days => {
   // The timesheet secret to the server once, so timesheets can come in from his email.
   const mailTsSent = useRef(false);
   React.useEffect(() => {
-    if (mailTsSent.current || !isOwner || !roleKnown || mfa.level !== "aal2" || !mailHome.data || !mailHome.data.linked) return;
+    if (mailTsSent.current || !user || !isOwner || !roleKnown || mfa.level !== "aal2" || !mailHome.data || !mailHome.data.linked) return;
     const token = loadText(SK.tsSecret);
     if (!token) return;
     mailTsSent.current = true;
@@ -14133,6 +14012,134 @@ const calcTimesheetTotals = days => {
       setPolicyShare([f]); setTab("Policies"); window.scrollTo(0, 0);
     } catch (e) { showUndoToast(isNetworkError(e) ? "No connection. Try again when you're back online." : "Couldn't get that document. Try again.", null); }
   };
+
+  // Auth loading
+  if (authLoading) {
+    return <div style={{minHeight:"100vh",background:"#0d0f14",display:"flex",flexDirection:"column",alignItems:"center",justifyContent:"center",gap:16}}>
+      <div style={{fontSize:42,opacity:0.7}}>🔐</div>
+      <h1 style={{margin:0,fontSize:18,fontWeight:800,color:"#fff",letterSpacing:3}}><span style={{color:"#4a9eff"}}>V</span>AULTED</h1>
+      <div style={{color:SUBTEXT,fontSize:12.5}}>Checking session...</div>
+    </div>;
+  }
+
+  // Not logged in
+  if (!user) {
+    return <LoginScreen onLogin={u => setUser(u)} />;
+  }
+
+  // Two-step is on for this login and this phone hasn't had a code yet
+  if (mfa.need) {
+    return <TwoStepScreen factorId={mfa.factorId}
+      onDone={()=>{setMfa(m=>({...m,need:false,skipped:false,level:"aal2"}));checkMfa();}}
+      onSkip={()=>setMfa(m=>({...m,need:false,skipped:true}))}
+      onSignOut={handleSignOut}/>;
+  }
+
+  // Data loading - show skeleton matching dashboard shape
+  if ((dataLoading && !bootShown) || !mfa.checked) {
+    const skBox = { background:"#141824", borderRadius:12, border:"1px solid #1e2535", animation:"pulse 1.5s ease-in-out infinite" };
+    return (
+      <div style={{minHeight:"100vh",background:"#0d0f14",color:"#e8eaf0",fontFamily:"'DM Sans','Segoe UI',sans-serif",paddingBottom:80}}>
+        <style>{`@keyframes pulse { 0%,100% { opacity: 0.4; } 50% { opacity: 0.7; } }`}</style>
+        <div style={{background:"linear-gradient(135deg,#1a1f2e,#0d1117)",borderBottom:"1px solid #1e2535",padding:"14px 14px 12px",position:"sticky",top:0,zIndex:10}}>
+          <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:10}}>
+            <h1 style={{margin:0,fontSize:20,fontWeight:800,color:"#fff",letterSpacing:3}}><span style={{color:"#4a9eff"}}>V</span>AULTED</h1>
+            <div style={{color:"#4a9eff",fontSize:12.5,fontWeight:600}}>Loading...</div>
+          </div>
+        </div>
+        <div style={{padding:"14px 12px"}}>
+          <div style={{...skBox, height:80, marginBottom:14}}/>
+          <div style={{display:"grid",gridTemplateColumns:"1fr 1fr 1fr",gap:8,marginBottom:14}}>
+            <div style={{...skBox, height:62}}/>
+            <div style={{...skBox, height:62}}/>
+            <div style={{...skBox, height:62}}/>
+          </div>
+          <div style={{...skBox, height:140, marginBottom:14}}/>
+          <div style={{...skBox, height:200}}/>
+        </div>
+      </div>
+    );
+  }
+
+
+  const bankLinkInfo=bank.link&&bank.link.linked?bank.link:null;
+  const bankAttention=!bankLinkInfo||!mfaAal2||linkSheet?null
+    :bankLinkInfo.status==="reauth"?"Your Monzo link has stopped. Tap to link it again."
+    :bankLinkInfo.status==="approve"&&!(bankLinkInfo.authorisedAt&&Date.now()-Date.parse(bankLinkInfo.authorisedAt)<20*60000)?"Monzo wants you to approve Vaulted again (it asks every 90 days). Tap to do it."
+    :null;
+  // Home's sections and Finance's tabs (the hidden ones too when Diag's "Show hidden tabs" is on).
+  const financeTabs = isOwner ? FINANCE_TABS : PARTNER_FINANCE_TABS;
+  const financeTabsShown = isOwner && showHiddenTabs ? [...FINANCE_TABS, ...HIDDEN_TABS] : financeTabs;
+  const inFinance = financeTabsShown.includes(tab);
+  const goTab = t => { haptic(); setTab(t); window.scrollTo(0, 0); };
+  const homePayday = (() => {
+    const today = new Date(nowTick); today.setHours(0, 0, 0, 0);
+    const date = upcomingPayday(new Date(nowTick));
+    return { date, days: Math.round((date - today) / DAY_MS) };
+  })();
+  // This phone's own policies in their "time to act" window (quotes, renewal price, switching), soonest
+  // first, and the next one due. Each of you sees your own here (v1.44.0; Glyn's only before).
+  const livePolicies = myPolicies ? myPolicies.filter(p => !p.archived && p.end_date) : [];
+  const policyActs = livePolicies.filter(p => policyStatus(p, todayIso).k === "act").sort((a, b) => a.end_date.localeCompare(b.end_date));
+  const policyKey = p => p.id + ":" + p.end_date;   // a renewal (new end date) counts as new
+  const policyActsNew = policyActs.filter(p => !policySeen.includes(policyKey(p)));
+  const policyNext = livePolicies.filter(p => p.end_date >= todayIso).sort((a, b) => a.end_date.localeCompare(b.end_date))[0] || null;
+  const energyPounds = homeEnergyPounds(homeEnergy, new Date(nowTick));
+  // Gifts: Christmas ticks through November and up to Christmas Day, otherwise the next birthday.
+  const giftLine = (() => {
+    if (!gifts.length) return "Birthdays and Christmas";
+    const now = new Date(nowTick), y = now.getFullYear();
+    if (now.getMonth() === 10 || (now.getMonth() === 11 && now.getDate() <= 25)) {
+      const n = gifts.filter(g => g.christmas_year === y).length;
+      const toGo = Math.round((new Date(y, 11, 25) - new Date(y, now.getMonth(), now.getDate())) / DAY_MS);
+      return n ? n + " ticked for Christmas" : toGo === 0 ? "Christmas today" : "Christmas in " + toGo + " days";
+    }
+    const next = gifts.map(g => ({ g, b: nextBirthday(g.dob) })).filter(x => x.b).sort((a, b) => a.b.days - b.b.days)[0];
+    if (!next) return "Birthdays and Christmas";
+    return next.g.name + "'s birthday " + (next.b.days === 0 ? "today" : next.b.days === 1 ? "tomorrow" : next.b.next.toLocaleDateString("en-GB", { day: "numeric", month: "short" }));
+  })();
+  const movePrice = movePlan && movePlan.mc ? Number(movePlan.mc.newPrice) || 0 : 0;
+  // Calendar's tile (v1.42.0): the calendar's next thing, then the To-do list's line under it. Hollie's
+  // shows even when Glyn's calendar isn't connected, for To-do (just its line then).
+  const todoSecs = todoSections(todo.data, todayIso);
+  const todoDue = todoSecs.due.length;   // on the Calendar page's To-do tab too
+  const todoLine = todoTileLine(todo.data, todayIso, todoSecs);
+  const calLineShown = isOwner || !!(calHome && calHome.linked);
+  // Post's tile (v1.46.0): what needs him, or what Vaulted's done for him today.
+  const postLine = (() => {
+    const h = mailHome.data;
+    if (!h) return { sub: "Your email" };
+    if (!h.linked) return { sub: "Connect your email" };
+    if (h.status === "reauth") return { sub: "Connect your email again", sub2: "Google signed Vaulted out", sub2Color: "#ffb84a" };
+    const today = autoDone.list.filter(d => !d.undone_at && Date.now() - Date.parse(d.at) < 86400000).length;
+    const doneText = today ? today + " done for you today" : null;
+    if (h.needs > 0) return { sub: doneText || (h.synced_at ? "Checked " + mailAgo(h.synced_at) : "Your email"), sub2: h.needs + (h.needs === 1 ? " needs you" : " need you"), sub2Color: "#ffb84a" };
+    const doneLine = doneText ? { sub2: doneText, sub2Color: "#00c88c" } : {};
+    if (h.waiting > 0 && mfa.level === "aal2") return { sub: "Reading your new post…", ...doneLine };
+    return { sub: "Nothing needs you", ...doneLine };
+  })();
+  const sectionTiles = (isOwner ? SECTION_TABS : PARTNER_SECTION_TABS).filter(t => t === "Spotify" || t === "Calendar" ? roleKnown : t === "Post" ? isOwner && roleKnown : true).map(t => ({ t,
+    sub: t === "Policies" ? (policyNext ? "Next due " + policyDayNear(policyNext.end_date, todayIso) : "Your policies and deals")
+      : t === "Energy" ? (energyPounds != null ? "Heading for £" + Math.round(energyPounds).toLocaleString("en-GB") + " this month" : "Electricity and gas")
+      : t === "Gifts" ? giftLine
+      : t === "Spotify" ? spotifyTileLine(spotifyHome)
+      : t === "Car" ? carTileLine(carHome, isOwner && roleKnown)
+      : t === "Calendar" ? (calLineShown ? calTileLine(calHome, nowTick) : null)
+      : t === "Post" ? postLine.sub
+      : movePrice > 0 ? "£" + Math.round(movePrice / 1000) + "k house plan" : "Plan the move",
+    ...(t === "Calendar" ? { sub2: todoLine.text, sub2Color: todoLine.tone } : {}),
+    ...(t === "Post" && postLine.sub2 ? { sub2: postLine.sub2, sub2Color: postLine.sub2Color } : {}) }));
+  // Spotify (each your own): signed out after 6 months, or that coming up in the next fortnight (✕ hides it for this sign-in).
+  const spotifyAlert = (() => {
+    if (!roleKnown || !spotifyHome || !spotifyHome.linked) return null;
+    if (spotifyHome.status === "reauth") return { level: "out", title: "Spotify needs you to sign in again", text: "Your plays aren't being saved until you do. Tap to sign in." };
+    const r = spotifyReauth(spotifyHome.consented_at, nowTick);
+    if (!r || r.days > SPOTIFY_REMIND_DAYS || spotifyNoticeSeen === spotifyHome.consented_at) return null;
+    return { level: "low", key: spotifyHome.consented_at, title: "Spotify sign-in runs out " + (r.days <= 0 ? "today" : r.days === 1 ? "tomorrow" : "in " + r.days + " days"), text: "Spotify asks for a fresh sign-in every 6 months. Tap to do it now." };
+  })();
+  // The car (both of you): what Home should flag, less what's been hidden on this phone.
+  const carAlertsShown = carAlerts(carHome, { now: nowTick, today: todayIso, isOwner: isOwner && roleKnown, policyKinds: isOwner ? policyActs.map(p => p.kind) : [] })
+    .filter(a => !carSeen.includes(a.key)).slice(0, 2);
   // Hollie's summary figures: the joint account's balance and its pots, from Glyn's phone.
   const sharedJointRow = sharedLeft && sharedLeft.rows ? (sharedLeft.rows.find(r => r.type === "uk_retail_joint") || sharedLeft.rows[0] || null) : null;
   const partnerStats = [
