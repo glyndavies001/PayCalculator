@@ -1057,7 +1057,7 @@ function parseTierOverride(v) {
   if (typeof v === "object" && Number.isInteger(v.tierIdx)) return v.period === getCurrentPayPeriodKey() ? v.tierIdx : null;
   return null;
 }
-const APP_VERSION = "1.47.2";
+const APP_VERSION = "1.47.3";
 // What's new: after an update, a note of what's changed shows once on each phone (every version
 // since it was last opened; not on a new install), and again from Diag → App & Status.
 // Add an entry, newest first, with every update you'd notice. Each point is {b: bold start, t: the rest}.
@@ -1066,6 +1066,9 @@ const newsFor = (notes, isOwner) => notes
   .map(n => ({ ...n, items: n.items.filter(it => (!it.owner || isOwner) && (!it.partner || !isOwner)) }))
   .filter(n => n.items.length);
 const WHATS_NEW = [
+  { v: "1.47.3", date: "13 Dec 2026", items: [
+    { b: "Your rota", t: " — Vaulted now reads your rota when it comes from your manager's own email address, or when you forward it to yourself, so your shifts still go in your calendar.", owner: true },
+  ] },
   { v: "1.47.2", date: "13 Dec 2026", items: [
     { b: "Fuel price", t: " — fixed Vaulted wrongly saying Fuel Finder didn't accept your keys. The car's checks now always run on Vaulted's London server (Fuel Finder only answers from the UK). If Fuel Finder turns a check away, Vaulted says it couldn't reach it and tries again.", owner: true },
   ] },

@@ -4,7 +4,8 @@
 //   • lists his new emails in Post (mail_items: sender, subject and the start of the text; 60 days kept),
 //   • keeps Xero's payslips (unlocked with the password in inbox_config) and PDFs from the providers in his
 //     Policies in the private inbox bucket and inbox_items: his phone saves the payslips and files the documents,
-//   • reads JLI's rota ("Your Shift Schedule - Week N") into work_shifts, which his phone puts in the calendar,
+//   • reads JLI's rota ("Your Shift Schedule - Week N") into work_shifts, which his phone puts in the calendar
+//     (from JLI's system, from his manager's own address since Week 51, or forwarded by him: v1.47.3),
 //   • sends JLI's timesheets ("Your Timesheet Summary") to /api/timesheet, as his old timesheet script did.
 // His phone has Claude read each email for Post's flags. Nothing is ever sent, changed or deleted in Gmail.
 //
@@ -347,13 +348,18 @@ export function fromProvider(row, terms) {
   const nm = words(row.from_name);
   return (terms.names || []).some(n => { const t = words(n).trim(); return t.length >= 3 && nm.includes(" " + t + " "); });
 }
+// JLI's domains: its system sends from jlitrading.co.uk, its people (and Glyn's work address) use jlitrading.com.
+const JLI_DOMAINS = ["jlitrading.co.uk", "jlitrading.com"];
+export const fromJli = dom => JLI_DOMAINS.some(d => dom === d || dom.endsWith("." + d));
 // What Vaulted does with an email: payslip | rota | timesheet | policy | null (Post only).
 export function kindOf(row, atts, terms, me) {
   const dom = domainOf(row.from_addr), subj = String(row.subject || "");
+  // The rota (v1.47.3): from JLI's system, from his manager's own address (Week 51 came that way, and his work
+  // email didn't pass it on), or forwarded by him, from his work address or this Gmail.
+  if (/shift schedule/i.test(subj) && (fromJli(dom) || (me && row.from_addr === me))) return "rota";
   if (me && row.from_addr === me) return null;   // his own (a forward, say)
   const pdf = atts.some(isPdf);
   if ((dom === "xero.com" || dom.endsWith(".xero.com")) && /pay\s?slip/i.test(subj) && pdf) return "payslip";
-  if ((dom === "jlitrading.co.uk" || dom.endsWith(".jlitrading.co.uk")) && /shift schedule/i.test(subj)) return "rota";
   if ((dom === "jlitrading.co.uk" || dom.endsWith(".jlitrading.co.uk")) && /timesheet summary/i.test(subj)) return "timesheet";
   if (pdf && fromProvider(row, terms)) return "policy";
   return null;
@@ -363,22 +369,30 @@ export function kindOf(row, atts, terms, me) {
 // "Mon / 23/11 / 08:15 / 30m / 17:00", "Thu / 26/11 / 🌴 Holiday / Full Day", "Sat / 28/11 / Off": each day
 // as {day, kind work|holiday|off, start, end, lunch (minutes), note}. The year's the email's, or the one
 // next to it for a rota sent across New Year.
+// The email's plain-text version (what a forward or his manager's copy is read from, v1.47.3) has each row on
+// one line after the day, with bold marks: "*Mon*" / "14/12 08:15 30m 17:00", "*Fri*" / "18/12 🌴 Holiday Full Day —".
 const DOW = /^(mon|tue|wed|thu|fri|sat|sun)[a-z]*\.?$/i;
+const DATE_ROW = /^(\d{1,2})\/(\d{1,2})(?:\/(\d{2,4}))?(?:\s+(.*))?$/;
+const DOW_DATE_ROW = /^(mon|tue|wed|thu|fri|sat|sun)[a-z]*\.?,?\s+(\d{1,2})\/(\d{1,2})(?:\/(\d{2,4}))?(?:\s+(.*))?$/i;
+// A row's cells when they're on one line: times, a lunch ("30m", "1 hr", "1h 30m") or any other word.
+export const rowCells = s => String(s || "").match(/\d{1,2}[:.]\d{2}|\d\s*h(?:r|our)?s?(?:\s*\d{1,2}\s*m(?:in(?:ute)?s?)?)?(?![a-z])|\d{1,3}\s*m(?:in(?:ute)?s?)?(?![a-z])|\S+/gi) || [];
 export function parseRota(text, receivedIso) {
-  const lines = tidyText(decodeEntities(text)).split("\n").map(s => s.trim()).filter(Boolean);
+  const lines = tidyText(decodeEntities(text)).split("\n").map(s => s.trim().replace(/^[*_]+|[*_]+$/g, "").trim()).filter(Boolean);
   const wm = /\bweek\s+(\d{1,2})\b/i.exec(lines.join(" "));
-  const marks = [];
-  for (let i = 0; i < lines.length - 1; i++) {
-    const dm = /^(\d{1,2})\/(\d{1,2})(?:\/(\d{2,4}))?$/.exec(lines[i + 1]);
-    if (DOW.test(lines[i]) && dm) marks.push({ i, d: +dm[1], m: +dm[2], y: dm[3] ? +dm[3] : null });
+  const marks = [];   // each day: where its row starts (i), its first line after the day and date (from), its cells on the date's line
+  for (let i = 0; i < lines.length; i++) {
+    const both = DOW_DATE_ROW.exec(lines[i]);
+    if (both) { marks.push({ i, from: i + 1, d: +both[2], m: +both[3], y: both[4] ? +both[4] : null, cells: rowCells(both[5]) }); continue; }
+    const dm = i + 1 < lines.length ? DATE_ROW.exec(lines[i + 1]) : null;
+    if (DOW.test(lines[i]) && dm) marks.push({ i, from: i + 2, d: +dm[1], m: +dm[2], y: dm[3] ? +dm[3] : null, cells: rowCells(dm[4]) });
   }
   if (!marks.length) return null;
   const rec = Date.parse(receivedIso) || Date.now();
   const days = [];
   marks.forEach((mk, k) => {
-    let end = k + 1 < marks.length ? marks[k + 1].i : lines.findIndex((l, j) => j > mk.i + 1 && /^total\b/i.test(l));
-    if (end < 0) end = Math.min(lines.length, mk.i + 8);
-    const block = lines.slice(mk.i + 2, end);
+    let end = k + 1 < marks.length ? marks[k + 1].i : lines.findIndex((l, j) => j >= mk.from && /^total\b/i.test(l));
+    if (end < 0) end = Math.min(lines.length, mk.from + 6);
+    const block = mk.cells.concat(lines.slice(mk.from, end));
     let y = mk.y != null ? (mk.y < 100 ? 2000 + mk.y : mk.y) : new Date(rec).getUTCFullYear();
     let t = Date.UTC(y, mk.m - 1, mk.d);
     if (mk.y == null) { if (t - rec > 180 * DAY) t = Date.UTC(y - 1, mk.m - 1, mk.d); else if (rec - t > 180 * DAY) t = Date.UTC(y + 1, mk.m - 1, mk.d); }
@@ -403,6 +417,8 @@ export function parseRota(text, receivedIso) {
   });
   return days.length ? { week: wm ? +wm[1] : null, days } : null;
 }
+// What Post says Vaulted did with a rota.
+export const rotaNote = rota => (rota.week ? "Week " + rota.week + "'s shifts" : "Your shifts") + " are in your calendar";
 // "3 working days, 2 on holiday" for Done for you.
 export function rotaLine(days) {
   const w = days.filter(d => d.kind === "work").length, h = days.filter(d => d.kind === "holiday").length;
@@ -607,7 +623,7 @@ async function takeMessage(ctx, id) {
       if (rota) {
         await saveRota(owner, rota, row);
         row.handled = "rota";
-        row.handled_note = (rota.week ? "Week " + rota.week + "'s shifts" : "Your shifts") + " are in your calendar";
+        row.handled_note = rotaNote(rota);
       }
     } else if (kind === "timesheet") {
       if (Date.parse(row.received_at) < linkedMs - TS_MARGIN_MS) {   // the old script had it
@@ -638,6 +654,29 @@ async function retryTimesheets(ctx) {
     if (!s.ok) break;
     await db("PATCH", `mail_items?gmail_id=eq.${enc(row.gmail_id)}`, { handled: "timesheet", handled_note: "Vaulted added it to Timesheet" }, "return=minimal");
     n++;
+  }
+  return n;
+}
+// Rota emails from the last fortnight that weren't read when they came in (one forwarded before v1.47.3 could
+// read it, say): newest first, a few each run.
+async function retryRotas(ctx) {
+  const since = iso(Date.now() - 14 * DAY);
+  const rows = (await db("GET", `mail_items?user_id=eq.${ctx.owner}&handled=is.null&subject=ilike.${enc("*shift schedule*")}&received_at=gte.${enc(since)}&select=gmail_id,from_addr,subject,received_at&order=received_at.desc&limit=5`)) || [];
+  let n = 0;
+  for (const row of rows) {
+    if (kindOf(row, [], ctx.terms, ctx.me) !== "rota") continue;
+    try {
+      const r = await call(ctx.link, ctx.cfg, `/messages/${enc(row.gmail_id)}`, { format: "full" });
+      if (!r.ok) continue;
+      const rota = parseRota(textOf(r.data), row.received_at);
+      if (!rota) continue;
+      await saveRota(ctx.owner, rota, row);
+      await db("PATCH", `mail_items?gmail_id=eq.${enc(row.gmail_id)}`, { handled: "rota", handled_note: rotaNote(rota) }, "return=minimal");
+      n++;
+    } catch (e) {
+      if (e instanceof Dead || e instanceof MailError) throw e;
+      console.error("rota", String((e && e.message) || e));
+    }
   }
   return n;
 }
@@ -675,11 +714,12 @@ export async function sync(cfg) {
     let added = 0;
     await pool(take, 3, async id => { if (await takeMessage(ctx, id)) added++; });
     const resent = await retryTimesheets(ctx);
+    const rotas = await retryRotas(ctx);
     await db("DELETE", `mail_items?user_id=eq.${owner}&received_at=lt.${enc(iso(started - KEEP_DAYS * DAY))}`, null, "return=minimal");
     const patch = { last_error: null };
     if (fresh.length <= MAX_NEW) patch.synced_at = iso(started);   // caught up (otherwise the rest next time, from the same place)
     await putLink(patch);
-    return { checked: 1, added, more: fresh.length - take.length, resent };
+    return { checked: 1, added, more: fresh.length - take.length, resent, rotas };
   } catch (e) {
     if (e instanceof Dead) { await putLink({ status: "reauth", last_error: null }); return { checked: 1, status: "reauth" }; }
     console.error("sync", String((e && e.message) || e));
