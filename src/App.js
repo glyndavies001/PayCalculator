@@ -397,7 +397,8 @@ const SK = {
   todo:         "vaulted_todo",          // To-do: the last jobs, ticks and quotes read, so it shows straight away
   credit:       "vaulted_credit",        // Credit scores: this login's, kept with its user id (v1.43.0)
   policyView:   "vaulted_policy_view",   // Policies: yours or the other one's, last looked at on this phone (v1.44.0)
-  checkSeen:    "vaulted_check_seen",    // To check: price changes and to-do payments put aside or done (v1.45.0)
+  checkSeen:    "vaulted_check_seen",    // To check (v1.45.0 only): no longer used
+  mailHome:     "vaulted_mail_home",     // Post's tile: connected or not, and counts (v1.46.0)
   // Below kept for backward compat - falls back to defaults if missing
   collapsed:    "vaulted_cat_collapsed", // which category cards are folded (device-local)
   billSort:     "vaulted_bill_sort",      // how bills are ordered inside a category
@@ -1029,7 +1030,7 @@ function parseTierOverride(v) {
   if (typeof v === "object" && Number.isInteger(v.tierIdx)) return v.period === getCurrentPayPeriodKey() ? v.tierIdx : null;
   return null;
 }
-const APP_VERSION = "1.45.0";
+const APP_VERSION = "1.46.0";
 // What's new: after an update, a note of what's changed shows once on each phone (every version
 // since it was last opened; not on a new install), and again from Diag → App & Status.
 // Add an entry, newest first, with every update you'd notice. Each point is {b: bold start, t: the rest}.
@@ -1038,10 +1039,13 @@ const newsFor = (notes, isOwner) => notes
   .map(n => ({ ...n, items: n.items.filter(it => (!it.owner || isOwner) && (!it.partner || !isOwner)) }))
   .filter(n => n.items.length);
 const WHATS_NEW = [
+  { v: "1.46.0", date: "12 Dec 2026", items: [
+    { b: "Post 📬", t: " — a new tile on Home with your email. Claude flags anything that needs you, and you can read each one in Vaulted or open it in Gmail. Connect it in Diag → Email (Vaulted can only read it).", owner: true },
+    { b: "Done for you", t: " — no more approving: a bill Monzo took a different amount for, to-do jobs you've paid for and policy documents from your email all happen by themselves. Post lists each one, with Undo.", owner: true },
+    { b: "From your email", t: " — payslips, timesheets and your rota come in by themselves, and your shifts go in your calendar. A bill that emails its amount (Tesco Mobile, say) updates the Budget when it changes.", owner: true },
+  ] },
   { v: "1.45.0", date: "12 Dec 2026", items: [
-    { b: "Payslips from your email", t: " — once the Google script's added, Xero's payslip emails come into Vaulted by themselves: unlocked with your password and saved as if you'd added them, so Payslips and the Pay Calc keep up.", owner: true },
-    { b: "To check", t: " — a new card on Home for things to approve: documents your providers email (check them, then save as usual), a bill Monzo took a different amount for (update the Budget and its policy), and to-do jobs you've paid for.", owner: true },
-    { b: "To-do from payments", t: " — in a job, tap 💳 Tick it from a Monzo payment and pick who you pay for it. When they're paid, To check asks whether to tick it.", owner: true },
+    { b: "To-do from payments", t: " — in a job, tap 💳 Tick it from a Monzo payment and pick who you pay for it.", owner: true },
     { b: "MOT and car tax", t: " — their policies take DVLA's dates by themselves now.", owner: true },
   ] },
   { v: "1.44.0", date: "12 Dec 2026", items: [
@@ -1337,7 +1341,7 @@ function verCmp(a, b) {
 // v1.41.0. Spotify (v1.36.0) and Policies were Glyn's only; from v1.44.0 Hollie has both too (her own
 // Spotify; Policies shows both of theirs). Spotify shows once the role has loaded.
 const FINANCE_TABS = ["Overview","Budget","Savings","Pay Calc","Settle Up","Timesheet","Payslips"];   // Savings: v1.41.0
-const SECTION_TABS = ["Calendar","Policies","Energy","Car","Gifts","Move","Spotify"];
+const SECTION_TABS = ["Calendar","Post","Policies","Energy","Car","Gifts","Move","Spotify"];   // Post: Glyn's email (v1.46.0)
 // Hollie's Finance tabs and sections, and every page she can open.
 const PARTNER_FINANCE_TABS = ["Overview","Budget","Savings","Pay Calc","Settle Up","Cards"];   // Cards: Hollie's only (v1.35.0)
 const PARTNER_SECTION_TABS = ["Calendar","Policies","Energy","Car","Gifts","Move","Spotify"];   // all of them from v1.44.0
@@ -3237,6 +3241,7 @@ const ICON = {
   music: "M9 18V5l12-2v13 M3 18a3 3 0 1 0 6 0a3 3 0 1 0-6 0z M15 16a3 3 0 1 0 6 0a3 3 0 1 0-6 0z",
   car: "M19 17h2c.6 0 1-.4 1-1v-3c0-.9-.7-1.7-1.5-1.9C18.7 10.6 16 10 16 10s-1.3-1.4-2.2-2.3c-.5-.4-1.1-.7-1.8-.7H5c-.6 0-1.1.4-1.4.9l-1.4 2.9A3.7 3.7 0 0 0 2 12v4c0 .6.4 1 1 1h2 M9 17h6 M5 17a2 2 0 1 0 4 0a2 2 0 1 0-4 0z M15 17a2 2 0 1 0 4 0a2 2 0 1 0-4 0z",
   calendar: "M8 2v4 M16 2v4 M5 4h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2z M3 10h18 M8 14h.01 M12 14h.01 M16 14h.01 M8 18h.01 M12 18h.01",
+  mail: "M4 4h16a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2z M22 6l-10 7L2 6",
 };
 function LineIcon({ d, size = 20, color = SUBTEXT, width = 1.9 }) {
   return (
@@ -3255,6 +3260,7 @@ const SECTION_LOOK = {
   Spotify:  { icon: ICON.music,  color: "#1ed760", tint: "rgba(30,215,96,0.14)" },
   Car:      { icon: ICON.car,    color: "#ff8c4a", tint: "rgba(255,140,74,0.14)" },
   Calendar: { icon: ICON.calendar, color: "#4ad0e0", tint: "rgba(74,208,224,0.14)" },
+  Post:     { icon: ICON.mail,   color: "#7aa2ff", tint: "rgba(122,162,255,0.15)" },
 };
 // Finance's pages, as tabs under the top bar (two rows when the hidden ones are shown).
 function FinanceTabs({ tabs, tab, onGo }) {
@@ -4318,6 +4324,78 @@ function policyBudgetChange(p, bills, price, period, startDate, today) {
   return { ref: p.bill_ref, name: hit.bill.name, part: false, from: cur, to: price, mk };
 }
 
+// A policy saved from a checked form with its new files: the Policies page's Save, and (v1.46.0) documents from
+// email filed by themselves. {ok, id, row (as saved), uploaded (paths), change (to the Budget, or null)} or {ok: false, err}.
+async function savePolicyCore({ user, f, base, files, bills, today, budget = true }) {
+  const pn = parseFloat(String(f.price).replace(/[^0-9.]/g, ""));
+  const price = isFinite(pn) && pn >= 0 && String(f.price).trim() !== "" ? Math.round(pn * 100) / 100 : null;
+  const id = base ? base.id : genUUID();
+  const docs = base && Array.isArray(base.docs) ? [...base.docs] : [];
+  const uploaded = [];
+  for (const file of (files || [])) {
+    const docId = genUUID();
+    const path = user.id + "/" + id + "/" + docId + "." + file.ext;
+    const { error } = await trackSave(policyFiles().upload(path, file.blob, { contentType: file.mime, upsert: false }));
+    if (error) {
+      if (uploaded.length) policyFiles().remove(uploaded).catch(() => {});
+      reportDbError("savePolicyFile", error);
+      return { ok: false, err: "Couldn't save " + file.name + ": " + error.message };
+    }
+    uploaded.push(path);
+    docs.push({ id: docId, path, name: file.label || policyFileLabel(file.name), mime: file.mime, size: file.blob.size, kind: file.docType || "other", added: today });
+  }
+  const period = price != null ? (f.price_period || "month") : null;
+  const src = (files || []).find(x => x.docType !== "terms") || (files || [])[0];
+  const priceDate = src && f.start_date ? f.start_date : today;
+  const change = budget ? policyBudgetChange(base, bills, price, period, f.start_date, today) : null;
+  const row = {
+    id, user_id: user.id, kind: f.kind || "other",
+    provider: policyTrim(f.provider), name: policyTrim(f.name), policy_number: policyTrim(f.policy_number), cover: policyTrim(f.cover),
+    start_date: f.start_date || null, end_date: f.end_date || null, price, price_period: period,
+    payment: policyTrim(f.payment), auto_renew: f.auto_renew, phone: policyTrim(f.phone), website: policyTrim(f.website),
+    details: f.details.map(d => ({ label: d.label.trim(), value: d.value.trim() })).filter(d => d.label || d.value),
+    prices: policyNextPrices(base && base.prices, price, period, priceDate, src ? (src.label || policyFileLabel(src.name)) : null),
+    docs, notes: policyTrim(f.notes), archived: !!f.archived, updated_at: new Date().toISOString(),
+  };
+  const { data, error } = await trackSave(supabase.from("policies").upsert(row, { onConflict: "id" }).select().single());
+  if (error) {
+    if (uploaded.length) policyFiles().remove(uploaded).catch(() => {});
+    reportDbError("savePolicy", error);
+    return { ok: false, err: "Couldn't save: " + error.message };
+  }
+  reportDbError("savePolicy", null);
+  return { ok: true, id, row: data || row, uploaded, change };
+}
+// Documents from email filed by themselves (v1.46.0, Glyn's phone): read as Policies reads them, then saved to the
+// policy they match (or as a new one) when they're clearly about a policy. Anything unclear is left for Glyn.
+// One result per policy found: {ok: true, policy, created, base, uploaded, change, names} or {ok: false, why, names}.
+async function autoFilePolicies({ user, files, list, bills, today }) {
+  const preps = [];
+  for (const file of files) {
+    try { const p = await preparePolicyFile(file); if (p.blob.size <= POLICY_FILE_MAX) preps.push(p); }
+    catch (e) { console.error("Couldn't open " + (file && file.name), e); }
+  }
+  if (!preps.length) return [{ ok: false, why: "Vaulted couldn't open the document.", names: files.map(x => x.name), files: files.map(x => x.name) }];
+  const res = await readPolicyBatch(preps, false, "");
+  const out = [];
+  let mine = [...list];
+  for (const g of res.groups) {
+    const fs = g.idx.map(i => ({ ...preps[i], docType: res.types[i] || "other", label: res.names[i] || policyFileLabel(preps[i].name) }));
+    const names = fs.map(x => x.label), fileNames = fs.map(x => x.name);
+    const termsOnly = fs.length > 0 && fs.every(x => x.docType === "terms");
+    const match = policyMatch(mine, g.read);
+    const clear = !!g.read && (!!match || (fs.some(x => x.docType !== "other") && !!(g.read.provider || g.read.policy_number)));
+    if (!clear) { out.push({ ok: false, why: g.why || "Vaulted couldn't tell it's about one of your policies.", names, files: fileNames }); continue; }
+    const f = match ? policyMergeRead(policyFormOf(match), g.read, termsOnly) : policyFormFromRead(g.read);
+    if (!policyTrim(f.name) && !policyTrim(f.provider) && !policyTrim(f.policy_number)) { out.push({ ok: false, why: "Vaulted couldn't tell whose policy it is.", names, files: fileNames }); continue; }
+    const saved = await savePolicyCore({ user, f, base: match, files: fs, bills, today, budget: true });
+    if (!saved.ok) { out.push({ ok: false, why: saved.err, names, files: fileNames }); continue; }
+    mine = [...mine.filter(p => p.id !== saved.id), saved.row];
+    out.push({ ok: true, policy: saved.row, created: !match, base: match || null, uploaded: saved.uploaded, change: saved.change, names, files: fileNames });
+  }
+  return out;
+}
+
 // Both of you (v1.44.0): each sees every policy, yours and the other one's, and changes only your own.
 // Glyn's phone needs a two-step session for them, as before; Hollie's uses her normal sign-in.
 function PoliciesPage({ user, isOwner = true, mfa, onEnterCode, reloadTick, shared, onSharedTaken, bills, onBillAmount, onListChange, openRequest, onOpenTaken }) {
@@ -4483,55 +4561,19 @@ function PoliciesPage({ user, isOwner = true, mfa, onEnterCode, reloadTick, shar
     const e = edit;
     if (!e || e.saving || !user) return;
     const f = e.form;
-    const pn = parseFloat(String(f.price).replace(/[^0-9.]/g, ""));
-    const price = isFinite(pn) && pn >= 0 && String(f.price).trim() !== "" ? Math.round(pn * 100) / 100 : null;
     const was = e.mode === "edit" ? e.policy : (e.useMatch ? e.match : null);
     const base = was ? (listRef.current.find(x => x.id === was.id) || was) : null;
     if (!policyTrim(f.name) && !policyTrim(f.provider) && !policyTrim(f.policy_number)) {
       setEdit(x => ({ ...x, err: "Add the provider or what it's for, so you can find it." }));
       return;
     }
-    const id = base ? base.id : genUUID();
     setEdit(x => ({ ...x, saving: true, err: "" }));
-    const docs = base && Array.isArray(base.docs) ? [...base.docs] : [];
-    const uploaded = [];
-    for (const file of (e.files || [])) {
-      const docId = genUUID();
-      const path = user.id + "/" + id + "/" + docId + "." + file.ext;
-      const { error } = await trackSave(policyFiles().upload(path, file.blob, { contentType: file.mime, upsert: false }));
-      if (error) {
-        if (uploaded.length) policyFiles().remove(uploaded).catch(() => {});
-        reportDbError("savePolicyFile", error);
-        setEdit(x => x && ({ ...x, saving: false, err: "Couldn't save " + file.name + ": " + error.message }));
-        return;
-      }
-      uploaded.push(path);
-      docs.push({ id: docId, path, name: file.label || policyFileLabel(file.name), mime: file.mime, size: file.blob.size, kind: file.docType || "other", added: today });
-    }
-    const period = price != null ? (f.price_period || "month") : null;
-    const src = (e.files || []).find(x => x.docType !== "terms") || (e.files || [])[0];
-    const priceDate = src && f.start_date ? f.start_date : today;
-    const change = e.budget ? policyBudgetChange(base, bills, price, period, f.start_date, today) : null;
-    const row = {
-      id, user_id: user.id, kind: f.kind || "other",
-      provider: policyTrim(f.provider), name: policyTrim(f.name), policy_number: policyTrim(f.policy_number), cover: policyTrim(f.cover),
-      start_date: f.start_date || null, end_date: f.end_date || null, price, price_period: period,
-      payment: policyTrim(f.payment), auto_renew: f.auto_renew, phone: policyTrim(f.phone), website: policyTrim(f.website),
-      details: f.details.map(d => ({ label: d.label.trim(), value: d.value.trim() })).filter(d => d.label || d.value),
-      prices: policyNextPrices(base && base.prices, price, period, priceDate, src ? (src.label || policyFileLabel(src.name)) : null),
-      docs, notes: policyTrim(f.notes), archived: !!f.archived, updated_at: new Date().toISOString(),
-    };
-    const { data, error } = await trackSave(supabase.from("policies").upsert(row, { onConflict: "id" }).select().single());
-    if (error) {
-      if (uploaded.length) policyFiles().remove(uploaded).catch(() => {});
-      reportDbError("savePolicy", error);
-      setEdit(x => x && ({ ...x, saving: false, err: "Couldn't save: " + error.message }));
-      return;
-    }
-    reportDbError("savePolicy", null);
+    const res = await savePolicyCore({ user, f, base, files: e.files, bills, today, budget: e.budget });
+    if (!res.ok) { setEdit(x => x && ({ ...x, saving: false, err: res.err })); return; }
     haptic("success");
-    listRef.current = [...listRef.current.filter(p => p.id !== id), data || row];   // (the next in a batch is matched against it)
-    setList(l => [...l.filter(p => p.id !== id), data || row]);
+    const id = res.id, change = res.change;
+    listRef.current = [...listRef.current.filter(p => p.id !== id), res.row];   // (the next in a batch is matched against it)
+    setList(l => [...l.filter(p => p.id !== id), res.row]);
     if (change && onBillAmount) onBillAmount(change.ref, change.to, change.mk);
     if (e.mode === "doc" && e.of > 1) {
       batchSaved.current++;
@@ -8048,7 +8090,7 @@ const calLower = s => (s ? s.charAt(0).toLowerCase() + s.slice(1) : "");
 // and its end, the MOT and car tax (DVLA's dates when it's set up, else Policies'), and (v1.42.1) every
 // to-do job with a date. Only days still to come; a family that isn't loaded yet is left out, so the
 // server leaves its events alone.
-function calPushItems({ policies, carHome, today, todo = null }) {
+function calPushItems({ policies, carHome, today, todo = null, shifts = null }) {
   const items = [], families = ["payday"];
   const [y, m] = today.split("-").map(Number);
   for (let i = 0, n = 0; i < 8 && n < 6; i++) {
@@ -8086,6 +8128,11 @@ function calPushItems({ policies, carHome, today, todo = null }) {
       if (!r.st.due) continue;
       items.push({ key: "todo:" + r.job.id, family: "todo", title: TODO_CAL_MARK + r.job.title, date: r.st.due < today ? today : r.st.due, remind: 360 });
     }
+  }
+  // His shifts from the rota emails (v1.46.0): working days at their times, holidays all day.
+  if (Array.isArray(shifts)) {
+    families.push("shift");
+    items.push(...shiftCalItems(shifts, today));
   }
   return { families, items };
 }
@@ -8570,7 +8617,8 @@ function useTodoData(user, tick) {
 
 // Calendar → To-do. onToast(msg, undo) is Vaulted's undo toast; onAddBill puts a one-off in the Budget
 // and gives back its id; schedBills (the Budget's one-offs) says whether it's still there.
-// payees (v1.45.0): who's been paid from Monzo, on Glyn's phone (null elsewhere): a job can be linked to one.
+// payees (v1.45.0): who's been paid from Monzo, on Glyn's phone (null elsewhere): a job can be linked to one, and
+// (v1.46.0) a payment to them ticks it.
 function TodoPage({ todo, myId, isOwner, schedBills, onAddBill, onToast, payees = null }) {
   const { data, state, reload, change } = todo;
   const today = localISO();
@@ -8724,7 +8772,7 @@ function TodoPage({ todo, myId, isOwner, schedBills, onAddBill, onToast, payees 
     haptic(p ? "success" : undefined);
     const { error } = await trackSave(supabase.from("todo_jobs").update(fields).eq("id", job.id));
     if (error) { failed("todoPayee", error); return; }
-    setSheetNote({ ok: true, text: p ? "When you pay " + p.name + ", Vaulted asks whether to tick this." : "It's not linked to a payment now." });
+    setSheetNote({ ok: true, text: p ? "When you pay " + p.name + ", Vaulted ticks this by itself." : "It's not linked to a payment now." });
   };
   // A regular job's next date moved by hand, or a one-off's date to do it by (null = none).
   const setDue = async (job, day) => {
@@ -8961,7 +9009,7 @@ function TodoPage({ todo, myId, isOwner, schedBills, onAddBill, onToast, payees 
                     <span style={{ minWidth: 0 }}>
                       <span style={{ ...TD.hdr, display: "block" }}>Paid for</span>
                       <span style={{ display: "block", fontSize: 14.5, fontWeight: 700, color: "#e8eaf0", wordBreak: "break-word" }}>💳 {job.pay_name || "A payee"}</span>
-                      <span style={{ display: "block", fontSize: 12.5, color: SUBTEXT, marginTop: 2, lineHeight: 1.45 }}>{payees ? "When they're paid, Vaulted asks whether to tick this." : "When Glyn pays them, his phone asks whether to tick this."}</span>
+                      <span style={{ display: "block", fontSize: 12.5, color: SUBTEXT, marginTop: 2, lineHeight: 1.45 }}>{payees ? "When they're paid, Vaulted ticks it by itself." : "When Glyn pays them, it's ticked by itself."}</span>
                     </span>
                     {payees && <button onClick={() => { haptic(); setPayeeFor(job.id); }} style={TD.mini}>Change</button>}
                   </div>
@@ -9772,14 +9820,11 @@ function CreditScoreCard({ credit, myId, shared, onShared }) {
   );
 }
 
-// ── From email, and To check (v1.45.0, Glyn's phone) ──────────────────────────────────────
-// A Google script on Glyn's Gmail (scripts/vaulted-inbox.gs) posts payslip PDFs from Xero and PDFs from his
-// policy providers to the inbox function, which unlocks the payslips (Xero locks them with a password) and
-// lists each in inbox_items with the PDF in the private inbox bucket. This phone saves the payslips by
-// itself; policy documents wait under "To check" on Home with two other kinds of thing to approve: a bill
-// Monzo took a different amount for (update the Budget, and the policy linked to it), and a to-do job whose
-// payee has been paid (tick it). Each is approved or put aside once.
-const INBOX_COLS = "id,kind,from_name,from_addr,subject,received_at,file_path,file_name,size,status,note,created_at";
+// ── From email (v1.45.0; v1.46.0: Vaulted reads Gmail itself, Glyn's phone) ─────────────────
+// The inbox function keeps payslip PDFs from Xero (unlocked: Xero locks them with a password) and PDFs from his
+// policy providers in the private inbox bucket, listed in inbox_items. This phone saves the payslips and files the
+// documents in Policies by itself (v1.46.0: no more approving them); one it can't use waits in Post.
+const INBOX_COLS = "id,kind,source_id,from_name,from_addr,subject,received_at,file_path,file_name,size,status,note,created_at";
 function useInbox(user, on, tick) {
   const [items, setItems] = useState([]);
   const uid = user ? user.id : null;
@@ -9812,34 +9857,6 @@ function useInbox(user, on, tick) {
 const inboxFrom = it => (it.from_name && it.from_name.trim()) || (it.from_addr ? it.from_addr.split("@").pop() : "an email");
 const checkDay = d => new Date(d).toLocaleDateString("en-GB", { day: "numeric", month: "short" });
 
-// Home's list: [{key, icon, title, sub, tone, go: {label, run}, aside: {label, run}}].
-function ToCheckSheet({ items, busy, onClose }) {
-  return (
-    <>
-      <div onClick={() => { if (!busy) onClose(); }} style={tdDim(224)}/>
-      <div role="dialog" aria-label="To check" style={tdSheet(225)}>
-        <TdSheetHead title={"To check" + (items.length ? " · " + items.length : "")} onClose={onClose} busy={busy}/>
-        {!items.length && <div style={{ ...TD.small, padding: "6px 0 10px" }}>Nothing to check.</div>}
-        {items.map(it => (
-          <div key={it.key} style={{ ...TD.card, background: "#0f131d", marginBottom: 8 }}>
-            <div style={{ display: "flex", gap: 10, alignItems: "flex-start" }}>
-              <span style={{ fontSize: 20, lineHeight: "24px", flexShrink: 0 }}>{it.icon}</span>
-              <span style={{ flex: 1, minWidth: 0 }}>
-                <span style={{ display: "block", fontSize: 14.5, fontWeight: 700, color: it.tone || "#e8eaf0", wordBreak: "break-word" }}>{it.title}</span>
-                {it.sub && <span style={{ display: "block", fontSize: 12.5, color: SUBTEXT, marginTop: 2, lineHeight: 1.45, wordBreak: "break-word" }}>{it.sub}</span>}
-              </span>
-            </div>
-            <div style={{ display: "flex", gap: 8, marginTop: 10 }}>
-              {it.go && <button onClick={() => { haptic(); it.go.run(); }} disabled={!!busy} style={{ ...TD.mini, flex: 1, padding: "10px", background: "#1a3a5a", border: "1px solid #2a5a8a", opacity: busy ? 0.6 : 1 }}>{busy === it.key ? "…" : it.go.label}</button>}
-              {it.aside && <button onClick={() => { haptic(); it.aside.run(); }} disabled={!!busy} style={{ ...TD.mini, flex: it.go ? "0 0 auto" : 1, padding: "10px 12px" }}>{it.aside.label}</button>}
-            </div>
-          </div>
-        ))}
-      </div>
-    </>
-  );
-}
-
 // Picking who's paid for a to-do job (Glyn's phone): the payees Monzo shows, the latest first.
 function TodoPayeeSheet({ payees, current, onPick, onClose }) {
   const [q, setQ] = useState("");
@@ -9850,7 +9867,7 @@ function TodoPayeeSheet({ payees, current, onPick, onClose }) {
       <div onClick={onClose} style={tdDim(226)}/>
       <div role="dialog" aria-label="Who do you pay for it?" style={tdSheet(227)}>
         <TdSheetHead title="Who do you pay for it?" onClose={onClose}/>
-        <div style={{ ...TD.small, marginBottom: 8 }}>When a payment to them goes out, Vaulted asks whether to tick this job.</div>
+        <div style={{ ...TD.small, marginBottom: 8 }}>When a payment to them goes out, Vaulted ticks this job by itself.</div>
         <input value={q} onChange={e => setQ(e.target.value)} placeholder="🔍 Search" autoComplete="off" style={{ ...TD.inp, marginBottom: 6 }}/>
         {!list.length && <div style={{ ...TD.small, padding: "8px 0" }}>{(payees || []).length ? "Nobody by that name in the last few months." : "No payments from Monzo yet."}</div>}
         {list.map(p => (
@@ -9897,6 +9914,527 @@ function todoPaymentFor(job, ticks, txns, today) {
     if (!hit || day >= hit.day) hit = { t, day };
   }
   return hit;
+}
+
+// ── Post (v1.46.0, Glyn's phone): his Gmail in Vaulted ───────────────────────────────────
+// The inbox function reads Gmail (read-only; Diag → Email) every 30 minutes into mail_items. Claude (Haiku 5.5)
+// reads each new one on this phone and flags what needs him (needs, why, tag, due), and a bill's amount (bill).
+// What Vaulted changes by itself is logged in auto_done ("Done for you", with Undo): prices Monzo took, to-do
+// jobs paid for, policy documents filed, bills from email, payslips saved, and (from the server) his shifts.
+const AI_TRIAGE = { model: "claude-haiku-5-5", thinking: { type: "disabled" } };
+const MAIL_TAGS = { bill: "💷", renewal: "🔁", payment: "⚠️", delivery: "📦", appointment: "📅", reply: "✉️", account: "🔐", work: "💼", info: "📰", promo: "🏷️" };
+const DONE_ICON = { price: "💷", bill: "🧾", todo: "✅", policy: "🛡️", payslip: "💰", shifts: "💼" };
+const MAIL_RETURN = {
+  linked: "Your email's connected. Vaulted's having its first look now.",
+  cancelled: "Connecting your email was cancelled.",
+  expired: "That took too long or was already used. Tap Connect to try again.",
+  scopes: "Google needs the Gmail box ticked. Tap Connect again and tick it.",
+  api_off: "Turn on the Gmail API in Google Cloud first (step 1), then tap Connect again.",
+  error: "Connecting your email didn't work. Please try again.",
+};
+const MAIL_ERR = {
+  network: "No connection. Try again when you're back online.",
+  owner_only: "Only Glyn's email can be connected.",
+  two_step: "Enter your two-step code first.",
+  not_configured: "Set up Google Calendar's keys first (Diag → Calendar): Email uses the same Google app.",
+  bad_token: "That timesheet secret doesn't look right.",
+  server: "Something went wrong. Please try again.",
+};
+const mailErrText = e => MAIL_ERR[e] || MAIL_ERR.server;
+async function mailCall(action, extra = {}) {
+  try {
+    const { data, error } = await supabase.functions.invoke("inbox", { body: { action, ...extra } });
+    if (error) {
+      let body = null;
+      try { if (error.context && typeof error.context.json === "function") body = await error.context.json(); } catch (e) {}
+      return { error: (body && body.error) || "network", problem: (body && body.problem) || null };
+    }
+    return data || {};
+  } catch (e) { return { error: "network" }; }
+}
+const MAIL_COLS = "gmail_id,thread_id,from_name,from_addr,subject,snippet,received_at,labels,attachments,handled,handled_note,needs,why,tag,due,cleared_at,triaged_at";
+const mailWho = m => (m.from_name && String(m.from_name).trim()) || (m.from_addr ? String(m.from_addr).split("@")[0] : "Someone");
+function mailWhen(at, now = Date.now()) {
+  const d = new Date(at);
+  if (isNaN(d.getTime())) return "";
+  const today = localISO(new Date(now)), day = localISO(d);
+  if (day === today) return d.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
+  if (day === isoAddDays(today, -1)) return "Yesterday";
+  if (now - d.getTime() < 6 * 86400000) return d.toLocaleDateString("en-GB", { weekday: "short" });
+  return d.toLocaleDateString("en-GB", { day: "numeric", month: "short" });
+}
+const mailAgo = (at, now = Date.now()) => {
+  const m = Math.round((now - Date.parse(at || "")) / 60000);
+  if (!isFinite(m)) return "not yet";
+  return m < 1 ? "just now" : m < 60 ? m + " min ago" : m < 1440 ? Math.round(m / 60) + (Math.round(m / 60) === 1 ? " hour ago" : " hours ago") : mailWhen(at, now);
+};
+const gmailLink = m => "https://mail.google.com/mail/u/0/#all/" + encodeURIComponent((m && (m.thread_id || m.thread || m.gmail_id || m.id)) || "");
+const mailCached = () => { const v = load(SK.mailHome, null); return v && typeof v === "object" && !Array.isArray(v) ? v : null; };
+// Home's tile (no two-step needed): connected or not, and counts. Kept on the phone so it shows straight away.
+function useMailHome(user, on, tick) {
+  const [data, setData] = useState(mailCached);
+  const reload = useCallback(async () => {
+    if (!user || !on) return;
+    const { data: d, error } = await jwtRetry(() => supabase.rpc("mail_home"));
+    if (error) { if (!/mail_home|schema cache|does not exist/i.test(String(error.message || ""))) reportDbError("mailHome", error); return; }
+    setData(d || null); save(SK.mailHome, d || null);
+  }, [user, on]);
+  useEffect(() => { reload(); }, [reload, tick]);
+  return { data: on ? data : null, reload };
+}
+// Done for you: the last 30 days. claim() takes a thing to do once, whichever phone gets there first: the row it
+// adds (this phone does it), or null (done before, or being done elsewhere).
+function useAutoDone(user, on, tick) {
+  const [list, setList] = useState([]);
+  const [ready, setReady] = useState(false);
+  const uid = user ? user.id : null;
+  const reload = useCallback(async () => {
+    if (!uid || !on) { setList([]); return; }
+    const since = new Date(Date.now() - 30 * 86400000).toISOString();
+    const { data, error } = await jwtRetry(() => supabase.from("auto_done").select("id,ref,kind,title,detail,undo,at,undone_at").gte("at", since).order("at", { ascending: false }).limit(100));
+    if (error) { if (!/auto_done|schema cache|does not exist/i.test(String(error.message || ""))) reportDbError("getDone", error); return; }
+    setList(data || []); setReady(true);
+  }, [uid, on]);
+  useEffect(() => { reload(); }, [reload, tick]);
+  const claim = useCallback(async row => {
+    if (!uid) return null;
+    const { data, error } = await supabase.from("auto_done").upsert({ ...row, user_id: uid }, { onConflict: "user_id,ref", ignoreDuplicates: true }).select("id,ref,kind,title,detail,undo,at,undone_at");
+    if (error) { reportDbError("claimDone", error); return null; }
+    const got = Array.isArray(data) && data[0] ? data[0] : null;
+    if (got) setList(l => [got, ...l.filter(x => x.id !== got.id)]);
+    return got;
+  }, [uid]);
+  const mark = useCallback(async (id, patch) => {
+    setList(l => l.map(x => (x.id === id ? { ...x, ...patch } : x)));
+    const { error } = await trackSave(supabase.from("auto_done").update(patch).eq("id", id));
+    if (error) reportDbError("markDone", error);
+  }, []);
+  const drop = useCallback(async id => {   // a claim that couldn't be carried out: free it for next time
+    setList(l => l.filter(x => x.id !== id));
+    const { error } = await supabase.from("auto_done").delete().eq("id", id);
+    if (error) reportDbError("dropDone", error);
+  }, []);
+  return { list, ready, reload, claim, mark, drop };
+}
+
+// ── Claude's read of new emails ──
+const triageText = m => String(m.excerpt || m.snippet || "").slice(0, 1500);
+function mailTriagePrompt(rows, today) {
+  const list = rows.map((m, i) => [
+    "Email " + (i + 1),
+    "From: " + mailWho(m) + (m.from_addr ? " <" + m.from_addr + ">" : ""),
+    "Received: " + String(m.received_at || "").slice(0, 10),
+    "Subject: " + (m.subject || "(none)"),
+    (m.attachments || []).length ? "Attachments: " + m.attachments.map(a => a.name).join(", ") : null,
+    "Text: " + triageText(m),
+  ].filter(Boolean).join("\n")).join("\n\n");
+  return `Today is ${today}. These are emails Glyn (in the UK) received. For each one, decide whether it needs him: something to do, pay, decide, reply to or turn up for, or something he should know soon (a bill or renewal coming, a price going up, a payment that failed, a delivery he must act on, an appointment, a security alert, a document to sign or send back). It doesn't need him if it's a newsletter, an advert, a receipt, an order or dispatch confirmation, or a notice with nothing to do.
+
+Return ONLY JSON, no other text:
+{"emails":[{"n":1,"needs":true,"why":"Pay £120 by 3 Jan","tag":"bill","due":"2027-01-03","bill":null}]}
+
+- needs: true or false.
+- why: one short line (under 60 characters) of what to do or know, in plain British English, with the amount or date if there is one. For one that doesn't need him, what it is ("Order dispatched", "Newsletter").
+- tag: one of bill, renewal, payment, delivery, appointment, reply, account, work, info, promo.
+- due: the date it needs doing by (YYYY-MM-DD) if the email gives one, else null.
+- bill: for a bill or statement saying how much will be taken or is owed, {"company":"Tesco Mobile","amount":15.00,"due":"2027-01-01"} (due = when the money goes or is due, else null); otherwise null.
+
+${list}`;
+}
+const ISO_DAY = /^\d{4}-\d{2}-\d{2}$/;
+// Claude's answer for one email, checked: {needs, why, tag, due, bill} (bill: {company, amount, due} or null).
+function triageRow(x) {
+  if (!x || typeof x !== "object") return null;
+  const why = String(x.why == null ? "" : x.why).replace(/\s+/g, " ").trim().slice(0, 90) || null;
+  const tag = MAIL_TAGS[String(x.tag || "").toLowerCase()] ? String(x.tag).toLowerCase() : "info";
+  const due = ISO_DAY.test(String(x.due || "")) && !isNaN(Date.parse(x.due)) ? String(x.due) : null;
+  let bill = null;
+  if (x.bill && typeof x.bill === "object") {
+    const amount = Math.round(parseFloat(String(x.bill.amount).replace(/[^0-9.]/g, "")) * 100) / 100;
+    const company = String(x.bill.company || "").replace(/\s+/g, " ").trim().slice(0, 60);
+    const bd = ISO_DAY.test(String(x.bill.due || "")) && !isNaN(Date.parse(x.bill.due)) ? String(x.bill.due) : null;
+    if (company && isFinite(amount) && amount > 0 && amount < 100000) bill = { company, amount, due: bd };
+  }
+  return { needs: x.needs === true, why, tag, due, bill };
+}
+// What Vaulted can say about an email without asking Claude: one it dealt with itself, or adverts and social posts.
+function mailQuick(m) {
+  if (m.handled) return { needs: false, why: m.handled_note || "Vaulted dealt with it", tag: m.handled === "rota" || m.handled === "timesheet" ? "work" : m.handled === "payslip" ? "work" : "info", due: null, bill: null };
+  const labels = m.labels || [];
+  if (labels.includes("CATEGORY_PROMOTIONS") || labels.includes("CATEGORY_SOCIAL")) return { needs: false, why: labels.includes("CATEGORY_SOCIAL") ? "Social" : "Advert", tag: "promo", due: null, bill: null };
+  return null;
+}
+async function triageMail(rows, today) {
+  const { data, model } = await askClaude({ ...AI_TRIAGE, max_tokens: 4000, messages: [{ role: "user", content: mailTriagePrompt(rows, today) }] }, "mail");
+  const j = aiJson(aiText(data), "object");
+  const list = Array.isArray(j.emails) ? j.emails : [];
+  return { model, rows: rows.map((m, i) => ({ m, t: triageRow(list.find(x => Number(x && x.n) === i + 1)) })) };
+}
+
+// A bill from an email, to the Budget bill it's for: a policy from that company linked to a bill (not one bill
+// covering several things), or a bill with that name. {ref, bill, pol} or null.
+const nameKey = s => String(s || "").toLowerCase().replace(/&/g, " and ").replace(/[^a-z0-9]+/g, " ").trim();
+function billForCompany(company, sharedBills, glynBills, policies) {
+  const c = nameKey(company);
+  if (c.length < 3) return null;
+  const close = n => { const x = nameKey(n); return x.length >= 3 && (x === c || (" " + x + " ").includes(" " + c + " ") || (" " + c + " ").includes(" " + x + " ")); };
+  const all = [...(sharedBills || []).map(b => ({ ref: "s:" + b.id, bill: b })), ...(glynBills || []).map(b => ({ ref: "g:" + b.id, bill: b }))];
+  const live = (policies || []).filter(p => p && !p.archived);
+  const pols = live.filter(p => p.bill_ref && !p.bill_part && close(p.provider));
+  if (pols.length === 1) {
+    const hit = all.find(x => x.ref === pols[0].bill_ref);
+    if (hit) return { ...hit, pol: pols[0].price_period === "month" ? pols[0] : null };
+  }
+  const named = all.filter(x => close(x.bill.name));
+  if (named.length !== 1) return null;
+  return { ...named[0], pol: live.find(p => p.bill_ref === named[0].ref && !p.bill_part && p.price_period === "month") || null };
+}
+
+// His shifts in the Vaulted calendar: a working day from start to end (busy), a holiday all day.
+function shiftCalItems(shifts, today) {
+  const items = [];
+  for (const s of shifts || []) {
+    if (!s || !s.day || s.day < today) continue;
+    if (s.kind === "holiday") items.push({ key: "shift:" + s.day, family: "shift", title: s.note === "Half day" ? "🌴 Half-day holiday" : "🌴 Holiday", date: s.day, remind: null });
+    if (s.start_time && s.end_time && s.end_time > s.start_time) {
+      items.push({ key: "shift:" + s.day + (s.kind === "holiday" ? ":work" : ""), family: "shift", title: "💼 Work", date: s.day, time: s.start_time, end: s.end_time, note: s.lunch_mins ? s.lunch_mins + " min lunch" : null, remind: null });
+    }
+  }
+  return items;
+}
+// His shifts from today (the rota emails): [{day, kind, start_time, end_time, lunch_mins, note}], null until read.
+function useWorkShifts(user, on, tick) {
+  const [rows, setRows] = useState(null);
+  const uid = user ? user.id : null;
+  useEffect(() => {
+    if (!uid || !on) { setRows(null); return; }
+    let gone = false;
+    jwtRetry(() => supabase.from("work_shifts").select("day,kind,start_time,end_time,lunch_mins,note,week").gte("day", isoAddDays(localISO(), -1)).order("day", { ascending: true }).limit(120))
+      .then(({ data, error }) => {
+        if (gone) return;
+        if (error) { if (!/work_shifts|schema cache|does not exist/i.test(String(error.message || ""))) reportDbError("getShifts", error); return; }
+        setRows(data || []);
+      }).catch(() => {});
+    return () => { gone = true; };
+  }, [uid, on, tick]);
+  return rows;
+}
+
+// ── The Post page ──
+// One email's sheet: what Vaulted did with it, Claude's flag, and its text (fetched from Gmail when opened).
+function MailSheet({ m, onClose, onDone }) {
+  const [got, setGot] = useState(null);   // {text, attachments, …} | {err}
+  useEffect(() => {
+    let gone = false;
+    mailCall("read", { id: m.gmail_id }).then(r => {
+      if (gone) return;
+      if (r.error) setGot({ err: r.problem || mailErrText(r.error) });
+      else if (r.gone) setGot({ err: "It's not in your Gmail any more." });
+      else if (r.status && r.status !== "ok") setGot({ err: "Gmail needs you to connect again (Diag → Email)." });
+      else setGot(r);
+    });
+    return () => { gone = true; };
+  }, [m.gmail_id]);
+  const flagged = m.needs && !m.cleared_at;
+  return (
+    <>
+      <div onClick={onClose} style={tdDim(224)}/>
+      <div role="dialog" aria-label={m.subject || "Email"} style={tdSheet(225)}>
+        <TdSheetHead title={m.subject || "(No subject)"} onClose={onClose}/>
+        <div style={{ ...TD.small, marginTop: -4, marginBottom: 10, wordBreak: "break-word" }}>
+          {mailWho(m)}{m.from_addr ? " · " + m.from_addr : ""}<br/>
+          {new Date(m.received_at).toLocaleString("en-GB", { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })}
+        </div>
+        {(flagged || m.handled) && (
+          <div style={{ ...TD.card, background: flagged ? "#1f1708" : "#0f131d", border: "1px solid " + (flagged ? "#5a4210" : "#1e2535") }}>
+            <div style={{ fontSize: 14.5, fontWeight: 700, color: flagged ? "#ffb84a" : "#e8eaf0", lineHeight: 1.45 }}>{(MAIL_TAGS[m.tag] || "📬") + " " + (m.why || m.handled_note || "")}</div>
+            {flagged && m.due && <div style={{ ...TD.small, marginTop: 2 }}>{"By " + new Date(m.due + "T12:00:00").toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long" })}</div>}
+          </div>
+        )}
+        <div style={{ display: "flex", gap: 8, marginBottom: 12 }}>
+          <a href={gmailLink(m)} target="_blank" rel="noopener noreferrer" onClick={() => haptic()} style={{ ...TD.mini, flex: 1, padding: "11px", textAlign: "center" }}>Open in Gmail</a>
+          {flagged && <button onClick={() => { haptic("success"); onDone(m); }} style={{ ...TD.mini, flex: 1, padding: "11px", background: "#1a3a5a", border: "1px solid #2a5a8a" }}>Done</button>}
+        </div>
+        {!got && <div style={TD.small}>Opening…</div>}
+        {got && got.err && <div style={{ ...TD.small, color: "#ffb84a" }}>{got.err}</div>}
+        {got && !got.err && <>
+          {(got.attachments || []).length > 0 && <div style={{ ...TD.small, marginBottom: 8 }}>{"📎 " + got.attachments.map(a => a.name).join(", ")}</div>}
+          <div style={{ fontSize: 14, color: "#e8eaf0", lineHeight: 1.55, whiteSpace: "pre-wrap", wordBreak: "break-word" }}>{got.text || "(No text)"}</div>
+        </>}
+      </div>
+    </>
+  );
+}
+const DONE_UNDO_DAYS = 30;
+function PostPage({ mfa, onEnterCode, reloadTick, home, done, problems, onUndo, onProblem, onSettings, onChanged }) {
+  const [rows, setRows] = useState(null);
+  const [state, setState] = useState("loading");     // loading | ready | locked | error
+  const [open, setOpen] = useState(null);            // the email whose sheet is showing
+  const [shown, setShown] = useState(40);
+  const [allDone, setAllDone] = useState(false);
+  const [checking, setChecking] = useState(false);
+  const [note, setNote] = useState(null);
+  const [busyId, setBusyId] = useState(null);
+  const linked = !!(home && home.linked);
+  const aal2 = mfa.level === "aal2";
+  const load = useCallback(async () => {
+    if (!aal2) { setState("locked"); return; }
+    const { data, error } = await jwtRetry(() => supabase.from("mail_items").select(MAIL_COLS).order("received_at", { ascending: false }).limit(400));
+    if (error) { reportDbError("getMail", error); setState(s => (s === "ready" ? "ready" : "error")); return; }
+    setRows(data || []); setState("ready");
+  }, [aal2]);
+  useEffect(() => { load(); }, [load, reloadTick, home && home.total, home && home.waiting]);
+  const check = async () => {
+    if (checking) return;
+    haptic(); setNote(null); setChecking(true);
+    const r = await mailCall("check");
+    setChecking(false);
+    if (r.error) { setNote({ ok: false, text: r.problem || mailErrText(r.error) }); return; }
+    if (r.status === "reauth") { setNote({ ok: false, text: "Google needs you to connect your email again (Diag → Email)." }); return; }
+    setNote({ ok: true, text: r.recent ? "Checked a moment ago." : r.added ? r.added + (r.added === 1 ? " new email." : " new emails.") : "Nothing new." });
+    onChanged(); load();
+  };
+  const markDone = async m => {
+    const at = new Date().toISOString();
+    setRows(l => (l || []).map(x => (x.gmail_id === m.gmail_id ? { ...x, cleared_at: at } : x)));
+    setOpen(null);
+    const { error } = await trackSave(supabase.from("mail_items").update({ cleared_at: at }).eq("gmail_id", m.gmail_id));
+    if (error) { reportDbError("mailDone", error); setNote({ ok: false, text: "Couldn't save that. Try again." }); load(); return; }
+    onChanged();
+  };
+  const card = TD.card;
+  if (home && !linked) return (
+    <div style={{ ...card, textAlign: "center", padding: "22px 16px" }}>
+      <div style={{ fontSize: 30, marginBottom: 6 }}>📬</div>
+      <div style={{ fontSize: 15, fontWeight: 700, color: "#e8eaf0", marginBottom: 4 }}>Connect your email</div>
+      <div style={{ ...TD.small, marginBottom: 12 }}>Vaulted reads your Gmail (it can't send, change or delete anything), flags what needs you, and files payslips, policy documents and your rota by itself.</div>
+      <button onClick={() => { haptic(); onSettings(); }} style={{ ...TD.mini, padding: "11px 16px" }}>Set it up in Diag</button>
+    </div>
+  );
+  if (state === "locked") return (
+    <div style={{ ...card, textAlign: "center", padding: "22px 16px" }}>
+      <div style={{ fontSize: 30, marginBottom: 6 }}>🔐</div>
+      <div style={{ ...TD.small, marginBottom: 12 }}>Your post needs your two-step code.</div>
+      <button onClick={() => { haptic(); onEnterCode(); }} style={{ ...TD.mini, padding: "11px 16px" }}>Enter code</button>
+    </div>
+  );
+  const list = rows || [];
+  const needs = list.filter(m => m.needs && !m.cleared_at).sort((a, b) => (a.due || "9999").localeCompare(b.due || "9999") || String(b.received_at).localeCompare(String(a.received_at)));
+  const recentDone = (done || []).filter(d => Date.now() - Date.parse(d.at) < 14 * 86400000);
+  const doneShown = allDone ? recentDone : recentDone.slice(0, 5);
+  const row = m => {
+    const flagged = m.needs && !m.cleared_at;
+    return (
+      <button key={m.gmail_id} onClick={() => { haptic(); setOpen(m); }} style={{ display: "block", width: "100%", textAlign: "left", background: "none", border: "none", borderTop: "1px solid #1a1f2e", padding: "11px 2px", cursor: "pointer", fontFamily: "inherit" }}>
+        <span style={{ display: "flex", alignItems: "baseline", gap: 8 }}>
+          <span style={{ flex: 1, minWidth: 0, fontSize: 14.5, fontWeight: 700, color: "#e8eaf0", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{mailWho(m)}</span>
+          <span style={{ fontSize: 12.5, color: SUBTEXT, flexShrink: 0 }}>{mailWhen(m.received_at)}</span>
+        </span>
+        <span style={{ display: "block", fontSize: 13.5, color: "#e8eaf0", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", marginTop: 1 }}>{(m.attachments || []).length ? "📎 " : ""}{m.subject || "(No subject)"}</span>
+        <span style={{ display: "block", fontSize: 12.5, color: flagged ? "#ffb84a" : m.handled ? "#00c88c" : SUBTEXT, fontWeight: flagged ? 700 : 400, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", marginTop: 1 }}>
+          {flagged ? (MAIL_TAGS[m.tag] || "⚠️") + " " + (m.why || "Needs you") : m.handled ? "✓ " + (m.handled_note || "Done by Vaulted") : m.triaged_at ? (m.why || m.snippet || "") : (m.snippet || "")}
+        </span>
+      </button>
+    );
+  };
+  return (
+    <div>
+      <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 10 }}>
+        <span style={{ flex: 1, minWidth: 0, ...TD.small }}>
+          {home && home.status === "reauth" ? <span style={{ color: "#ffb84a", fontWeight: 700 }}>Google needs you to connect again</span>
+            : "Checked " + (home && home.synced_at ? mailAgo(home.synced_at) : "soon") + (home && home.waiting ? " · reading " + home.waiting + " new" : "")}
+        </span>
+        {home && home.status === "reauth"
+          ? <button onClick={() => { haptic(); onSettings(); }} style={TD.mini}>Connect</button>
+          : <button onClick={check} disabled={checking} style={{ ...TD.mini, opacity: checking ? 0.6 : 1 }}>{checking ? "Checking…" : "Check now"}</button>}
+      </div>
+      {note && <div style={{ fontSize: 13.5, color: note.ok ? "#00c88c" : "#ff6b8a", margin: "-2px 0 10px", lineHeight: 1.5 }}>{note.text}</div>}
+
+      {(needs.length > 0 || problems.length > 0) && (
+        <div style={{ ...card, border: "1px solid #5a4210" }}>
+          <div style={{ ...TD.hdr, color: "#ffb84a" }}>{"Needs you · " + (needs.length + problems.length)}</div>
+          {problems.map(p => (
+            <div key={p.key} style={{ borderTop: "1px solid #1a1f2e", padding: "11px 2px" }}>
+              <div style={{ fontSize: 14.5, fontWeight: 700, color: "#ffb84a", lineHeight: 1.4 }}>{"⚠️ " + p.title}</div>
+              {p.sub && <div style={{ ...TD.small, fontSize: 12.5, marginTop: 2, wordBreak: "break-word" }}>{p.sub}</div>}
+              <div style={{ display: "flex", gap: 8, marginTop: 8 }}>
+                {p.go && <button onClick={async () => { haptic(); setBusyId(p.key); try { await onProblem(p, "go"); } finally { setBusyId(null); } }} disabled={busyId === p.key} style={{ ...TD.mini, flex: 1, padding: "10px", background: "#1a3a5a", border: "1px solid #2a5a8a" }}>{busyId === p.key ? "…" : p.go}</button>}
+                <button onClick={async () => { haptic(); setBusyId(p.key); try { await onProblem(p, "leave"); } finally { setBusyId(null); } }} disabled={busyId === p.key} style={{ ...TD.mini, flex: p.go ? "0 0 auto" : 1, padding: "10px 12px" }}>{p.leave || "Leave it"}</button>
+              </div>
+            </div>
+          ))}
+          {needs.map(row)}
+        </div>
+      )}
+
+      {recentDone.length > 0 && (
+        <div style={card}>
+          <div style={TD.hdr}>{"Done for you · " + recentDone.length}</div>
+          {doneShown.map(d => {
+            const canUndo = !!d.undo && !d.undone_at && Date.now() - Date.parse(d.at) < DONE_UNDO_DAYS * 86400000;
+            return (
+              <div key={d.id} style={{ display: "flex", alignItems: "flex-start", gap: 10, borderTop: "1px solid #1a1f2e", padding: "10px 2px" }}>
+                <span style={{ fontSize: 18, lineHeight: "22px", flexShrink: 0 }}>{DONE_ICON[d.kind] || "✓"}</span>
+                <span style={{ flex: 1, minWidth: 0 }}>
+                  <span style={{ display: "block", fontSize: 14, fontWeight: 700, color: d.undone_at ? SUBTEXT : "#e8eaf0", textDecoration: d.undone_at ? "line-through" : "none", wordBreak: "break-word" }}>{d.title}</span>
+                  <span style={{ display: "block", fontSize: 12.5, color: SUBTEXT, lineHeight: 1.4, wordBreak: "break-word" }}>{(d.detail ? d.detail + " · " : "") + mailWhen(d.at)}{d.undone_at ? " · undone" : ""}</span>
+                </span>
+                {canUndo && <button onClick={async () => { haptic(); setBusyId(d.id); try { await onUndo(d); } finally { setBusyId(null); } }} disabled={busyId === d.id} style={{ ...TD.mini, flexShrink: 0 }}>{busyId === d.id ? "…" : "Undo"}</button>}
+              </div>
+            );
+          })}
+          {recentDone.length > 5 && <button onClick={() => { haptic(); setAllDone(v => !v); }} style={{ ...TD.mini, marginTop: 6 }}>{allDone ? "Show fewer" : "Show all " + recentDone.length}</button>}
+        </div>
+      )}
+
+      <div style={card}>
+        <div style={TD.hdr}>{"Your post" + (list.length ? " · " + list.length : "")}</div>
+        {state === "loading" && <div style={{ ...TD.small, padding: "8px 0" }}>Loading…</div>}
+        {state === "error" && <div style={{ ...TD.small, padding: "8px 0", color: "#ff6b8a" }}>Couldn't load your post. Pull down to try again.</div>}
+        {state === "ready" && !list.length && <div style={{ ...TD.small, padding: "8px 0" }}>{home && !home.synced_at ? "Vaulted's having its first look at your email. Give it a minute." : "No emails in the last 60 days."}</div>}
+        {list.slice(0, shown).map(row)}
+        {list.length > shown && <button onClick={() => { haptic(); setShown(n => n + 40); }} style={{ ...TD.mini, marginTop: 8, width: "100%", padding: "10px" }}>Show more</button>}
+      </div>
+      {open && <MailSheet m={open} onClose={() => setOpen(null)} onDone={markDone}/>}
+    </div>
+  );
+}
+
+// ── Diag → Email ──
+function MailSettings({ mfa, onEnterCode, returned, onReturnTaken, onChanged }) {
+  const twoStep = mfa.level === "aal2";
+  const [st, setSt] = useState(null);
+  const [failed, setFailed] = useState(false);
+  const [busy, setBusy] = useState(null);
+  const [note, setNote] = useState(null);
+  const [signingIn, setSigningIn] = useState(false);
+  const [sure, setSure] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const signRef = useRef("");
+  const changed = useRef(onChanged);
+  changed.current = onChanged;
+  const say = (ok, text) => setNote({ ok, text });
+  const loadStatus = useCallback(async () => {
+    const r = await mailCall("status");
+    if (r.error) setFailed(true); else { setSt(r); setFailed(false); }
+    return r;
+  }, []);
+  useEffect(() => { loadStatus(); }, [loadStatus]);
+  // Back from Google in this window (pop-ups blocked).
+  useEffect(() => {
+    if (!returned) return;
+    onReturnTaken();
+    say(returned === "linked", MAIL_RETURN[returned] || MAIL_RETURN.error);
+    loadStatus();
+    if (returned === "linked" && changed.current) changed.current();
+  }, [returned, onReturnTaken, loadStatus]);
+  // Google is open in another tab: watch for the sign-in to finish, then for the first look.
+  useEffect(() => {
+    if (!signingIn) return;
+    let stop = false, timer = null, tries = 0;
+    const tick = async () => {
+      if (stop) return;
+      const r = await mailCall("status");
+      if (stop) return;
+      tries++;
+      if (r && !r.error && r.linked && r.status === "ok" && (r.consentedAt || "") !== signRef.current) {
+        setSigningIn(false); setSt(r); haptic("success"); say(true, MAIL_RETURN.linked);
+        if (changed.current) changed.current();
+        return;
+      }
+      if (tries >= 200) { setSigningIn(false); say(false, "Connecting didn't finish. Tap Connect to try again."); return; }
+      timer = setTimeout(tick, 3000);
+    };
+    tick();
+    return () => { stop = true; clearTimeout(timer); };
+  }, [signingIn]);
+  // The first look takes a minute: show it when it's done.
+  useEffect(() => {
+    if (!st || !st.linked || st.syncedAt) return;
+    const t = setTimeout(async () => { const r = await loadStatus(); if (r && r.syncedAt && changed.current) changed.current(); }, 5000);
+    return () => clearTimeout(t);
+  }, [st, loadStatus]);
+  const connect = async () => {
+    if (busy) return;
+    haptic(); setNote(null); setBusy("link");
+    const r = await mailCall("link");
+    setBusy(null);
+    if (!r.url) { say(false, mailErrText(r.error)); return; }
+    signRef.current = (st && st.consentedAt) || "";
+    const w = window.open(r.url, "_blank");
+    if (w) { try { w.opener = null; } catch (e) {} setSigningIn(true); return; }
+    window.location.href = r.url;   // pop-ups blocked: sign in in this window instead
+  };
+  const disconnect = async () => {
+    if (!sure) { haptic(); setSure(true); return; }
+    haptic(); setSure(false); setBusy("unlink");
+    const r = await mailCall("unlink");
+    setBusy(null);
+    if (r.error) { say(false, mailErrText(r.error)); return; }
+    say(true, "Disconnected. Vaulted has forgotten your post.");
+    await loadStatus();
+    if (changed.current) changed.current();
+  };
+  const check = async () => {
+    if (busy) return;
+    haptic(); setNote(null); setBusy("check");
+    const r = await mailCall("check");
+    setBusy(null);
+    if (r.error) { say(false, mailErrText(r.error)); return; }
+    say(true, r.recent ? "Checked a moment ago." : r.added ? r.added + (r.added === 1 ? " new email." : " new emails.") : "Nothing new.");
+    await loadStatus();
+    if (changed.current) changed.current();
+  };
+  const copyRedirect = async () => {
+    try { await navigator.clipboard.writeText(st.redirect); setCopied(true); setTimeout(() => setCopied(false), 2000); } catch (e) {}
+  };
+  const box = { background: "#0d1117", border: "1px solid #1e2535", borderRadius: 10, padding: "12px", marginBottom: 10 };
+  const hd = { fontSize: 11.5, color: SUBTEXT, fontWeight: 700, letterSpacing: 1, textTransform: "uppercase", marginBottom: 6 };
+  const small = { fontSize: 13, color: SUBTEXT, lineHeight: 1.55 };
+  const mini = TD.mini;
+  const needCode = what => (
+    <div style={{ marginTop: 10 }}>
+      <div style={small}>{"Enter your two-step code to " + what + "."}</div>
+      <button onClick={() => { haptic(); onEnterCode(); }} style={{ ...mini, marginTop: 8 }}>Enter code</button>
+    </div>
+  );
+  if (failed && !st) return <div style={small}>Couldn't load the email settings. <button onClick={loadStatus} style={{ ...mini, marginLeft: 6 }}>Try again</button></div>;
+  if (!st) return <div style={small}>Loading…</div>;
+  const linked = !!st.linked, reauth = linked && st.status === "reauth";
+  return (
+    <div>
+      <div style={box}>
+        <div style={hd}>📧 Gmail</div>
+        <div style={{ fontSize: 15, fontWeight: 700, color: reauth ? "#ffb84a" : linked ? "#00c88c" : SUBTEXT }}>{!linked ? "Not connected" : reauth ? "Google needs you to connect again" : "Connected"}</div>
+        {linked && st.email && <div style={{ ...small, wordBreak: "break-all" }}>{st.email}</div>}
+        {linked && !reauth && <div style={small}>{st.syncedAt ? "Checked " + mailAgo(st.syncedAt) + " · every 30 minutes" : "Having its first look…"}</div>}
+        {linked && st.problem && <div style={{ fontSize: 13, color: "#ffb84a", marginTop: 4, lineHeight: 1.5 }}>{st.problem}</div>}
+        {linked && !reauth && <div style={{ ...small, marginTop: 4 }}>{st.timesheets ? "Timesheets come in from here too." : "Timesheets: add your timesheet secret in Diag → Timesheet, and they'll come in from here too."}</div>}
+        {!st.configured && <div style={{ ...small, marginTop: 8, color: "#ffb84a" }}>{MAIL_ERR.not_configured}</div>}
+        {st.configured && (!linked || reauth) && <>
+          <div style={{ ...small, marginTop: 8 }}>In Google Cloud (the project your Calendar uses):</div>
+          <div style={small}>1. APIs & Services → Library: turn on the <b style={{ color: "#e8eaf0" }}>Gmail API</b>.</div>
+          <div style={small}>2. Google Auth Platform → Data access: add the scope <b style={{ color: "#e8eaf0" }}>…/auth/gmail.readonly</b>.</div>
+          <div style={small}>3. Clients → your web client: add this redirect URI:</div>
+          <div style={{ display: "flex", gap: 8, alignItems: "center", margin: "6px 0 8px" }}>
+            <div style={{ flex: 1, minWidth: 0, background: "#141824", border: "1px solid #2a3050", borderRadius: 8, padding: "9px 10px", fontSize: 12, color: "#e8eaf0", wordBreak: "break-all", lineHeight: 1.4 }}>{st.redirect}</div>
+            <button onClick={copyRedirect} style={mini}>{copied ? "Copied" : "Copy"}</button>
+          </div>
+          <div style={small}>4. Tap Connect, pick your account and tick the Gmail box. If Google says it hasn't verified the app, tap Advanced, then Go to it.</div>
+        </>}
+        {st.configured && (!twoStep ? needCode(linked ? "change the connection" : "connect your email") : <>
+          {(!linked || reauth) && <button onClick={connect} disabled={!!busy || signingIn} style={{ ...TD.btn, width: "100%", marginTop: 10, opacity: busy === "link" ? 0.6 : 1 }}>{signingIn ? "Waiting for Google…" : busy === "link" ? "Opening Google…" : reauth ? "Connect again" : "Connect Gmail"}</button>}
+          {signingIn && <div style={{ ...small, marginTop: 8 }}>Finish in the Google tab, then come back here. <button onClick={() => setSigningIn(false)} style={{ ...mini, marginLeft: 6 }}>Stop</button></div>}
+          {linked && <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginTop: 10 }}>
+            {!reauth && <button onClick={check} disabled={!!busy} style={mini}>{busy === "check" ? "Checking…" : "Check now"}</button>}
+            <button onClick={disconnect} disabled={!!busy} style={{ ...mini, color: "#ff6b8a" }}>{busy === "unlink" ? "Disconnecting…" : sure ? "Disconnect?" : "Disconnect"}</button>
+          </div>}
+        </>)}
+        {note && <div style={{ fontSize: 13.5, color: note.ok ? "#00c88c" : "#ff6b8a", margin: "8px 0 2px", lineHeight: 1.5 }}>{note.text}</div>}
+      </div>
+      <div style={{ ...small, fontSize: 12.5 }}>Vaulted can only read your email: it can't send, change or delete anything. It keeps the sender, subject and first lines of the last 60 days' emails for Post, and opens the rest from Gmail when you tap one.</div>
+    </div>
+  );
 }
 
 // ── Calendar settings (v1.40.0): Diag → Calendar, Glyn's only ─────────────────
@@ -10279,11 +10817,16 @@ export default function App() {
   const [calReturn,setCalReturn]=useState(()=>{try{const v=new URLSearchParams(window.location.search).get("cal");return v&&/^[a-z_]{2,16}$/.test(v)?v:null;}catch(e){return null;}});
   const [calNote,setCalNote]=useState(null);
   const takeCalNote=useCallback(()=>setCalNote(null),[]);
-  // Diag → Car and Diag → Calendar (v1.40.0): opened from their pages, and scrolled to.
+  // Back from Google's Gmail sign-in (?mail=…, v1.46.0): handed to Diag → Email on Glyn's phone.
+  const [mailReturn,setMailReturn]=useState(()=>{try{const v=new URLSearchParams(window.location.search).get("mail");return v&&/^[a-z_]{2,16}$/.test(v)?v:null;}catch(e){return null;}});
+  const [mailNote,setMailNote]=useState(null);
+  const takeMailNote=useCallback(()=>setMailNote(null),[]);
+  // Diag → Car, Calendar (v1.40.0) and Email (v1.46.0): opened from their pages, and scrolled to.
   const [showDiagCar,setShowDiagCar]=useState(false);
   const [showDiagCal,setShowDiagCal]=useState(false);
+  const [showDiagMail,setShowDiagMail]=useState(false);
   const [diagScrollTo,setDiagScrollTo]=useState(null);
-  const diagCarRef=useRef(null),diagCalRef=useRef(null);
+  const diagCarRef=useRef(null),diagCalRef=useRef(null),diagMailRef=useRef(null);
   const [calTick,setCalTick]=useState(0);
   const [paySeen,setPaySeen]=useState(()=>loadText(SK.paySeen));
   // Which payment pays each bill, the house-savings pots, and what Vaulted filled in (bank_prefs).
@@ -10461,6 +11004,15 @@ export default function App() {
     if(isOwner){setCalNote(calReturn);openSettings("cal");}
     setCalReturn(null);
   },[calReturn,user,roleKnown,isOwner,mfa.checked,mfa.need]);
+  React.useEffect(()=>{
+    if(!mailReturn)return;
+    try{const u=new URL(window.location.href);u.searchParams.delete("mail");window.history.replaceState(null,"",u.pathname+u.search+u.hash);}catch(e){}
+  },[]);
+  React.useEffect(()=>{
+    if(!mailReturn||!user||!roleKnown||!mfa.checked||mfa.need)return;
+    if(isOwner){setMailNote(mailReturn);openSettings("mail");setMailTick(t=>t+1);}
+    setMailReturn(null);
+  },[mailReturn,user,roleKnown,isOwner,mfa.checked,mfa.need]);
   // Monzo's sign-in is open in another tab: watch for it to come back (the sign-in time on the
   // server changes), then wait for the approval.
   const linkSigningIn=!!(linkSheet&&linkSheet.phase==="signin");
@@ -10572,21 +11124,26 @@ export default function App() {
   const [creditShare,setCreditShare]=useState(null);
   // From email (v1.45.0, Glyn's phone): payslips and policy documents his Google script sends in, read again
   // on pull to refresh and each time Home comes back. What "To check" has had approved or put aside.
-  const inbox=useInbox(user,isOwner&&roleKnown,policyTick*2+(tab==="Home"?1:0));
-  const [checkSeen,setCheckSeen]=useState(()=>{const v=load(SK.checkSeen,[]);return Array.isArray(v)?v:[];});
-  const seeCheck=useCallback(k=>setCheckSeen(v=>{const n=[...v.filter(x=>x!==k),k].slice(-300);save(SK.checkSeen,n);return n;}),[]);
-  const [checkOpen,setCheckOpen]=useState(false);
-  const [checkBusy,setCheckBusy]=useState(null);
+  // Post (v1.46.0): his email's counts for Home, Done for you, his shifts; read again on Home, on Post and after a look.
+  const [mailTick,setMailTick]=useState(0);
+  const mailHere=tab==="Home"||tab==="Post";
+  const inbox=useInbox(user,isOwner&&roleKnown,policyTick*1000+mailTick*2+(tab==="Home"?1:0));
+  const mailHome=useMailHome(user,isOwner&&roleKnown,policyTick*1000+mailTick*2+(mailHere?1:0));
+  const autoDone=useAutoDone(user,isOwner&&roleKnown,policyTick*1000+mailTick*2+(mailHere?1:0));
+  const shifts=useWorkShifts(user,isOwner&&roleKnown,policyTick*1000+mailTick);
+  const billFnsRef=useRef(null);     // the latest Budget bills and their savers, for things done after a wait
+  const myPoliciesRef=useRef(null);
+  myPoliciesRef.current=myPolicies;
   const [calView,setCalView]=useState(()=>{try{return localStorage.getItem(SK.calTab)==="todo"?"todo":"cal";}catch(e){return "cal";}});
   const pickCalView=v=>{haptic();setCalView(v);try{localStorage.setItem(SK.calTab,v);}catch(e){}};
   // Opens Diag with the Car or Calendar section open, scrolled to it.
   const openSettings=useCallback(which=>{
-    if(which==="car")setShowDiagCar(true);else setShowDiagCal(true);
+    if(which==="car")setShowDiagCar(true);else if(which==="mail")setShowDiagMail(true);else setShowDiagCal(true);
     setTab("Diag");setDiagScrollTo(which);
   },[]);
   React.useEffect(()=>{
     if(!diagScrollTo||tab!=="Diag")return;
-    const t=setTimeout(()=>{const el=(diagScrollTo==="car"?diagCarRef:diagCalRef).current;if(el)el.scrollIntoView({block:"start",behavior:"smooth"});setDiagScrollTo(null);},120);
+    const t=setTimeout(()=>{const el=(diagScrollTo==="car"?diagCarRef:diagScrollTo==="mail"?diagMailRef:diagCalRef).current;if(el)el.scrollIntoView({block:"start",behavior:"smooth"});setDiagScrollTo(null);},120);
     return()=>clearTimeout(t);
   },[diagScrollTo,tab]);
   // Paydays, renewals, the MOT and car tax, and to-do jobs with a date (v1.42.1) into the Vaulted
@@ -10595,7 +11152,7 @@ export default function App() {
   const calPushing=useRef(false);
   React.useEffect(()=>{
     if(!user||!isOwner||!roleKnown||dataLoading||!calHome||!calHome.linked||calHome.status!=="ok"||calPushing.current)return;
-    const sent=calPushItems({policies:myPolicies,carHome,today:localISO(),todo:todo.fresh&&todo.state==="ready"?todo.data:null});
+    const sent=calPushItems({policies:myPolicies,carHome,today:localISO(),todo:todo.fresh&&todo.state==="ready"?todo.data:null,shifts});
     const h=calHash(sent);
     // v: one push straight after v1.40.1 arrives, so the server clears out the doubled events then.
     const last=load(SK.calPush,null);
@@ -10603,7 +11160,7 @@ export default function App() {
     calPushing.current=true;
     // busy: another tab or phone is pushing right now (v1.40.1), so this one tries again next time.
     calCall("push",sent).then(r=>{if(r&&r.status==="ok"&&!r.error&&!r.busy)save(SK.calPush,{h,at:Date.now(),v:2});}).finally(()=>{calPushing.current=false;});
-  },[user,isOwner,roleKnown,dataLoading,calHome,myPolicies,carHome,paydays,todo.data,todo.fresh,todo.state]);
+  },[user,isOwner,roleKnown,dataLoading,calHome,myPolicies,carHome,paydays,todo.data,todo.fresh,todo.state,shifts]);
   // The MOT and car tax policies follow DVLA's dates (v1.45.0, Glyn's phone, once his policies have loaded):
   // the car function reads them from DVLA. Only when there's just the one policy of that kind.
   const dvlaSynced=useRef(new Set());
@@ -11961,6 +12518,16 @@ export default function App() {
     const keep=new Set(b.map(x=>x.id));
     for (const id of before.keys()) if (!keep.has(id)) trackSave(db.deleteGlynBill(user.id, id));
   };
+  // Things Vaulted does by itself after a wait (v1.46.0) use the latest bills: the copy here moves on with each
+  // change, so two in a row both stick.
+  billFnsRef.current={updSB,updGB,sharedBills,glynBills};
+  const setBillNow=(ref,amount,mk)=>{
+    const m=/^([sg]):(.+)$/.exec(ref||""), cur=billFnsRef.current;
+    if(!m||!cur)return;
+    const apply=b=>String(b.id)!==m[2]?b:isVariable(b)?{...b,amounts:{...b.amounts,[mk]:amount}}:changeFromMonth(b,mk,amount);
+    if(m[1]==="s"){const next=cur.sharedBills.map(apply);cur.updSB(next,true);billFnsRef.current={...cur,sharedBills:next};}
+    else{const next=cur.glynBills.map(apply);cur.updGB(next,true);billFnsRef.current={...cur,glynBills:next};}
+  };
   // A policy's price into its Budget bill ("s:<id>" / "g:<id>") from month mk on: a regular bill
   // keeps what it was before then, a bill that varies changes just that month.
   const setBillFromPolicy=(ref,amount,mk)=>{
@@ -12204,7 +12771,7 @@ export default function App() {
         const added=[];
         (results||[]).forEach((r,i)=>{
           const it=got[i];if(!it)return;
-          if(r&&r.ok){inbox.mark(it,"done");if(!r.same&&r.parsed&&r.parsed.month)added.push(r.parsed.month);}
+          if(r&&r.ok){inbox.mark(it,"done");if(!r.same&&r.parsed&&r.parsed.month){added.push(r.parsed.month);autoDone.claim({ref:"payslip:"+it.id,kind:"payslip",title:"Payslip for "+r.parsed.month+" saved",detail:"From Xero's email"+(r.parsed.net?" · take-home "+fmt(r.parsed.net):"")});}}
           else inbox.mark(it,"error",(r&&r.err)||"Couldn't read it.");
         });
         if(added.length)showUndoToast("Payslip for "+added.join(" and ")+" added from your email",null);
@@ -13271,15 +13838,30 @@ const calcTimesheetTotals = days => {
   const todoDue = todoSecs.due.length;   // on the Calendar page's To-do tab too
   const todoLine = todoTileLine(todo.data, todayIso, todoSecs);
   const calLineShown = isOwner || !!(calHome && calHome.linked);
-  const sectionTiles = (isOwner ? SECTION_TABS : PARTNER_SECTION_TABS).filter(t => t === "Spotify" || t === "Calendar" ? roleKnown : true).map(t => ({ t,
+  // Post's tile (v1.46.0): what needs him, or what Vaulted's done for him today.
+  const postLine = (() => {
+    const h = mailHome.data;
+    if (!h) return { sub: "Your email" };
+    if (!h.linked) return { sub: "Connect your email" };
+    if (h.status === "reauth") return { sub: "Connect your email again", sub2: "Google signed Vaulted out", sub2Color: "#ffb84a" };
+    const today = autoDone.list.filter(d => !d.undone_at && Date.now() - Date.parse(d.at) < 86400000).length;
+    const doneText = today ? today + " done for you today" : null;
+    if (h.needs > 0) return { sub: doneText || (h.synced_at ? "Checked " + mailAgo(h.synced_at) : "Your email"), sub2: h.needs + (h.needs === 1 ? " needs you" : " need you"), sub2Color: "#ffb84a" };
+    const doneLine = doneText ? { sub2: doneText, sub2Color: "#00c88c" } : {};
+    if (h.waiting > 0 && mfa.level === "aal2") return { sub: "Reading your new post…", ...doneLine };
+    return { sub: "Nothing needs you", ...doneLine };
+  })();
+  const sectionTiles = (isOwner ? SECTION_TABS : PARTNER_SECTION_TABS).filter(t => t === "Spotify" || t === "Calendar" ? roleKnown : t === "Post" ? isOwner && roleKnown : true).map(t => ({ t,
     sub: t === "Policies" ? (policyNext ? "Next due " + policyDayNear(policyNext.end_date, todayIso) : "Your policies and deals")
       : t === "Energy" ? (energyPounds != null ? "Heading for £" + Math.round(energyPounds).toLocaleString("en-GB") + " this month" : "Electricity and gas")
       : t === "Gifts" ? giftLine
       : t === "Spotify" ? spotifyTileLine(spotifyHome)
       : t === "Car" ? carTileLine(carHome, isOwner && roleKnown)
       : t === "Calendar" ? (calLineShown ? calTileLine(calHome, nowTick) : null)
+      : t === "Post" ? postLine.sub
       : movePrice > 0 ? "£" + Math.round(movePrice / 1000) + "k house plan" : "Plan the move",
-    ...(t === "Calendar" ? { sub2: todoLine.text, sub2Color: todoLine.tone } : {}) }));
+    ...(t === "Calendar" ? { sub2: todoLine.text, sub2Color: todoLine.tone } : {}),
+    ...(t === "Post" && postLine.sub2 ? { sub2: postLine.sub2, sub2Color: postLine.sub2Color } : {}) }));
   // Spotify (each your own): signed out after 6 months, or that coming up in the next fortnight (✕ hides it for this sign-in).
   const spotifyAlert = (() => {
     if (!roleKnown || !spotifyHome || !spotifyHome.linked) return null;
@@ -13291,10 +13873,12 @@ const calcTimesheetTotals = days => {
   // The car (both of you): what Home should flag, less what's been hidden on this phone.
   const carAlertsShown = carAlerts(carHome, { now: nowTick, today: todayIso, isOwner: isOwner && roleKnown, policyKinds: isOwner ? policyActs.map(p => p.kind) : [] })
     .filter(a => !carSeen.includes(a.key)).slice(0, 2);
-  // To check (v1.45.0, Glyn's phone). Bills Monzo took a different amount for this month: one payment, not
-  // through a pot, for a bill with a set amount (one that varies fills itself in already).
+  // Done by itself (v1.46.0, Glyn's phone; v1.45.0 asked first), each once (auto_done) and listed in Post's Done for
+  // you with Undo. A bill Monzo took a different amount for this month (one payment, not through a pot, for a bill
+  // with a set amount: one that varies fills itself in already): the Budget from that month, and its policy's price.
+  const doneRefs = useMemo(() => new Set(autoDone.list.map(d => d.ref)), [autoDone.list]);
   const priceChecks = (() => {
-    if (!isOwner || !roleKnown || !bankMatch) return [];
+    if (!isOwner || !roleKnown || !bankMatch || !autoDone.ready) return [];
     const mk = bankMatch.mk, out = [];
     const all = [...sharedBills.map(b => ({ ref: "s:" + b.id, b, shared: true })), ...glynBills.map(b => ({ ref: "g:" + b.id, b, shared: false }))];
     for (const x of all) {
@@ -13305,97 +13889,249 @@ const calcTimesheetTotals = days => {
       const want = Math.round(amountOf(x.b, mk) * 100), got = Math.round(Number(st.amount) || 0);
       if (!(want > 0) || !(got > 0) || want === got) continue;
       const key = "price:" + x.ref + ":" + mk + ":" + got;
-      if (checkSeen.includes(key)) continue;
+      if (doneRefs.has(key)) continue;
       const pol = (myPolicies || []).find(p => p.bill_ref === x.ref && !p.archived && !p.bill_part && p.price_period === "month") || null;
       out.push({ key, ref: x.ref, name: x.b.name, want, got, mk, date: st.date, pol });
     }
     return out;
   })();
-  // To-do jobs linked to a payee who's been paid since the job was last done.
+  // To-do jobs linked to a payee who's been paid since the job was last done: ticked for the day it was paid.
   const todoChecks = (() => {
-    if (!isOwner || !roleKnown || !bank.txns.length || !todo.data.jobs.length) return [];
+    if (!isOwner || !roleKnown || !autoDone.ready || !bank.txns.length || !todo.data.jobs.length) return [];
     const out = [];
     for (const job of todo.data.jobs) {
       const hit = todoPaymentFor(job, todo.data.ticks, bank.txns, todayIso);
       if (!hit) continue;
       const key = "todo:" + job.id + ":" + hit.t.tx_id;
-      if (checkSeen.includes(key)) continue;
+      if (doneRefs.has(key)) continue;
       out.push({ key, job, day: hit.day, pence: -Number(hit.t.amount), payee: job.pay_name || txName(hit.t) });
     }
     return out;
   })();
-  const checkItems = !isOwner || !roleKnown ? [] : [
-    ...inbox.items.filter(it => it.kind === "policy" && it.status === "new" && it.file_path).map(it => ({
-      key: "doc:" + it.id, icon: "📄", title: "Document from " + inboxFrom(it),
-      sub: [it.subject, it.file_name, it.received_at ? checkDay(it.received_at) : null].filter(Boolean).join(" · "),
-      go: { label: "Check it", run: () => checkInboxDoc(it) },
-      aside: { label: "Skip", run: () => { inbox.mark(it, "dismissed"); } },
-    })),
-    ...inbox.items.filter(it => it.status === "error").map(it => ({
-      key: "err:" + it.id, icon: "⚠️", tone: "#ffb84a",
-      title: (it.kind === "payslip" ? "A payslip email" : "A document from " + inboxFrom(it)) + " couldn't be used",
-      sub: [it.note, it.subject].filter(Boolean).join(" · "),
-      go: it.file_path ? { label: "Try again", run: () => inbox.mark(it, "new") } : null,
-      aside: { label: it.file_path ? "Leave it" : "OK", run: () => inbox.mark(it, "dismissed") },
-    })),
-    ...priceChecks.map(c => ({
-      key: c.key, icon: "💷", title: c.name + ": " + fmt(c.got / 100) + " taken",
-      sub: "Budget has " + fmt(c.want / 100) + " for " + policyMonthLabel(c.mk) + (c.date ? ". Paid " + checkDay(c.date) : "") + "." + (c.pol ? " Its policy says " + fmt(c.pol.price) + " a month." : ""),
-      go: { label: c.pol ? "Update Budget and policy" : "Update Budget", run: () => applyPriceCheck(c) },
-      aside: { label: "Leave it", run: () => seeCheck(c.key) },
-    })),
-    ...todoChecks.map(c => ({
-      key: c.key, icon: "✅", title: "Tick “" + c.job.title + "”?",
-      sub: "Paid " + c.payee + " " + fmt(c.pence / 100) + " on " + checkDay(c.day) + ".",
-      go: { label: "Tick it for " + checkDay(c.day), run: () => applyTodoCheck(c) },
-      aside: { label: "Not this time", run: () => seeCheck(c.key) },
-    })),
-  ];
-  // A document: to Policies' usual check (Claude reads it; you check the details and save, or skip).
-  const checkInboxDoc = async it => {
-    setCheckBusy("doc:" + it.id);
+  // A Budget bill's amount from month mk on, and (monthly) its policy's price. The bills are the latest ones.
+  const applyAmount = async ({ ref, to, mk, pol, why }) => {
+    setBillNow(ref, to, mk);
+    if (!pol) return true;
+    const fresh = (myPoliciesRef.current || []).find(p => p.id === pol.id) || pol;
+    const patch = { price: to, price_period: "month", prices: policyNextPrices(fresh.prices, to, "month", localISO(), why), updated_at: new Date().toISOString() };
+    const { data, error } = await trackSave(supabase.from("policies").update(patch).eq("id", pol.id).select().single());
+    if (error) { reportDbError("savePolicy", error); return true; }   // (the Budget's still changed)
+    setPolicyList(l => (l ? l.map(x => (x.id === pol.id ? data || { ...x, ...patch } : x)) : l));
+    return true;
+  };
+  const polSnap = p => (p ? { id: p.id, price: p.price == null ? null : Number(p.price), price_period: p.price_period || null, prices: Array.isArray(p.prices) ? p.prices : [] } : null);
+  const autoPrice = async c => {
+    const from = c.want / 100, to = c.got / 100;
+    const d = await autoDone.claim({ ref: c.key, kind: "price", title: c.name + " is now " + fmt(to),
+      detail: "Monzo took " + fmt(to) + " (the Budget had " + fmt(from) + ") · from " + policyMonthLabel(c.mk) + (c.pol ? " · its policy too" : ""),
+      undo: { ref: c.ref, from, mk: c.mk, pol: polSnap(c.pol) } });
+    if (!d) return;
+    await applyAmount({ ref: c.ref, to, mk: c.mk, pol: c.pol, why: "Monzo payment" });
+    haptic("success");
+    showUndoToast(c.name + " is now " + fmt(to) + " in the Budget", () => undoDone(d));
+  };
+  const autoTodo = async c => {
+    const job = c.job, day = c.day;
+    if (todo.data.ticks.some(t => t.job_id === job.id && t.done_on === day)) return;
+    const row = { id: genUUID(), job_id: job.id, done_on: day, done_by: user.id, created_at: new Date().toISOString() };
+    const cleared = job.kind === "regular" && job.due_on ? job.due_on : null;
+    const d = await autoDone.claim({ ref: c.key, kind: "todo", title: job.title + " ticked for " + checkDay(day),
+      detail: "Paid " + c.payee + " " + fmt(c.pence / 100), undo: { tick: row.id, job: job.id, due: cleared } });
+    if (!d) return;
+    todo.change(x => ({ ...x, ticks: [...x.ticks, row], jobs: cleared ? x.jobs.map(j => (j.id === job.id ? { ...j, due_on: null } : j)) : x.jobs }));
+    const { error } = await trackSave(supabase.from("todo_ticks").upsert(row, { onConflict: "job_id,done_on", ignoreDuplicates: true }));
+    if (error) { reportDbError("todoTick", error); todo.reload(); autoDone.drop(d.id); return; }
+    if (cleared) { const r = await trackSave(supabase.from("todo_jobs").update({ due_on: null, updated_at: new Date().toISOString() }).eq("id", job.id)); if (r.error) reportDbError("todoTick", r.error); }
+    haptic("success");
+    showUndoToast(job.title + " ticked for " + checkDay(day), () => undoDone(d));
+  };
+  // A bill from an email (Claude read its amount): the Budget bill it's for, when the amount's changed. Only this
+  // month's or later (one about an old bill changes nothing).
+  const autoBill = async (m, bill) => {
+    const cur = billFnsRef.current;
+    if (!cur) return;
+    const hit = billForCompany(bill.company, cur.sharedBills, cur.glynBills, myPoliciesRef.current);
+    if (!hit || isVariable(hit.bill)) return;
+    const mk = String(bill.due || m.received_at || localISO()).slice(0, 7);
+    if (!/^\d{4}-\d{2}$/.test(mk) || mk < localISO().slice(0, 7)) return;
+    const from = Math.round(amountOf(hit.bill, mk) * 100) / 100;
+    if (Math.abs(from - bill.amount) < 0.005) return;
+    const d = await autoDone.claim({ ref: "bill:" + m.gmail_id, kind: "bill", title: hit.bill.name + " is now " + fmt(bill.amount),
+      detail: "From " + bill.company + "'s email (the Budget had " + fmt(from) + ") · from " + policyMonthLabel(mk) + (hit.pol ? " · its policy too" : ""),
+      undo: { ref: hit.ref, from, mk, pol: polSnap(hit.pol) } });
+    if (!d) return;
+    await applyAmount({ ref: hit.ref, to: bill.amount, mk, pol: hit.pol, why: bill.company + " email" });
+    showUndoToast(hit.bill.name + " is now " + fmt(bill.amount) + " in the Budget", () => undoDone(d));
+  };
+  // Undo: puts back what was changed, and marks it undone (so it isn't done again).
+  const undoDone = async d => {
+    const u = d && d.undo;
+    if (!u || d.undone_at) return;
+    try {
+      if (d.kind === "price" || d.kind === "bill") {
+        setBillNow(u.ref, u.from, u.mk);
+        if (u.pol) {
+          const { data, error } = await trackSave(supabase.from("policies").update({ price: u.pol.price, price_period: u.pol.price_period, prices: u.pol.prices, updated_at: new Date().toISOString() }).eq("id", u.pol.id).select().single());
+          if (error) throw error;
+          setPolicyList(l => (l ? l.map(x => (x.id === u.pol.id ? data || x : x)) : l));
+        }
+      } else if (d.kind === "todo") {
+        const { error } = await trackSave(supabase.from("todo_ticks").delete().eq("id", u.tick));
+        if (error) throw error;
+        if (u.due) { const r = await trackSave(supabase.from("todo_jobs").update({ due_on: u.due, updated_at: new Date().toISOString() }).eq("id", u.job)); if (r.error) throw r.error; }
+        todo.reload();
+      } else if (d.kind === "policy") {
+        if (u.created) {
+          const { error } = await trackSave(supabase.from("policies").delete().eq("id", u.policy));
+          if (error) throw error;
+          setPolicyList(l => (l ? l.filter(x => x.id !== u.policy) : l));
+        } else if (u.prev) {
+          const { data, error } = await trackSave(supabase.from("policies").upsert(u.prev, { onConflict: "id" }).select().single());
+          if (error) throw error;
+          setPolicyList(l => (l ? l.map(x => (x.id === u.policy ? data || u.prev : x)) : l));
+        }
+        if (Array.isArray(u.uploaded) && u.uploaded.length) policyFiles().remove(u.uploaded).catch(() => {});
+        if (u.bill) setBillNow(u.bill.ref, u.bill.from, u.bill.mk);
+      } else return;
+      await autoDone.mark(d.id, { undone_at: new Date().toISOString() });
+      haptic("medium");
+      showUndoToast("Undone: " + d.title, null);
+    } catch (e) {
+      reportDbError("undoDone", e);
+      showUndoToast(isNetworkError(e) ? "No connection. Try again when you're back online." : mfa.level !== "aal2" && d.kind === "policy" ? "Enter your two-step code first, then Undo again." : "Couldn't undo that. Try again.", null);
+    }
+  };
+  // One at a time: the next goes once the page has caught up with the last.
+  const autoBusy = useRef(false);
+  const autoTried = useRef(new Set());
+  const [autoTick, setAutoTick] = useState(0);
+  const nextPrice = priceChecks.find(c => !autoTried.current.has(c.key)) || null;
+  const nextTodo = nextPrice ? null : todoChecks.find(c => !autoTried.current.has(c.key)) || null;
+  React.useEffect(() => {
+    const c = nextPrice || nextTodo;
+    if (!c || autoBusy.current) return;
+    autoBusy.current = true;
+    autoTried.current.add(c.key);
+    (async () => {
+      try { if (c === nextPrice) await autoPrice(c); else await autoTodo(c); }
+      catch (e) { console.error("Done for you:", e); }
+      finally { autoBusy.current = false; setAutoTick(t => t + 1); }
+    })();
+  }, [nextPrice && nextPrice.key, nextTodo && nextTodo.key, autoTick]);
+
+  // Documents from email: filed in Policies by themselves, an email's at a time (two-step: Policies needs it).
+  const filing = useRef(false);
+  const filedTried = useRef(new Set());
+  React.useEffect(() => {
+    if (!user || !isOwner || !roleKnown || mfa.level !== "aal2" || !myPolicies || filing.current || !billFnsRef.current) return;
+    const docs = inbox.items.filter(x => x.kind === "policy" && x.status === "new" && x.file_path && !filedTried.current.has(x.id));
+    if (!docs.length) return;
+    const msgOf = x => String(x.source_id || x.id).split(":")[0];
+    const msgId = msgOf(docs[0]);
+    const group = docs.filter(x => msgOf(x) === msgId);
+    group.forEach(x => filedTried.current.add(x.id));
+    filing.current = true;
+    (async () => {
+      try {
+        const files = [], items = [];
+        for (const it of group) {
+          try { files.push(await inbox.file(it)); items.push(it); }
+          catch (e) { if (!isNetworkError(e)) inbox.mark(it, "error", "The document wasn't there to read."); }
+        }
+        if (!files.length) return;
+        const cur = billFnsRef.current;
+        const results = await autoFilePolicies({ user, files, list: myPoliciesRef.current || [], bills: { shared: cur.sharedBills, mine: cur.glynBills }, today: localISO() });
+        const ok = results.filter(r => r.ok), bad = results.filter(r => !r.ok);
+        for (const r of ok) {
+          if (r.change) setBillNow(r.change.ref, r.change.to, r.change.mk);
+          await autoDone.claim({ ref: "policy:" + msgId + ":" + r.policy.id, kind: "policy",
+            title: (r.created ? "New policy: " : "Updated ") + policyLabel(r.policy),
+            detail: (r.names.join(", ") || "From your email") + (r.change ? " · Budget " + fmt(r.change.to) + " from " + policyMonthLabel(r.change.mk) : ""),
+            undo: { policy: r.policy.id, created: r.created, prev: r.base || null, uploaded: r.uploaded, bill: r.change ? { ref: r.change.ref, from: r.change.from, mk: r.change.mk } : null } });
+        }
+        if (ok.length) setPolicyList(l => (l ? [...l.filter(p => !ok.some(r => r.policy.id === p.id)), ...ok.map(r => r.policy)] : l));
+        const plainName = n => String(n || "").toLowerCase().replace(/\.pdf$/, "");
+        const badFiles = new Set(bad.flatMap(r => (r.files || []).map(plainName)));
+        items.forEach(it => {
+          if (ok.length && !badFiles.has(plainName(it.file_name || "Document.pdf"))) inbox.mark(it, "done");
+          else inbox.mark(it, "error", (bad[0] && bad[0].why) || "Vaulted couldn't file it.");
+        });
+        if (ok.length) { haptic("success"); showUndoToast(ok.length === 1 ? "Filed in Policies: " + policyLabel(ok[0].policy) : ok.length + " policies updated from your email", null); }
+      } catch (e) {
+        console.error("Filing documents from email:", e);
+        if (!isNetworkError(e)) group.forEach(it => inbox.mark(it, "error", "Vaulted couldn't read it (" + String((e && e.message) || e).slice(0, 80) + ")."));
+        else group.forEach(it => filedTried.current.delete(it.id));
+      } finally { filing.current = false; }
+    })();
+  }, [inbox.items, user, isOwner, roleKnown, mfa.level, myPolicies]);
+
+  // Claude's read of new emails (Haiku 5.5, a dozen at a time), then bills from them into the Budget.
+  const triageBusy = useRef(false), triageFailAt = useRef(0);
+  React.useEffect(() => {
+    const h = mailHome.data;
+    if (!user || !isOwner || !roleKnown || mfa.level !== "aal2" || !h || !h.waiting || triageBusy.current || Date.now() - triageFailAt.current < 10 * 60000) return;
+    triageBusy.current = true;
+    (async () => {
+      let did = 0;
+      const bills = [];
+      try {
+        for (let round = 0; round < 6; round++) {
+          const { data, error } = await supabase.from("mail_items").select("gmail_id,from_name,from_addr,subject,snippet,excerpt,received_at,labels,attachments,handled,handled_note")
+            .is("triaged_at", null).order("received_at", { ascending: false }).limit(12);
+          if (error) throw error;
+          if (!data || !data.length) break;
+          const done = [], ask = [];
+          for (const m of data) { const q = mailQuick(m); if (q) done.push({ m, t: q, model: "vaulted" }); else ask.push(m); }
+          if (ask.length) { const r = await triageMail(ask, localISO()); r.rows.forEach(x => done.push({ ...x, model: r.model || AI_TRIAGE.model })); }
+          const at = new Date().toISOString();
+          for (const x of done) {
+            const t = x.t || { needs: false, why: null, tag: "info", due: null, bill: null };   // Claude said nothing about it
+            const { error: e2 } = await supabase.from("mail_items").update({ needs: t.needs, why: t.why, tag: t.tag, due: t.due, bill: t.bill, triaged_at: at, triage_model: x.model }).eq("gmail_id", x.m.gmail_id);
+            if (e2) throw e2;
+            did++;
+            if (t.bill) bills.push([x.m, t.bill]);
+          }
+          if (data.length < 12) break;
+        }
+      } catch (e) {
+        triageFailAt.current = Date.now();
+        console.error("Reading your post:", e);
+      } finally {
+        triageBusy.current = false;
+        if (did) { mailHome.reload(); setMailTick(t => t + 1); }
+      }
+      for (const [m, b] of bills) { try { await autoBill(m, b); } catch (e) { console.error("Bill from email:", e); } }
+    })();
+  }, [user, isOwner, roleKnown, mfa.level, mailHome.data]);
+  // The timesheet secret to the server once, so timesheets can come in from his email.
+  const mailTsSent = useRef(false);
+  React.useEffect(() => {
+    if (mailTsSent.current || !isOwner || !roleKnown || mfa.level !== "aal2" || !mailHome.data || !mailHome.data.linked) return;
+    const token = loadText(SK.tsSecret);
+    if (!token) return;
+    mailTsSent.current = true;
+    (async () => {
+      const st = await mailCall("status");
+      if (st && !st.error && st.linked && !st.timesheets) await mailCall("timesheet_key", { token });
+    })();
+  }, [isOwner, roleKnown, mfa.level, mailHome.data]);
+  // Post's "Needs you" from the inbox: a payslip or document from email Vaulted couldn't use.
+  const mailProblems = !isOwner || !roleKnown ? [] : inbox.items.filter(it => it.status === "error").map(it => ({
+    key: "inbox:" + it.id, item: it,
+    title: it.kind === "payslip" ? "A payslip from your email couldn't be used" : "A document from " + inboxFrom(it) + " wasn't filed",
+    sub: [it.note, it.file_name, it.subject].filter(Boolean).join(" · "),
+    go: it.file_path ? (it.kind === "payslip" ? "Try again" : "Add it in Policies") : null,
+    leave: it.file_path ? "Leave it" : "OK",
+  }));
+  const onMailProblem = async (p, what) => {
+    const it = p.item;
+    if (what !== "go") { await inbox.mark(it, "dismissed"); return; }
+    if (it.kind === "payslip") { await inbox.mark(it, "new"); return; }   // the payslip reader tries it again
     try {
       const f = await inbox.file(it);
       inbox.mark(it, "done");
-      setCheckOpen(false);
       setPolicyShare([f]); setTab("Policies"); window.scrollTo(0, 0);
     } catch (e) { showUndoToast(isNetworkError(e) ? "No connection. Try again when you're back online." : "Couldn't get that document. Try again.", null); }
-    finally { setCheckBusy(null); }
-  };
-  // A price: the bill from this month on (months before keep theirs), and its policy's price.
-  const applyPriceCheck = async c => {
-    setCheckBusy(c.key);
-    try {
-      setBillFromPolicy(c.ref, c.got / 100, c.mk);
-      if (c.pol) {
-        const price = c.got / 100;
-        const patch = { price, price_period: "month", prices: policyNextPrices(c.pol.prices, price, "month", todayIso, "Monzo payment"), updated_at: new Date().toISOString() };
-        const { data, error } = await trackSave(supabase.from("policies").update(patch).eq("id", c.pol.id).select().single());
-        if (error) reportDbError("savePolicy", error);
-        else setPolicyList(l => (l ? l.map(x => (x.id === c.pol.id ? data || { ...x, ...patch } : x)) : l));
-      }
-      seeCheck(c.key);
-      haptic("success");
-      showUndoToast(c.name + " is " + fmt(c.got / 100) + " from " + policyMonthLabel(c.mk) + (c.pol ? ", and its policy" : ""), null);
-    } finally { setCheckBusy(null); }
-  };
-  // A to-do job: ticked for the day it was paid, as ticking it on the To-do tab would.
-  const applyTodoCheck = async c => {
-    setCheckBusy(c.key);
-    try {
-      const job = c.job, day = c.day;
-      if (!todo.data.ticks.some(t => t.job_id === job.id && t.done_on === day)) {
-        const row = { id: genUUID(), job_id: job.id, done_on: day, done_by: user.id, created_at: new Date().toISOString() };
-        const cleared = job.kind === "regular" && job.due_on ? job.due_on : null;
-        todo.change(x => ({ ...x, ticks: [...x.ticks, row], jobs: cleared ? x.jobs.map(j => (j.id === job.id ? { ...j, due_on: null } : j)) : x.jobs }));
-        const { error } = await trackSave(supabase.from("todo_ticks").upsert(row, { onConflict: "job_id,done_on", ignoreDuplicates: true }));
-        if (error) { reportDbError("todoTick", error); todo.reload(); showUndoToast("Couldn't tick it. Try again.", null); return; }
-        if (cleared) { const r = await trackSave(supabase.from("todo_jobs").update({ due_on: null, updated_at: new Date().toISOString() }).eq("id", job.id)); if (r.error) reportDbError("todoTick", r.error); }
-      }
-      seeCheck(c.key);
-      haptic("success");
-      showUndoToast(job.title + " ticked for " + checkDay(day), null);
-    } finally { setCheckBusy(null); }
   };
   // Hollie's summary figures: the joint account's balance and its pots, from Glyn's phone.
   const sharedJointRow = sharedLeft && sharedLeft.rows ? (sharedLeft.rows.find(r => r.type === "uk_retail_joint") || sharedLeft.rows[0] || null) : null;
@@ -13645,17 +14381,6 @@ const calcTimesheetTotals = days => {
               shortSeen={shortSeen} onDismissShort={v=>{setShortSeen(v);save(SK.shortSeen,v);}}/>
             </>):(
               <BankCards left={sharedLeft} shortSeen={shortSeen} onDismissShort={v=>{setShortSeen(v);save(SK.shortSeen,v);}}/>
-            )}
-            {/* To check (v1.45.0, Glyn's phone): documents from email, prices Monzo took, to-do jobs paid for */}
-            {checkItems.length>0&&(
-              <div onClick={()=>{haptic();setCheckOpen(true);}} style={{background:"#0e1726",border:"1px solid #2a5a8a",borderRadius:12,padding:"13px 14px",marginBottom:12,display:"flex",alignItems:"center",gap:10,cursor:"pointer"}}>
-                <span style={{fontSize:20}}>📥</span>
-                <div style={{flex:1,minWidth:0}}>
-                  <div style={{fontSize:13.5,fontWeight:700,color:"#8ec5ff"}}>{"To check · "+checkItems.length}</div>
-                  <div style={{fontSize:12.5,color:SUBTEXT,marginTop:2,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>{checkItems.slice(0,3).map(x=>x.title).join(" · ")}</div>
-                </div>
-                <span style={{color:"#8ec5ff",fontSize:20,lineHeight:1}}>›</span>
-              </div>
             )}
             {/* Policies in their "time to act" window: quotes, renewal prices, switching */}
             {policyActsNew.length>0&&(()=>{
@@ -16138,6 +16863,12 @@ const calcTimesheetTotals = days => {
             :<CalendarPage reloadTick={policyTick} viewer={!isOwner} myId={user&&user.id} onSettings={isOwner?()=>openSettings("cal"):null}/>}
         </>)}
 
+        {tab==="Post"&&isOwner&&roleKnown&&(
+          <PostPage mfa={mfa} reloadTick={policyTick*1000+mailTick} home={mailHome.data} done={autoDone.list} problems={mailProblems}
+            onUndo={undoDone} onProblem={onMailProblem} onSettings={()=>openSettings("mail")} onChanged={()=>{mailHome.reload();setMailTick(t=>t+1);}}
+            onEnterCode={()=>setMfa(m=>({...m,need:true,skipped:false}))}/>
+        )}
+
         {tab==="Spotify"&&roleKnown&&(
           <SpotifyPage user={user} isOwner={isOwner} mfa={mfa} reloadTick={policyTick} returned={spotifyNote} onReturnTaken={takeSpotifyNote}
             onEnterCode={()=>setMfa(m=>({...m,need:true,skipped:false}))}/>
@@ -16656,6 +17387,19 @@ const calcTimesheetTotals = days => {
             </div>
             )}
 
+            {isOwner&&roleKnown&&(
+            <div ref={diagMailRef} style={{...card,marginBottom:12,padding:0,scrollMarginTop:70}}>
+              <div onClick={()=>{haptic();setShowDiagMail(v=>!v);}} style={{padding:"14px",cursor:"pointer",display:"flex",alignItems:"center",justifyContent:"space-between"}}>
+                <div style={{fontSize:11.5,color:SUBTEXT,fontWeight:700,letterSpacing:1,textTransform:"uppercase"}}>📧 Email</div>
+                <span style={{color:SUBTEXT,fontSize:14}}>{showDiagMail?"⌃":"⌄"}</span>
+              </div>
+              {showDiagMail&&(<div style={{padding:"0 14px 14px"}}>
+                <MailSettings mfa={mfa} returned={mailNote} onReturnTaken={takeMailNote} onChanged={()=>{mailHome.reload();setMailTick(t=>t+1);}}
+                  onEnterCode={()=>setMfa(m=>({...m,need:true,skipped:false}))}/>
+              </div>)}
+            </div>
+            )}
+
             {/* ── 8. CLAUDE CREDIT (Glyn only) ── */}
             {isOwner&&(
             <div style={{...card,marginBottom:12,padding:0}}>
@@ -16703,7 +17447,6 @@ const calcTimesheetTotals = days => {
       {chatOpen&&<ChatSheet storageKey={"vaulted_chat_"+(user?user.id:"me")} context={chatContext} suggestions={chatSuggestions} onClose={closeChat}/>}
 
       {/* Shared a PDF that isn't named like a payslip: which is it? */}
-      {checkOpen&&isOwner&&<ToCheckSheet items={checkItems} busy={checkBusy} onClose={()=>setCheckOpen(false)}/>}
       {shareAsk&&isOwner&&(
         <div style={{position:"fixed",top:0,left:0,right:0,bottom:0,zIndex:225,background:"rgba(0,0,0,0.6)"}}>
           <div style={{position:"absolute",left:0,right:0,bottom:0,background:"#141824",borderTop:"1px solid #2a3050",borderRadius:"16px 16px 0 0",padding:"18px 16px 8px",paddingBottom:"calc(12px + env(safe-area-inset-bottom))"}}>

@@ -29,12 +29,13 @@ const supabase = createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
 const PRICES = {
   "claude-sonnet-5-5": [2, 10],   // payslips, timesheets, quotes and credit scores
   "claude-opus-5-5": [4, 20],     // policy documents
+  "claude-haiku-5-5": [0.1, 0.5], // Post's flags (v1.46.0): prompts up to 100,000 tokens (longer ones cost 5x)
   "claude-sonnet-4-6": [3, 15],   // the fallback, and phones still on an older Vaulted
 };
 const FALLBACK = "claude-sonnet-4-6";
 const MAX_TOKENS = 16000;
 const FIELDS = ["model", "max_tokens", "messages", "system", "thinking", "output_config", "stop_sequences"];
-const SOURCES = ["payslip", "timesheet", "policy", "check", "chat", "quote", "credit"];
+const SOURCES = ["payslip", "timesheet", "policy", "check", "chat", "quote", "credit", "mail"];
 const SEARCH_USD = 0.01;   // web search: $10 per 1,000 searches, on top of the tokens
 // The chat's web search: a few searches a question at most, results for the UK.
 const WEB_SEARCH = {
@@ -46,9 +47,12 @@ const MAX_CONTINUES = 3;   // a paused turn (pause_turn) is carried on at most t
 // What a request cost, from the usage Claude sends back (thinking is billed as output; web searches
 // are a cent each on top).
 function costOf(model, u) {
-  const p = PRICES[model];
+  let p = PRICES[model];
   if (!p || !u) return 0;
-  const cacheRead = /-5-5$/.test(model) ? 0.05 : 0.1;
+  // Cache reads: 5% of the input price on Sonnet and Opus 5.5, 10% elsewhere. Haiku 5.5 costs 5x for a prompt over 100,000 tokens.
+  const cacheRead = /^claude-(sonnet|opus)-5-5$/.test(model) ? 0.05 : 0.1;
+  const prompt = (u.input_tokens || 0) + (u.cache_creation_input_tokens || 0) + (u.cache_read_input_tokens || 0);
+  if (model === "claude-haiku-5-5" && prompt > 100000) p = [0.5, 2.5];
   const input = (u.input_tokens || 0) + (u.cache_creation_input_tokens || 0) * 1.25 + (u.cache_read_input_tokens || 0) * cacheRead;
   const searches = (u.server_tool_use && u.server_tool_use.web_search_requests) || 0;
   return (input * p[0] + (u.output_tokens || 0) * p[1]) / 1e6 + searches * SEARCH_USD;

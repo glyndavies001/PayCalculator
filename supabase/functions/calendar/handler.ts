@@ -9,7 +9,7 @@
 // POST …/calendar {action:"pick", on:[ids]}         which calendars the page shows
 // POST …/calendar {action:"add", title, date, time, repeat, remind}   a reminder in the Vaulted calendar
 // POST …/calendar {action:"remove", id}             delete one of those reminders (every repeat of it)
-// POST …/calendar {action:"push", families, items}  paydays, renewals, MOT, tax and to-do jobs into the Vaulted calendar
+// POST …/calendar {action:"push", families, items}  paydays, renewals, MOT, tax, to-do jobs and shifts into the Vaulted calendar
 // POST …/calendar {action:"config", clientId, clientSecret}   save the Google app's keys (two-step)
 // POST …/calendar {action:"link"}                   the Google sign-in address (two-step)
 // POST …/calendar {action:"unlink"}                 forget the sign-in (two-step)
@@ -27,7 +27,7 @@
 // list (everything), and full control of calendars Vaulted makes itself (just "Vaulted"), so Vaulted can
 // never change anything else. The app must be "In production": while it's "Testing", Google ends the
 // sign-in after 7 days. Repeating reminders are one event with a rule (RRULE), so deleting one deletes
-// every repeat. Things Vaulted writes are all-day events, marked in their private extended properties
+// every repeat. Things Vaulted writes are all-day events (shifts from his rota are timed, v1.46.0), marked in their private extended properties
 // (vaulted = push | reminder) so the page knows which it can delete.
 
 export const APP_URL = "https://pay-calculator-iota.vercel.app";
@@ -51,7 +51,7 @@ const MAX_EVENTS = 400;
 const MAX_ITEMS = 200;                     // things pushed in one go
 const KEEP_PAST_DAYS = 400;                // pushed events this far back are forgotten (left in Google)
 const LOCK_MS = 120000;                    // a push, or making the Vaulted calendar, holds its lock at most this long
-export const FAMILIES = ["payday", "policy", "car", "todo"];   // todo: v1.42.1
+export const FAMILIES = ["payday", "policy", "car", "todo", "shift"];   // todo: v1.42.1; shift (his rota): v1.46.0
 export const REPEATS = { none: null, weekly: "RRULE:FREQ=WEEKLY", fortnightly: "RRULE:FREQ=WEEKLY;INTERVAL=2", monthly: "RRULE:FREQ=MONTHLY", yearly: "RRULE:FREQ=YEARLY" };
 
 const CORS = {
@@ -431,7 +431,9 @@ export function reminderBody(input) {
 }
 
 // ── Paydays, renewals, MOT, tax and to-do jobs ──────────────────────────────
-// One thing to put in the Vaulted calendar, checked: {key, family, title, date, remind}.
+// One thing to put in the Vaulted calendar, checked: {key, family, title, date, remind}, and (v1.46.0, a shift)
+// a start and end time ("08:15", "17:00") and a line about it (note).
+const HHMM = /^([01]\d|2[0-3]):[0-5]\d$/;
 export function itemOf(x) {
   if (!x || typeof x !== "object") return null;
   const family = String(x.family || "");
@@ -441,19 +443,28 @@ export function itemOf(x) {
   if (!title || !dayOk(String(x.date || ""))) return null;
   const remind = x.remind == null ? null : Number(x.remind);
   if (remind != null && !(Number.isInteger(remind) && remind >= 0 && remind <= 40320)) return null;
-  return { key: k, family, title, date: String(x.date), remind };
+  const time = x.time == null || x.time === "" ? null : String(x.time), end = x.end == null || x.end === "" ? null : String(x.end);
+  if ((time == null) !== (end == null)) return null;
+  if (time != null && (!HHMM.test(time) || !HHMM.test(end) || end <= time)) return null;
+  const note = x.note == null ? null : String(x.note).replace(/\s+/g, " ").trim().slice(0, 200) || null;
+  return { key: k, family, title, date: String(x.date), remind, time, end, note };
 }
 export function pushBody(item) {
-  return {
+  const timed = !!(item.time && item.end);
+  const body = {
     summary: item.title,
-    start: { date: item.date }, end: { date: addDays(item.date, 1) },
+    start: timed ? { dateTime: `${item.date}T${item.time}:00`, timeZone: TZ } : { date: item.date },
+    end: timed ? { dateTime: `${item.date}T${item.end}:00`, timeZone: TZ } : { date: addDays(item.date, 1) },
     reminders: { useDefault: false, overrides: item.remind != null ? [{ method: "popup", minutes: item.remind }] : [] },
     extendedProperties: { private: { vaulted: "push", key: item.key } },
-    transparency: "transparent",
+    transparency: timed ? "opaque" : "transparent",   // a shift shows as busy
   };
+  if (item.note) body.description = item.note;
+  return body;
 }
 export async function hashOf(item) {
-  const bytes = new TextEncoder().encode(JSON.stringify([item.title, item.date, item.remind]));
+  const extra = item.time || item.note ? [item.time || null, item.end || null, item.note || null] : [];
+  const bytes = new TextEncoder().encode(JSON.stringify([item.title, item.date, item.remind, ...extra]));
   const d = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
   return Array.from(d.slice(0, 12), b => b.toString(16).padStart(2, "0")).join("");
 }
