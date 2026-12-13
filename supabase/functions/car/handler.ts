@@ -35,6 +35,10 @@
 // come in batches of 500, so finding the station reads them all once, and after that only the prices
 // that changed since the last check are read (twice a day). The station's price becomes the fuel price
 // the Car page's costs use.
+// Fuel Finder only answers from the UK: anywhere else gets a 403 (as does a second request with the same keys
+// while one's still going). So Vaulted always runs this function in London (forceFunctionRegion=eu-west-2, from
+// the page and the scheduler), and a 403 isn't taken as the keys (v1.47.2): Vaulted waits a moment, asks once
+// more, then says it couldn't reach Fuel Finder. Only a 400 or 401 means the keys were turned down.
 
 export const APP_URL = "https://pay-calculator-iota.vercel.app";
 const CONNECT = "https://connect.smartcar.com/oauth/authorize";
@@ -57,6 +61,7 @@ const FF_EVERY_MS = 12 * 3600000;        // the scheduler checks the price twice
 const FF_PAGE_GAP_MS = 3 * 3600000;      // the page at most every 3 hours
 const FF_FULL_DAYS = 7;                  // a price unchanged this long is checked against every price again
 const FF_UA = "Vaulted/1.38 (personal household app)";
+const FF_BLOCKED_WAIT_MS = 2000;         // after a 403 from Fuel Finder, wait this long and ask once more (v1.47.2)
 const EMPTY_GAP_MS = 60000;              // until the first reading arrives, Smartcar can be asked again after a minute
 
 const CORS = {
@@ -547,13 +552,16 @@ async function dvlaRefresh(cfg, link) {
 
 // ── Fuel Finder ─────────────────────────────────────────────────────────────
 export function ffErrorOf(status) {
-  if (status === 401 || status === 403) return new CarError("ff_keys", `fuel finder ${status}`);
+  if (status === 401) return new CarError("ff_keys", "fuel finder 401");
+  if (status === 403) return new CarError("ff_blocked", "fuel finder 403");   // turned away, not the keys (v1.47.2)
   if (status === 429) return new CarError("ff_busy", "fuel finder 429");
   return new CarError("fuelfinder", `fuel finder ${status}`);
 }
-export function ffText(e) {
+// `auto`: Vaulted tries again by itself (the price checks); a search is tried again by the person.
+export function ffText(e, auto = true) {
   const code = e && e.code;
   if (code === "ff_keys") return "Fuel Finder didn't accept the API keys.";
+  if (code === "ff_blocked") return auto ? "Couldn't reach Fuel Finder just now. Vaulted will try again." : "Couldn't reach Fuel Finder just now. Try again in a minute.";
   if (code === "ff_busy") return "Fuel Finder asked Vaulted to slow down.";
   if (/^db /.test(String((e && e.message) || ""))) return "Couldn't save to Vaulted's database.";
   return "Couldn't reach Fuel Finder.";
@@ -561,20 +569,25 @@ export function ffText(e) {
 // The access token: from the client ID and secret, kept in car_config until it's nearly out. The answer
 // can be wrapped in {success, data}.
 export async function ffTokenRequest(id, secret) {
-  const res = await fetch(`${FF}/oauth/generate_access_token`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", Accept: "application/json", "User-Agent": FF_UA },
-    body: JSON.stringify({ client_id: id, client_secret: secret }),
-  });
-  const raw = await res.json().catch(() => ({}));
-  const d = raw && raw.data && typeof raw.data === "object" && raw.data.access_token ? raw.data : raw || {};
-  if (res.ok && d.access_token) return { ok: true, token: String(d.access_token), exp: Date.now() + (Number(d.expires_in) || 3600) * 1000 };
-  return { ok: false, status: res.status, refused: res.status === 400 || res.status === 401 || res.status === 403 };
+  for (let tries = 1; ; tries++) {
+    const res = await fetch(`${FF}/oauth/generate_access_token`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Accept: "application/json", "User-Agent": FF_UA },
+      body: JSON.stringify({ client_id: id, client_secret: secret }),
+    });
+    const raw = await res.json().catch(() => ({}));
+    const d = raw && raw.data && typeof raw.data === "object" && raw.data.access_token ? raw.data : raw || {};
+    if (res.ok && d.access_token) return { ok: true, token: String(d.access_token), exp: Date.now() + (Number(d.expires_in) || 3600) * 1000 };
+    if (res.status === 403 && tries < 2) { await sleep(FF_BLOCKED_WAIT_MS); continue; }   // turned away: once more
+    return { ok: false, status: res.status, refused: res.status === 400 || res.status === 401, blocked: res.status === 403 };
+  }
 }
+// What a failed token request is called: the keys turned down, Fuel Finder turning Vaulted away, or anything else.
+export const ffTokenCode = t => (t.refused ? "ff_keys" : t.blocked ? "ff_blocked" : "fuelfinder");
 async function ffToken(cfg, force = false) {
   if (!force && cfg.ffToken && cfg.ffTokenExp - Date.now() > 60000) return cfg.ffToken;
   const t = await ffTokenRequest(cfg.ffId, cfg.ffSecret);
-  if (!t.ok) throw new CarError(t.refused ? "ff_keys" : "fuelfinder", `fuel finder token ${t.status}`);
+  if (!t.ok) throw new CarError(ffTokenCode(t), `fuel finder token ${t.status}`);
   const stamp = iso(Date.now());
   await upsert("car_config", [{ key: "ff_token", value: t.token, updated_at: stamp }, { key: "ff_token_exp", value: String(t.exp), updated_at: stamp }], "key");
   cfg.ffToken = t.token; cfg.ffTokenExp = t.exp;
@@ -583,7 +596,8 @@ async function ffToken(cfg, force = false) {
 async function ffGet(cfg, path) {
   const go = t => fetch(FF + path, { headers: { Authorization: `Bearer ${t}`, Accept: "application/json", "User-Agent": FF_UA } });
   let res = await go(await ffToken(cfg));
-  if (res.status === 401 || res.status === 403) res = await go(await ffToken(cfg, true));   // the token ran out early
+  if (res.status === 401) res = await go(await ffToken(cfg, true));   // the token ran out early
+  if (res.status === 403) { await sleep(FF_BLOCKED_WAIT_MS); res = await go(await ffToken(cfg)); }   // turned away: once more
   if (res.status === 429) {
     await sleep(Math.min(5, Number(res.headers.get("retry-after")) || 2) * 1000);
     res = await go(await ffToken(cfg));
@@ -828,7 +842,7 @@ export async function handler(req) {
       if (!SECRET_RE.test(id)) return json({ error: "ff_bad_id" }, 400);
       if (!SECRET_RE.test(secret)) return json({ error: "ff_bad_secret" }, 400);
       const t = await ffTokenRequest(id, secret);
-      if (!t.ok) return json({ error: t.refused ? "ff_keys" : "fuelfinder" }, 400);
+      if (!t.ok) return json({ error: ffTokenCode(t) }, 400);
       const stamp = iso(Date.now());
       await upsert("car_config", [
         { key: "ff_client_id", value: id, updated_at: stamp }, { key: "ff_client_secret", value: secret, updated_at: stamp },
@@ -842,7 +856,7 @@ export async function handler(req) {
       if (q.length < 2 || q.length > 8) return json({ error: "ff_bad_postcode" }, 400);
       const found = [];
       try { await ffBatches(cfg, "/pfs", "", list => { found.push(...matchStations(list, q)); }); }
-      catch (e) { return json({ error: e.code || "fuelfinder", problem: ffText(e) }, 400); }
+      catch (e) { return json({ error: e.code || "fuelfinder", problem: ffText(e, false) }, 400); }
       const seen = new Set();
       const stations = found.filter(x => (seen.has(x.node) ? false : seen.add(x.node))).slice(0, 40);
       return json({ stations });

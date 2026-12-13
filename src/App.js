@@ -1057,7 +1057,7 @@ function parseTierOverride(v) {
   if (typeof v === "object" && Number.isInteger(v.tierIdx)) return v.period === getCurrentPayPeriodKey() ? v.tierIdx : null;
   return null;
 }
-const APP_VERSION = "1.47.1";
+const APP_VERSION = "1.47.2";
 // What's new: after an update, a note of what's changed shows once on each phone (every version
 // since it was last opened; not on a new install), and again from Diag → App & Status.
 // Add an entry, newest first, with every update you'd notice. Each point is {b: bold start, t: the rest}.
@@ -1066,6 +1066,9 @@ const newsFor = (notes, isOwner) => notes
   .map(n => ({ ...n, items: n.items.filter(it => (!it.owner || isOwner) && (!it.partner || !isOwner)) }))
   .filter(n => n.items.length);
 const WHATS_NEW = [
+  { v: "1.47.2", date: "13 Dec 2026", items: [
+    { b: "Fuel price", t: " — fixed Vaulted wrongly saying Fuel Finder didn't accept your keys. The car's checks now always run on Vaulted's London server (Fuel Finder only answers from the UK). If Fuel Finder turns a check away, Vaulted says it couldn't reach it and tries again.", owner: true },
+  ] },
   { v: "1.47.1", date: "13 Dec 2026", items: [
     { b: "To-do", t: " — ticked jobs just say Done now, without who did them." },
   ] },
@@ -6953,6 +6956,7 @@ const CAR_ERR = {
   ff_bad_postcode: "Type a postcode or the start of one, like SA72.",
   ff_bad_station: "That station didn't come through right. Search again and pick it.",
   ff_busy: "Fuel Finder asked Vaulted to slow down. Try again in a minute.",
+  ff_blocked: "Couldn't reach Fuel Finder just now. Try again in a minute.",
   fuelfinder: "Couldn't reach Fuel Finder. Try again in a minute.",
   same_keys: "The Client ID and Client secret are the same. Copy the secret again.",
   keys_refused: "Smartcar didn't accept those keys. Copy the Client ID and secret again from API Credentials.",
@@ -6981,10 +6985,14 @@ const CAR_RETURN = {
   nocar: "Smartcar didn't find a car on that account. Tap Find my car, or connect again.",
   error: "Connecting the car didn't work. Please try again.",
 };
+// The car function always runs in London (v1.47.2). Fuel Finder only answers from the UK, and otherwise Supabase
+// picks the region for each call itself (on 13 Dec 2026 a fuel check ran in Paris and Fuel Finder turned it away).
+// The query parameter rather than the x-region header, so the function's CORS check doesn't change.
+const CAR_FN = "car?forceFunctionRegion=eu-west-2";
 // Calls the car function. Always resolves; failures come back as {error}.
 async function carCall(action, extra = {}) {
   try {
-    const { data, error } = await supabase.functions.invoke("car", { body: { action, ...extra } });
+    const { data, error } = await supabase.functions.invoke(CAR_FN, { body: { action, ...extra } });
     if (error) {
       let body = null;
       try { if (error.context && typeof error.context.json === "function") body = await error.context.json(); } catch (e) {}

@@ -1,5 +1,5 @@
 // Checks from v1.46.2 on: payslips from email added on top by themselves (or to the month they make up for), Undo, no double
-// adding, a re-issued copy still asking, and the filing decision for documents from email.
+// adding, a re-issued copy still asking, and the filing decision for documents from email; the Car page (v1.47.x).
 // node test2.js <port>
 // Playwright from the sandbox's tools (or one installed alongside); the system Chrome when there is one.
 const { chromium } = (() => { try { return require("/opt/npm-tools/node_modules/playwright"); } catch (e) { return require("playwright"); } })();
@@ -279,6 +279,41 @@ const near = (a, b) => Math.abs(Number(a) - Number(b)) < 0.001;
     ok(!names.test(text), "no names in the sheet or its history", line(text));
     ok(errs.length === 0, "no errors", errs);
     await page.screenshot({ path: "/tmp/apptest/todo-sheet.png" });
+    await page.close();
+  }
+
+  console.log("J. The car function runs in London, and a 403 isn't the keys (v1.47.2)");
+  {
+    const now = Math.floor(Date.now() / 1000);
+    const latest = { odometer_km: 57712.2, fuel_pct: 60, range_km: 400, lv_pct: 99, lv_status: "OK", locked: false, bonnet_open: false,
+      doors: [0, 1].flatMap(r => [0, 1].map(c => ({ r, c, open: false, locked: true }))), windows: [0, 1].flatMap(r => [0, 1].map(c => ({ r, c, open: false }))), boot: { open: false, locked: true } };
+    const carHome = { linked: true, status: "ok", make: "KIA", model: "Sportage", year: 2023, latest, latest_at: new Date((now - 1200) * 1000).toISOString(),
+      tank_l: 54, fuel_price: 1.459, month_km: 480, costs: {}, prices: [] };
+    const blocked = "Couldn't reach Fuel Finder just now. Vaulted will try again.";
+    const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
+    const errs = [];
+    page.on("pageerror", e => errs.push(String(e.message).slice(0, 150)));
+    await page.addInitScript(([d, ch, msg]) => {
+      window.__seed = d;
+      window.__rpc = { car_home: ch, car_history: [] };
+      window.__fn = {
+        status: { owner: true, twoStep: true, configured: true, linked: true, status: "ok",
+          fuel: { configured: true, node: "n1", station: { name: "TESCO", brand: "TESCO", postcode: "SA72 6DS" }, fuel: "E10", price: 145.9 } },
+        refresh: { linked: true, status: "ok", fresh: true },
+        fuel_check: { configured: true, error: "ff_blocked", problem: msg },
+      };
+      try { localStorage.setItem("vaulted_seen_version", "9.99.99"); } catch (e) {}
+    }, [seed([OCT, NOV], []), carHome, blocked]);
+    await page.goto("http://localhost:" + port + "/");
+    await waitFor(page, () => document.body.innerText.includes("Finance"));
+    await page.getByText("Car", { exact: true }).first().click();
+    ok(await waitFor(page, m => document.body.innerText.includes(m), blocked, 8000), "a turned-away check says it couldn't reach Fuel Finder");
+    const text = await page.evaluate(() => document.body.innerText);
+    ok(!/didn't accept/i.test(text), "and doesn't blame the keys");
+    const fns = await page.evaluate(() => window.__calls.filter(c => /^fn:car/.test(c[0])));
+    ok(fns.length > 0 && fns.every(c => c[0] === "fn:car?forceFunctionRegion=eu-west-2"), "every call to the car function runs in London", fns);
+    ok(fns.some(c => c[1] === "fuel_check"), "including the fuel check", fns.map(c => c[1]));
+    ok(errs.length === 0, "no errors", errs);
     await page.close();
   }
 
