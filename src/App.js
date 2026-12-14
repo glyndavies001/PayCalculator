@@ -1057,7 +1057,7 @@ function parseTierOverride(v) {
   if (typeof v === "object" && Number.isInteger(v.tierIdx)) return v.period === getCurrentPayPeriodKey() ? v.tierIdx : null;
   return null;
 }
-const APP_VERSION = "1.47.3";
+const APP_VERSION = "1.47.4";
 // What's new: after an update, a note of what's changed shows once on each phone (every version
 // since it was last opened; not on a new install), and again from Diag → App & Status.
 // Add an entry, newest first, with every update you'd notice. Each point is {b: bold start, t: the rest}.
@@ -1066,6 +1066,10 @@ const newsFor = (notes, isOwner) => notes
   .map(n => ({ ...n, items: n.items.filter(it => (!it.owner || isOwner) && (!it.partner || !isOwner)) }))
   .filter(n => n.items.length);
 const WHATS_NEW = [
+  { v: "1.47.4", date: "14 Dec 2026", items: [
+    { b: "Calendar colours", t: " — paydays, work, holidays, renewals, the car, to-do jobs and reminders each have their own colour on the Calendar page now, with a key at the top." },
+    { b: "In Google too", t: " — Vaulted's events have matching colours in your Google Calendar.", owner: true },
+  ] },
   { v: "1.47.3", date: "13 Dec 2026", items: [
     { b: "Your rota", t: " — Vaulted now reads your rota when it comes from your manager's own email address, or when you forward it to yourself, so your shifts still go in your calendar.", owner: true },
   ] },
@@ -8132,6 +8136,34 @@ function CarSettings({ mfa, onEnterCode, returned, onReturnTaken }) {
 const CAL_COLOR = "#4ad0e0";
 const CAL_TINT = "rgba(74,208,224,0.14)";
 const CAL_DAYS = 14;
+// What each thing in the calendar is (v1.47.4): its colour on the page and its name in the key. The
+// calendar function gives each the nearest of Google's colours in Google Calendar too (its COLORS).
+const CAL_KINDS = {
+  payday:   { l: "Payday",    c: "#00c88c" },
+  work:     { l: "Work",      c: "#4a9eff" },
+  holiday:  { l: "Holiday",   c: "#ff8aa3" },
+  policy:   { l: "Renewals",  c: "#9d93ff" },
+  car:      { l: "Car",       c: "#ff8c4a" },
+  todo:     { l: "To-do",     c: "#ffb84a" },
+  reminder: { l: "Reminders", c: CAL_COLOR },
+};
+// Which kind an event is: a reminder added in Vaulted, or something Vaulted put in (the calendar function
+// says which family, f; events read before it did go by the emoji their title starts with). null = one
+// in his other Google calendars, which keeps that calendar's colour from Google. Not an event's own colour
+// there (c): his BFG & Baby events have their own yellows and oranges, which would look like To-do and
+// Car and couldn't go in the key.
+function calKindOf(x) {
+  if (!x) return null;
+  if (x.k === "r") return "reminder";
+  if (x.k !== "p") return null;
+  const t = String(x.t || "");
+  const f = x.f || (t.startsWith("💷") ? "payday" : t.startsWith(TODO_CAL_MARK) ? "todo"
+    : t.startsWith("🔩") || t.startsWith("🚘") ? "car" : t.startsWith("💼") || t.startsWith("🌴") ? "shift" : "policy");
+  if (f === "shift") return x.all ? "holiday" : "work";
+  return CAL_KINDS[f] ? f : null;
+}
+// An event's colour: its kind's, else its calendar's (calColors: id → colour).
+const calColorOf = (x, calColors) => { const k = calKindOf(x); return k ? CAL_KINDS[k].c : calColors.get(x.cal) || SUBTEXT; };
 const CAL_ERR = {
   network: "No connection. Try again when you're back online.",
   owner_only: "Only Glyn can use the calendar.",
@@ -8432,6 +8464,15 @@ function CalendarPage({ reloadTick, onSettings, viewer = false, myId = null }) {
   const colors = new Map((h.calendars || []).map(c => [c.id, c.vaulted ? CAL_COLOR : c.color || SUBTEXT]));
   const agenda = calAgenda(h.events, today);
   const remindOpts = sheet && sheet.timed ? CAL_REMIND_TIME : CAL_REMIND_DAY;
+  // The key (v1.47.4): what each colour in the list means, for what's in it. Vaulted's kinds, then his
+  // other calendars by name.
+  const kindsOn = new Set(), calsOn = new Set();
+  for (const d of agenda) for (const x of d.items) { const k = calKindOf(x); if (k) kindsOn.add(k); else calsOn.add(x.cal); }
+  const colorKey = [
+    ...Object.keys(CAL_KINDS).filter(k => kindsOn.has(k)).map(k => ({ id: k, l: CAL_KINDS[k].l, c: CAL_KINDS[k].c })),
+    ...(h.calendars || []).filter(c => calsOn.has(c.id)).map(c => ({ id: "cal:" + c.id, c: colors.get(c.id) || SUBTEXT,
+      l: h.email && c.id === h.email ? "Your calendar" : c.name || "Google" })),
+  ];
 
   return (
     <div style={{ overflowX: "hidden" }}>
@@ -8440,13 +8481,23 @@ function CalendarPage({ reloadTick, onSettings, viewer = false, myId = null }) {
         <span style={{ fontSize: 13, color: SUBTEXT }}>{checking ? "Checking Google…" : viewer ? "The next 2 weeks, from Glyn's calendar" : "The next 2 weeks"}</span>
         {!(viewer && h.status === "reauth") && <button onClick={openAdd} style={{ ...calBtn, padding: "9px 16px", fontSize: 14.5 }}>+ Add</button>}
       </div>
+      {colorKey.length > 0 && (
+        <div aria-label="Colour key" style={{ display: "flex", flexWrap: "wrap", gap: "7px 14px", margin: "0 2px 12px" }}>
+          {colorKey.map(k => (
+            <span key={k.id} style={{ display: "inline-flex", alignItems: "center", gap: 6, minWidth: 0, maxWidth: "100%", fontSize: 12.5, fontWeight: 600, color: SUBTEXT }}>
+              <span style={{ width: 10, height: 10, borderRadius: 3, background: k.c, flexShrink: 0 }}/>
+              <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{k.l}</span>
+            </span>
+          ))}
+        </div>
+      )}
       {!agenda.length && <div style={{ ...card, textAlign: "center", padding: "20px 14px" }}><div style={{ fontSize: 15, fontWeight: 700, color: "#e8eaf0" }}>Nothing in the next 2 weeks</div></div>}
       {agenda.map(d => (
         <div key={d.day} style={card}>
           <div style={{ ...hdr, color: d.day === today ? CAL_COLOR : SUBTEXT }}>{calDayWord(d.day, today)}{isoDaysBetween(today, d.day) <= 1 ? " · " + calShortDate(d.day) : ""}</div>
           {d.items.map((x, i) => (
             <div key={x.id + ":" + d.day} style={{ display: "flex", alignItems: "center", gap: 10, padding: "8px 0", borderBottom: i === d.items.length - 1 ? "none" : "1px solid #1a1f2e" }}>
-              <span style={{ width: 4, alignSelf: "stretch", minHeight: 34, borderRadius: 2, background: colors.get(x.cal) || SUBTEXT, flexShrink: 0 }}/>
+              <span style={{ width: 5, alignSelf: "stretch", minHeight: 34, borderRadius: 2, background: calColorOf(x, colors), flexShrink: 0 }}/>
               <span style={{ flex: 1, minWidth: 0 }}>
                 <span style={{ display: "block", fontSize: 15, fontWeight: 700, color: "#e8eaf0", wordBreak: "break-word" }}>{x.t}</span>
                 <span style={{ display: "block", fontSize: 12.5, color: SUBTEXT }}>{calWhen(x)}{x.rec ? " · repeats" : ""}</span>
@@ -11322,12 +11373,13 @@ export default function App() {
     if(!user||!isOwner||!roleKnown||dataLoading||!calHome||!calHome.linked||calHome.status!=="ok"||calPushing.current)return;
     const sent=calPushItems({policies:myPolicies,carHome,today:localISO(),todo:todo.fresh&&todo.state==="ready"?todo.data:null,shifts});
     const h=calHash(sent);
-    // v: one push straight after v1.40.1 arrives, so the server clears out the doubled events then.
+    // v: one push straight after an update that needs it: v1.40.1 (the server clears out the doubled
+    // events), v1.47.4 (everything still to come gets its colour in Google).
     const last=load(SK.calPush,null);
-    if(last&&last.h===h&&last.v===2&&Date.now()-(Number(last.at)||0)<20*3600000)return;
+    if(last&&last.h===h&&last.v===3&&Date.now()-(Number(last.at)||0)<20*3600000)return;
     calPushing.current=true;
     // busy: another tab or phone is pushing right now (v1.40.1), so this one tries again next time.
-    calCall("push",sent).then(r=>{if(r&&r.status==="ok"&&!r.error&&!r.busy)save(SK.calPush,{h,at:Date.now(),v:2});}).finally(()=>{calPushing.current=false;});
+    calCall("push",sent).then(r=>{if(r&&r.status==="ok"&&!r.error&&!r.busy)save(SK.calPush,{h,at:Date.now(),v:3});}).finally(()=>{calPushing.current=false;});
   },[user,isOwner,roleKnown,dataLoading,calHome,myPolicies,carHome,paydays,todo.data,todo.fresh,todo.state,shifts]);
   // The MOT and car tax policies follow DVLA's dates (v1.45.0, Glyn's phone, once his policies have loaded):
   // the car function reads them from DVLA. Only when there's just the one policy of that kind.

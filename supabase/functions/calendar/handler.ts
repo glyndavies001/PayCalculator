@@ -28,7 +28,8 @@
 // never change anything else. The app must be "In production": while it's "Testing", Google ends the
 // sign-in after 7 days. Repeating reminders are one event with a rule (RRULE), so deleting one deletes
 // every repeat. Things Vaulted writes are all-day events (shifts from his rota are timed, v1.46.0), marked in their private extended properties
-// (vaulted = push | reminder) so the page knows which it can delete.
+// (vaulted = push | reminder) so the page knows which it can delete. Each kind has its own colour in
+// Google (v1.47.4, COLORS), like it has on the Calendar page.
 
 export const APP_URL = "https://pay-calculator-iota.vercel.app";
 const AUTH = "https://accounts.google.com/o/oauth2/v2/auth";
@@ -53,6 +54,11 @@ const KEEP_PAST_DAYS = 400;                // pushed events this far back are fo
 const LOCK_MS = 120000;                    // a push, or making the Vaulted calendar, holds its lock at most this long
 export const FAMILIES = ["payday", "policy", "car", "todo", "shift"];   // todo: v1.42.1; shift (his rota): v1.46.0
 export const REPEATS = { none: null, weekly: "RRULE:FREQ=WEEKLY", fortnightly: "RRULE:FREQ=WEEKLY;INTERVAL=2", monthly: "RRULE:FREQ=MONTHLY", yearly: "RRULE:FREQ=YEARLY" };
+// Google's event colours for what Vaulted writes (v1.47.4), close to the Calendar page's: 2 Sage, 3 Grape,
+// 4 Flamingo, 5 Banana, 6 Tangerine, 7 Peacock, 9 Blueberry. A shift with times is work; an all-day one a holiday.
+export const COLORS = { payday: "2", policy: "3", holiday: "4", todo: "5", car: "6", reminder: "7", work: "9" };
+export const colorOf = item => (item.family === "shift" ? (item.time && item.end ? COLORS.work : COLORS.holiday) : COLORS[item.family] || null);
+const COLOR_ID = /^(?:[1-9]|1[01])$/;
 
 const CORS = {
   "Access-Control-Allow-Origin": "*",
@@ -312,7 +318,9 @@ export function shownCals(link) {
   return ids.slice(0, MAX_CALS);
 }
 // An event, tidied for the page: s/e = Google's start and end (a day for all-day ones, else a date-time),
-// k = r (a reminder from Vaulted, which the page can delete) | p (pushed by Vaulted) | null.
+// k = r (a reminder from Vaulted, which the page can delete) | p (pushed by Vaulted) | null. For its colour
+// (v1.47.4): f = a pushed one's family (payday, policy, car, todo, shift), and c = its own colour in
+// Google (an event colorId), when it has one.
 export function eventRow(ev, cal) {
   if (!ev || !ev.id || ev.status === "cancelled") return null;
   const me = Array.isArray(ev.attendees) ? ev.attendees.find(a => a && a.self) : null;
@@ -322,11 +330,15 @@ export function eventRow(ev, cal) {
   const start = s.date || s.dateTime;
   if (!start) return null;
   const vp = (ev.extendedProperties && ev.extendedProperties.private) || {};
+  const fam = vp.vaulted === "push" ? String(vp.key || "").split(":")[0] : "";
+  const color = String(ev.colorId || "");
   return {
     id: String(ev.id).slice(0, 300), cal, t: cut(String(ev.summary || "").trim(), 120) || "(No title)",
     s: start, e: e.date || e.dateTime || start, all,
     k: vp.vaulted === "reminder" ? "r" : vp.vaulted === "push" ? "p" : null, rec: ev.recurringEventId ? 1 : 0,
     by: vp.vaulted === "reminder" && vp.by ? cut(vp.by, 64) : null,   // who added a reminder (v1.41.1)
+    ...(FAMILIES.includes(fam) ? { f: fam } : {}),
+    ...(COLOR_ID.test(color) ? { c: color } : {}),
   };
 }
 const startMs = x => (x.all ? Date.parse(x.s + "T00:00:00Z") : Date.parse(x.s)) || 0;
@@ -336,7 +348,7 @@ async function readEvents(link, cfg) {
   const now = Date.now();
   const query = {
     singleEvents: "true", orderBy: "startTime", timeMin: iso(now - DAY), timeMax: iso(now + AHEAD_DAYS * DAY), maxResults: 250, timeZone: TZ,
-    fields: "items(id,status,summary,start,end,recurringEventId,extendedProperties,attendees(self,responseStatus))",
+    fields: "items(id,status,summary,start,end,recurringEventId,extendedProperties,colorId,attendees(self,responseStatus))",
   };
   const out = [];
   let vaultedGone = false;
@@ -424,6 +436,7 @@ export function reminderBody(input) {
     end: time ? { dateTime: localPlus(date, time, 30), timeZone: TZ } : { date: addDays(date, 1) },
     reminders: { useDefault: false, overrides: remind != null ? [{ method: "popup", minutes: remind }] : [] },
     extendedProperties: { private: { vaulted: "reminder" } },
+    colorId: COLORS.reminder,
   };
   if (!time) body.transparency = "transparent";   // all day, but not busy
   if (REPEATS[repeat]) body.recurrence = [REPEATS[repeat]];
@@ -460,11 +473,14 @@ export function pushBody(item) {
     transparency: timed ? "opaque" : "transparent",   // a shift shows as busy
   };
   if (item.note) body.description = item.note;
+  const color = colorOf(item);
+  if (color) body.colorId = color;
   return body;
 }
+// The colour's in it (v1.47.4), so everything still to come was sent again once, with its colour.
 export async function hashOf(item) {
   const extra = item.time || item.note ? [item.time || null, item.end || null, item.note || null] : [];
-  const bytes = new TextEncoder().encode(JSON.stringify([item.title, item.date, item.remind, ...extra]));
+  const bytes = new TextEncoder().encode(JSON.stringify([item.title, item.date, item.remind, ...extra, colorOf(item)]));
   const d = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
   return Array.from(d.slice(0, 12), b => b.toString(16).padStart(2, "0")).join("");
 }
@@ -521,8 +537,24 @@ async function pushLocked(link, cfg, fams, rawItems) {
     out.deleted++;
   });
   out.swept = await sweep(link, cfg, today);
+  try { out.recoloured = await recolour(link, cfg); }
+  catch (e) { if (e instanceof Dead) throw e; console.error("recolour", String((e && e.message) || e)); }   // only looks: the push still counts
   await putLink({ pushed_at: stamp });
   return out;
+}
+// Reminders added before they had a colour (v1.47.4) get the reminders' one. Any with a colour already
+// (every one added since, or one Glyn's changed in Google) is left as it is.
+async function recolour(link, cfg) {
+  const cal = link.vaulted_cal;
+  if (!cal) return 0;
+  const r = await call(link, cfg, "GET", `/calendars/${enc(cal)}/events`, { query: { privateExtendedProperty: "vaulted=reminder", maxResults: "2500", fields: "items(id,status,colorId)" } });
+  if (!r.ok || !r.data || !Array.isArray(r.data.items)) return 0;
+  let n = 0;
+  await pool(r.data.items.filter(e => e && e.id && e.status !== "cancelled" && !e.colorId), 4, async e => {
+    const p = await call(link, cfg, "PATCH", `/calendars/${enc(cal)}/events/${enc(e.id)}`, { body: { colorId: COLORS.reminder } });
+    if (p.ok) n++;
+  });
+  return n;
 }
 // Events Vaulted pushed that aren't the copy on record: another copy of an item (two pushes at once,
 // before v1.40.1), or one still to come that it lost track of. Past ones it has let go of stay put.

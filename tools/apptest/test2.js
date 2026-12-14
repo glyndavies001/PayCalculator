@@ -1,5 +1,6 @@
 // Checks from v1.46.2 on: payslips from email added on top by themselves (or to the month they make up for), Undo, no double
-// adding, a re-issued copy still asking, and the filing decision for documents from email; the Car page (v1.47.x).
+// adding, a re-issued copy still asking, and the filing decision for documents from email; the Car page (v1.47.x);
+// the Calendar page's colours and key (v1.47.4).
 // node test2.js <port>
 // Playwright from the sandbox's tools (or one installed alongside); the system Chrome when there is one.
 const { chromium } = (() => { try { return require("/opt/npm-tools/node_modules/playwright"); } catch (e) { return require("playwright"); } })();
@@ -315,6 +316,62 @@ const near = (a, b) => Math.abs(Number(a) - Number(b)) < 0.001;
     ok(fns.some(c => c[1] === "fuel_check"), "including the fuel check", fns.map(c => c[1]));
     ok(errs.length === 0, "no errors", errs);
     await page.close();
+  }
+
+  console.log("K. The Calendar page colours each kind of thing, with a key (v1.47.4)");
+  {
+    const day = n => { const d = new Date(); d.setDate(d.getDate() + n); return d.toLocaleDateString("en-CA"); };
+    const allDay = (id, cal, t, n, more) => ({ id, cal, t, s: day(n), e: day(n + 1), all: true, k: cal === "V" ? "p" : null, rec: 0, by: null, ...more });
+    const timed = (id, cal, t, n, a, b, more) => ({ id, cal, t, s: day(n) + "T" + a + ":00Z", e: day(n) + "T" + b + ":00Z", all: false, k: cal === "V" ? "p" : null, rec: 0, by: null, ...more });
+    // Some as the calendar function sends them from v1.47.4 (f, c), some as read before it (by their emoji).
+    const events = [
+      allDay("e1", "V", "💷 Payday", 2, { f: "payday", c: "2" }),
+      timed("e2", "V", "💼 Work", 1, "08:15", "17:00"),
+      allDay("e3", "V", "🌴 Holiday", 3, { f: "shift" }),
+      allDay("e4", "V", "🚗 Car insurance: get quotes now", 4),
+      allDay("e5", "V", "🔩 Book the MOT", 4, { f: "car" }),
+      allDay("e6", "V", "📋 Clean the gutters", 0),
+      allDay("e7", "V", "Bins out", 0, { k: "r", by: OWNER }),
+      timed("e8", "G", "Vet", 5, "10:00", "11:00"),
+      allDay("e9", "G", "Knitting club", 6, { c: "11" }),
+    ];
+    const calendars = [{ id: "me@example.com", name: "me@example.com", color: "#9a9cff", on: false, vaulted: false },
+      { id: "G", name: "BFG & Baby", color: "#42d692", on: true, vaulted: false }, { id: "V", name: "Vaulted", color: "#9a9cff", on: true, vaulted: true }];
+    const want = { "💷 Payday": "rgb(0, 200, 140)", "💼 Work": "rgb(74, 158, 255)", "🌴 Holiday": "rgb(255, 138, 163)", "🚗 Car insurance: get quotes now": "rgb(157, 147, 255)",
+      "🔩 Book the MOT": "rgb(255, 140, 74)", "📋 Clean the gutters": "rgb(255, 184, 74)", "Bins out": "rgb(74, 208, 224)", "Vet": "rgb(66, 214, 146)", "Knitting club": "rgb(66, 214, 146)" };
+    const barColours = page => page.evaluate(titles => {
+      const out = {};
+      for (const el of document.querySelectorAll("span")) {
+        if (el.children.length || !titles.includes(el.textContent)) continue;
+        out[el.textContent] = getComputedStyle(el.parentElement.parentElement.firstElementChild).backgroundColor;
+      }
+      return out;
+    }, Object.keys(want));
+    for (const who of ["owner", "partner"]) {
+      const home = who === "owner" ? { linked: true, status: "ok", email: "me@example.com", calendars, events, events_at: new Date().toISOString() }
+        : { viewer: true, linked: true, status: "ok", calendars: calendars.filter(c => c.on), events, events_at: new Date().toISOString() };
+      const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
+      const errs = [];
+      page.on("pageerror", e => errs.push(String(e.message).slice(0, 150)));
+      await page.addInitScript(([d, h, ev]) => {
+        window.__seed = d;
+        window.__rpc = { cal_home: h, mail_home: { linked: true, status: "ok", synced_at: new Date().toISOString(), needs: 0, waiting: 0, total: 0 } };
+        window.__fn = { events: { linked: true, status: "ok", events: ev }, push: { linked: true, status: "ok", added: 0, changed: 0, deleted: 0, same: 0 } };
+        try { localStorage.setItem("vaulted_seen_version", "9.99.99"); localStorage.setItem("vaulted_cal_tab", "cal"); } catch (e) {}
+      }, [{ ...seed([OCT, NOV], []), profiles: [{ id: OWNER, role: who }] }, home, events]);
+      await page.goto("http://localhost:" + port + "/");
+      await waitFor(page, () => document.body.innerText.includes("Calendar"));
+      await page.getByText("Calendar", { exact: true }).first().click();
+      ok(await waitFor(page, () => document.body.innerText.includes("Knitting club")), who + ": the Calendar page lists the next 2 weeks");
+      const got = await barColours(page);
+      const wrong = Object.keys(want).filter(t => got[t] !== want[t]).map(t => [t, got[t], want[t]]);
+      ok(wrong.length === 0, who + ": each kind has its colour; his other calendars keep the calendar's colour, even an event with its own", wrong);
+      const key = await page.evaluate(() => { const k = document.querySelector('[aria-label="Colour key"]'); return k ? k.innerText.split("\n").filter(Boolean) : null; });
+      ok(JSON.stringify(key) === JSON.stringify(["Payday", "Work", "Holiday", "Renewals", "Car", "To-do", "Reminders", "BFG & Baby"]), who + ": the key lists what's there, in order", key);
+      ok(errs.length === 0, who + ": no errors", errs);
+      if (who === "owner") await page.screenshot({ path: "/tmp/apptest/cal-colours.png", fullPage: true });
+      await page.close();
+    }
   }
 
   await browser.close();
