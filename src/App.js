@@ -8138,8 +8138,10 @@ const CAL_TINT = "rgba(74,208,224,0.14)";
 const CAL_DAYS = 14;
 // What each thing in the calendar is (v1.47.4): its colour on the page and its name in the key. The
 // calendar function gives each the nearest of Google's colours in Google Calendar too (its COLORS).
+// Payday is gold (v1.47.5): green looked like his BFG & Baby calendar. It stays green (Sage) in Google,
+// whose only yellow (Banana) is To-do's.
 const CAL_KINDS = {
-  payday:   { l: "Payday",    c: "#00c88c" },
+  payday:   { l: "Payday",    c: "#ffd700" },
   work:     { l: "Work",      c: "#4a9eff" },
   holiday:  { l: "Holiday",   c: "#ff8aa3" },
   policy:   { l: "Renewals",  c: "#9d93ff" },
