@@ -337,7 +337,7 @@ const near = (a, b) => Math.abs(Number(a) - Number(b)) < 0.001;
     ];
     const calendars = [{ id: "me@example.com", name: "me@example.com", color: "#9a9cff", on: false, vaulted: false },
       { id: "G", name: "BFG & Baby", color: "#42d692", on: true, vaulted: false }, { id: "V", name: "Vaulted", color: "#9a9cff", on: true, vaulted: true }];
-    const want = { "💷 Payday": "rgb(0, 200, 140)", "💼 Work": "rgb(74, 158, 255)", "🌴 Holiday": "rgb(255, 138, 163)", "🚗 Car insurance: get quotes now": "rgb(157, 147, 255)",
+    const want = { "💷 Payday": "rgb(255, 215, 0)", "💼 Work": "rgb(74, 158, 255)", "🌴 Holiday": "rgb(255, 138, 163)", "🚗 Car insurance: get quotes now": "rgb(157, 147, 255)",
       "🔩 Book the MOT": "rgb(255, 140, 74)", "📋 Clean the gutters": "rgb(255, 184, 74)", "Bins out": "rgb(74, 208, 224)", "Vet": "rgb(66, 214, 146)", "Knitting club": "rgb(66, 214, 146)" };
     const barColours = page => page.evaluate(titles => {
       const out = {};

@@ -1057,7 +1057,7 @@ function parseTierOverride(v) {
   if (typeof v === "object" && Number.isInteger(v.tierIdx)) return v.period === getCurrentPayPeriodKey() ? v.tierIdx : null;
   return null;
 }
-const APP_VERSION = "1.47.4";
+const APP_VERSION = "1.47.5";
 // What's new: after an update, a note of what's changed shows once on each phone (every version
 // since it was last opened; not on a new install), and again from Diag → App & Status.
 // Add an entry, newest first, with every update you'd notice. Each point is {b: bold start, t: the rest}.
@@ -1066,6 +1066,9 @@ const newsFor = (notes, isOwner) => notes
   .map(n => ({ ...n, items: n.items.filter(it => (!it.owner || isOwner) && (!it.partner || !isOwner)) }))
   .filter(n => n.items.length);
 const WHATS_NEW = [
+  { v: "1.47.5", date: "14 Dec 2026", items: [
+    { b: "Payday in gold", t: " — on the Calendar page, so it stands out from BFG & Baby's green." },
+  ] },
   { v: "1.47.4", date: "14 Dec 2026", items: [
     { b: "Calendar colours", t: " — paydays, work, holidays, renewals, the car, to-do jobs and reminders each have their own colour on the Calendar page now, with a key at the top." },
     { b: "In Google too", t: " — Vaulted's events have matching colours in your Google Calendar.", owner: true },
@@ -8138,8 +8141,10 @@ const CAL_TINT = "rgba(74,208,224,0.14)";
 const CAL_DAYS = 14;
 // What each thing in the calendar is (v1.47.4): its colour on the page and its name in the key. The
 // calendar function gives each the nearest of Google's colours in Google Calendar too (its COLORS).
+// Payday is gold (v1.47.5): green looked like his BFG & Baby calendar. It stays green (Sage) in Google,
+// whose only yellow (Banana) is To-do's.
 const CAL_KINDS = {
-  payday:   { l: "Payday",    c: "#00c88c" },
+  payday:   { l: "Payday",    c: "#ffd700" },
   work:     { l: "Work",      c: "#4a9eff" },
   holiday:  { l: "Holiday",   c: "#ff8aa3" },
   policy:   { l: "Renewals",  c: "#9d93ff" },
