@@ -1057,7 +1057,7 @@ function parseTierOverride(v) {
   if (typeof v === "object" && Number.isInteger(v.tierIdx)) return v.period === getCurrentPayPeriodKey() ? v.tierIdx : null;
   return null;
 }
-const APP_VERSION = "1.47.5";
+const APP_VERSION = "1.47.6";
 // What's new: after an update, a note of what's changed shows once on each phone (every version
 // since it was last opened; not on a new install), and again from Diag → App & Status.
 // Add an entry, newest first, with every update you'd notice. Each point is {b: bold start, t: the rest}.
@@ -1066,6 +1066,9 @@ const newsFor = (notes, isOwner) => notes
   .map(n => ({ ...n, items: n.items.filter(it => (!it.owner || isOwner) && (!it.partner || !isOwner)) }))
   .filter(n => n.items.length);
 const WHATS_NEW = [
+  { v: "1.47.6", date: "16 Dec 2026", items: [
+    { b: "Glyn AL", t: " — Glyn's annual leave from his rota now says \"Glyn AL\" in the calendar, so it's clear whose it is." },
+  ] },
   { v: "1.47.5", date: "14 Dec 2026", items: [
     { b: "Payday in gold", t: " — on the Calendar page, so it stands out from BFG & Baby's green." },
   ] },
@@ -10319,7 +10322,8 @@ function shiftCalItems(shifts, today) {
   const items = [];
   for (const s of shifts || []) {
     if (!s || !s.day || s.day < today) continue;
-    if (s.kind === "holiday") items.push({ key: "shift:" + s.day, family: "shift", title: s.note === "Half day" ? "🌴 Half-day holiday" : "🌴 Holiday", date: s.day, remind: null });
+    // "Glyn AL" (annual leave, v1.47.6), so Hollie doesn't take it for hers.
+    if (s.kind === "holiday") items.push({ key: "shift:" + s.day, family: "shift", title: s.note === "Half day" ? "🌴 Glyn AL (half day)" : "🌴 Glyn AL", date: s.day, remind: null });
     if (s.start_time && s.end_time && s.end_time > s.start_time) {
       items.push({ key: "shift:" + s.day + (s.kind === "holiday" ? ":work" : ""), family: "shift", title: "💼 Work", date: s.day, time: s.start_time, end: s.end_time, note: s.lunch_mins ? s.lunch_mins + " min lunch" : null, remind: null });
     }
