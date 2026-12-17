@@ -421,6 +421,7 @@ const SK = {
   policyView:   "vaulted_policy_view",   // Policies: yours or the other one's, last looked at on this phone (v1.44.0)
   checkSeen:    "vaulted_check_seen",    // To check (v1.45.0 only): no longer used
   mailHome:     "vaulted_mail_home",     // Post's tile: connected or not, and counts (v1.46.0)
+  mailSeen:     "vaulted_mail_seen",     // Post: when Glyn last left it, so newer emails show as new (v1.48.0)
   // Below kept for backward compat - falls back to defaults if missing
   collapsed:    "vaulted_cat_collapsed", // which category cards are folded (device-local)
   billSort:     "vaulted_bill_sort",      // how bills are ordered inside a category
@@ -1057,7 +1058,7 @@ function parseTierOverride(v) {
   if (typeof v === "object" && Number.isInteger(v.tierIdx)) return v.period === getCurrentPayPeriodKey() ? v.tierIdx : null;
   return null;
 }
-const APP_VERSION = "1.47.6";
+const APP_VERSION = "1.48.0";
 // What's new: after an update, a note of what's changed shows once on each phone (every version
 // since it was last opened; not on a new install), and again from Diag → App & Status.
 // Add an entry, newest first, with every update you'd notice. Each point is {b: bold start, t: the rest}.
@@ -1066,6 +1067,12 @@ const newsFor = (notes, isOwner) => notes
   .map(n => ({ ...n, items: n.items.filter(it => (!it.owner || isOwner) && (!it.partner || !isOwner)) }))
   .filter(n => n.items.length);
 const WHATS_NEW = [
+  { v: "1.48.0", date: "17 Dec 2026", items: [
+    { b: "Post", t: " — a new look, with Needs you, All post and Done along the top. Swipe left on an email when it's done, search your post, or show just bills, deliveries, work, accounts or adverts. New emails have a blue dot.", owner: true },
+    { b: "Reading an email", t: " — you see the whole conversation, your replies included, with older emails and quoted text folded away and links you can tap. Not needed tells Claude not to flag emails like it again.", owner: true },
+    { b: "Smarter flags", t: " — Claude reads your post with Sonnet 5.5 now, so fewer emails should be flagged when they don't need you.", owner: true },
+    { b: "Diag", t: " — tidied up. Your connections are at the top, each with a dot (green is fine, amber needs you). The technical bits are in Diagnostics at the bottom." },
+  ] },
   { v: "1.47.6", date: "16 Dec 2026", items: [
     { b: "Glyn AL", t: " — Glyn's annual leave from his rota now says \"Glyn AL\" in the calendar, so it's clear whose it is." },
   ] },
@@ -1102,7 +1109,7 @@ const WHATS_NEW = [
     { b: "Fixed", t: " — Vaulted stopping with an error straight after it opened." },
   ] },
   { v: "1.46.0", date: "12 Dec 2026", items: [
-    { b: "Post 📬", t: " — a new tile on Home with your email. Claude flags anything that needs you, and you can read each one in Vaulted or open it in Gmail. Connect it in Diag → Email (Vaulted can only read it).", owner: true },
+    { b: "Post 📬", t: " — a new tile on Home with your email. Claude flags anything that needs you, and you can read each one in Vaulted or open it in Gmail. Connect it in Diag → Gmail (Vaulted can only read it).", owner: true },
     { b: "Done for you", t: " — no more approving: a bill Monzo took a different amount for, to-do jobs you've paid for and policy documents from your email all happen by themselves. Post lists each one, with Undo.", owner: true },
     { b: "From your email", t: " — payslips, timesheets and your rota come in by themselves, and your shifts go in your calendar. A bill that emails its amount (Tesco Mobile, say) updates the Budget when it changes.", owner: true },
   ] },
@@ -3016,7 +3023,8 @@ function TwoStepSetup({ onDone, onCancel }) {
 }
 
 // Diag → Bank & two-step. Everything bank-related starts from here; nothing is pushed at anyone.
-function BankSettings({ isOwner, mfa, onMfaChanged, onEnterCode, bank, reloadBank, onWatch, onSigningIn, onUnlinked }) {
+// part (v1.48.0): "twostep" (Diag → Account & two-step) or "bank" (Diag → Connections → Monzo); both when not given.
+function BankSettings({ isOwner, mfa, onMfaChanged, onEnterCode, bank, reloadBank, onWatch, onSigningIn, onUnlinked, part }) {
   const [st, setSt] = useState(null);          // the bank function's status
   const [busy, setBusy] = useState("");        // which button is working
   const [msg, setMsg] = useState(null);        // {ok, text}
@@ -3096,7 +3104,12 @@ function BankSettings({ isOwner, mfa, onMfaChanged, onEnterCode, bank, reloadBan
   const linkBtn = label => <button onClick={link} disabled={!!busy} style={{ ...btn, marginTop: 10, opacity: busy ? 0.7 : 1 }}>{busy === "link" ? "Opening Monzo…" : label}</button>;
   return (
     <div>
-      <div style={box}>
+      {part === "bank" && !mfa.hasFactor && <div style={box}><div style={small}>Monzo needs two-step sign-in first: turn it on in Account & two-step below.</div></div>}
+      {part === "bank" && mfa.hasFactor && !aal2 && <div style={box}>
+        <div style={small}>Enter your two-step code to see Monzo on this phone.</div>
+        <button onClick={() => { haptic(); onEnterCode(); }} style={{ ...btn, marginTop: 10 }}>Enter code</button>
+      </div>}
+      {part !== "bank" && <div style={box}>
         {!mfa.hasFactor && !setup2fa && <>
           <div style={h}>Two-step sign-in: off</div>
           <div style={small}>Needed before a bank can be linked. You'd type a code from Google Authenticator only when signing in on a new phone or after signing out.</div>
@@ -3112,9 +3125,9 @@ function BankSettings({ isOwner, mfa, onMfaChanged, onEnterCode, bank, reloadBan
           <div><div style={h}>Two-step sign-in: on ✓</div><div style={small}>Codes come from Google Authenticator.</div></div>
           <button onClick={turnOff} disabled={!!busy} style={lnkStyle}>Turn off</button>
         </div>}
-      </div>
+      </div>}
 
-      {mfa.hasFactor && aal2 && <div style={box}>
+      {part !== "twostep" && mfa.hasFactor && aal2 && <div style={box}>
         <div style={h}>🏦 Monzo</div>
         {!st && <div style={small}>Checking…</div>}
         {st && st.error && <div style={{ ...small, color: "#ff6b8a" }}>{bankErrText(st.error)} <button onClick={loadStatus} style={lnkStyle}>Try again</button></div>}
@@ -10144,11 +10157,12 @@ function todoPaymentFor(job, ticks, txns, today) {
 }
 
 // ── Post (v1.46.0, Glyn's phone): his Gmail in Vaulted ───────────────────────────────────
-// The inbox function reads Gmail (read-only; Diag → Email) every 30 minutes into mail_items. Claude (Haiku 5.5)
-// reads each new one on this phone and flags what needs him (needs, why, tag, due), and a bill's amount (bill).
+// The inbox function reads Gmail (read-only; Diag → Gmail) every 30 minutes into mail_items. Claude (Sonnet 5.5
+// from v1.48.0; Haiku 5.5 flagged a third of them) reads each new one on this phone and flags what needs him
+// (needs, why, tag, due), and a bill's amount (bill). The last 20 he marked "Not needed" go in as examples.
 // What Vaulted changes by itself is logged in auto_done ("Done for you", with Undo): prices Monzo took, to-do
 // jobs paid for, policy documents filed, bills from email, payslips saved, and (from the server) his shifts.
-const AI_TRIAGE = { model: "claude-haiku-5-5", thinking: { type: "disabled" } };
+const AI_TRIAGE = { model: "claude-sonnet-5-5", thinking: { type: "between_tools" } };   // Sonnet 5.5's lowest setting
 const MAIL_TAGS = { bill: "💷", renewal: "🔁", payment: "⚠️", delivery: "📦", appointment: "📅", reply: "✉️", account: "🔐", work: "💼", info: "📰", promo: "🏷️" };
 const DONE_ICON = { price: "💷", bill: "🧾", todo: "✅", policy: "🛡️", payslip: "💰", shifts: "💼" };
 const MAIL_RETURN = {
@@ -10179,7 +10193,7 @@ async function mailCall(action, extra = {}) {
     return data || {};
   } catch (e) { return { error: "network" }; }
 }
-const MAIL_COLS = "gmail_id,thread_id,from_name,from_addr,subject,snippet,received_at,labels,attachments,handled,handled_note,needs,why,tag,due,cleared_at,triaged_at";
+const MAIL_COLS = "gmail_id,thread_id,from_name,from_addr,subject,snippet,received_at,labels,attachments,handled,handled_note,needs,why,tag,due,cleared_at,triaged_at,not_needed";
 const mailWho = m => (m.from_name && String(m.from_name).trim()) || (m.from_addr ? String(m.from_addr).split("@")[0] : "Someone");
 function mailWhen(at, now = Date.now()) {
   const d = new Date(at);
@@ -10246,7 +10260,8 @@ function useAutoDone(user, on, tick) {
 
 // ── Claude's read of new emails ──
 const triageText = m => String(m.excerpt || m.snippet || "").slice(0, 1500);
-function mailTriagePrompt(rows, today) {
+// notNeeded: emails he marked "Not needed" (newest first), as examples of what not to flag.
+function mailTriagePrompt(rows, today, notNeeded = []) {
   const list = rows.map((m, i) => [
     "Email " + (i + 1),
     "From: " + mailWho(m) + (m.from_addr ? " <" + m.from_addr + ">" : ""),
@@ -10265,7 +10280,10 @@ Return ONLY JSON, no other text:
 - tag: one of bill, renewal, payment, delivery, appointment, reply, account, work, info, promo.
 - due: the date it needs doing by (YYYY-MM-DD) if the email gives one, else null.
 - bill: for a bill or statement saying how much will be taken or is owed, {"company":"Tesco Mobile","amount":15.00,"due":"2027-01-01"} (due = when the money goes or is due, else null); otherwise null.
-
+${notNeeded.length ? `
+Glyn said these recent emails didn't need him, so don't flag ones like them (the same sender and the same kind of email) unless the new one asks him to do something they didn't:
+${notNeeded.map(x => "- " + mailWho(x) + (x.from_addr ? " <" + x.from_addr + ">" : "") + ": " + String(x.subject || "(no subject)").slice(0, 120) + (x.why ? " (" + String(x.why).slice(0, 90) + ")" : "")).join("\n")}
+` : ""}
 ${list}`;
 }
 const ISO_DAY = /^\d{4}-\d{2}-\d{2}$/;
@@ -10291,8 +10309,8 @@ function mailQuick(m) {
   if (labels.includes("CATEGORY_PROMOTIONS") || labels.includes("CATEGORY_SOCIAL")) return { needs: false, why: labels.includes("CATEGORY_SOCIAL") ? "Social" : "Advert", tag: "promo", due: null, bill: null };
   return null;
 }
-async function triageMail(rows, today) {
-  const { data, model } = await askClaude({ ...AI_TRIAGE, max_tokens: 4000, messages: [{ role: "user", content: mailTriagePrompt(rows, today) }] }, "mail");
+async function triageMail(rows, today, notNeeded) {
+  const { data, model } = await askClaude({ ...AI_TRIAGE, max_tokens: 4000, messages: [{ role: "user", content: mailTriagePrompt(rows, today, notNeeded) }] }, "mail");
   const j = aiJson(aiText(data), "object");
   const list = Array.isArray(j.emails) ? j.emails : [];
   return { model, rows: rows.map((m, i) => ({ m, t: triageRow(list.find(x => Number(x && x.n) === i + 1)) })) };
@@ -10348,88 +10366,394 @@ function useWorkShifts(user, on, tick) {
   return rows;
 }
 
-// ── The Post page ──
-// One email's sheet: what Vaulted did with it, Claude's flag, and its text (fetched from Gmail when opened).
-function MailSheet({ m, onClose, onDone }) {
-  const [got, setGot] = useState(null);   // {text, attachments, …} | {err}
+// ── The Post page (v1.48.0: three tabs in the top bar, and the inbox look) ──
+// Needs you: the conversations Claude flagged (swipe left to clear) and anything Vaulted couldn't file. All post:
+// every conversation by day, with search and chips. Done: what Vaulted did by itself, and the emails he cleared.
+const POST_TABS = [["needs", "Needs you"], ["all", "All post"], ["done", "Done"]];
+const POST_TAB_ON = {
+  needs: { background: "rgba(255,184,74,0.12)", border: "1px solid #5a4210", color: "#ffb84a" },
+  all: { background: "rgba(74,158,255,0.14)", border: "1px solid #2a5a8a", color: "#e8eaf0" },
+  done: { background: "rgba(0,200,140,0.10)", border: "1px solid rgba(0,200,140,0.4)", color: "#00c88c" },
+};
+function PostTabs({ tab, onPick, needs }) {
+  return (
+    <div role="tablist" aria-label="Post" style={{ display: "grid", gridTemplateColumns: "repeat(3, minmax(0, 1fr))", gap: 6, marginTop: 10 }}>
+      {POST_TABS.map(([k, label]) => {
+        const on = k === tab;
+        return (
+          <button key={k} role="tab" aria-selected={on} onClick={() => { if (!on) { haptic(); onPick(k); } }} style={{
+            minHeight: 44, minWidth: 0, borderRadius: 12, fontFamily: "inherit", fontSize: 14, fontWeight: 700, padding: "0 4px", cursor: "pointer",
+            display: "flex", alignItems: "center", justifyContent: "center", gap: 6, whiteSpace: "nowrap", overflow: "hidden",
+            ...(on ? POST_TAB_ON[k] : { background: "#141824", border: "1px solid #1e2535", color: "#8ec5ff" }),
+          }}>
+            {label}
+            {k === "needs" && needs > 0 && <span style={{ background: "#ffb84a", color: "#1a1206", borderRadius: 999, fontSize: 11.5, padding: "1px 7px", flexShrink: 0 }}>{needs}</span>}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+// A sender's initials in a coloured circle; the colour comes from their address, so it's the same every time.
+const MAIL_FACES = [["#23305a", "#9fb8ff"], ["#3a2c10", "#ffcf7a"], ["#1e3a2a", "#7fe0b0"], ["#2e2550", "#c3baff"], ["#3a2414", "#ffb48a"], ["#1a2f3a", "#8fd6f0"],
+  ["#3a1418", "#ff8a96"], ["#3a1430", "#ff9ad6"], ["#2f2a14", "#f0d68a"], ["#142a3a", "#8ac4ff"], ["#20283a", "#a8c4ff"], ["#2a2f3a", "#d8e4ff"]];
+function mailFace(who, addr) {
+  const words = String(who || "").replace(/[^A-Za-z0-9À-ÿ\s]/g, " ").trim().split(/\s+/).filter(Boolean);
+  const w = words.length > 1 && /^the$/i.test(words[0]) ? words.slice(1) : words;
+  const ini = (w.length > 1 ? w[0][0] + w[1][0] : (w[0] || "?")[0]).toUpperCase();
+  const key = String(addr || who || "").toLowerCase();
+  let h = 0;
+  for (let i = 0; i < key.length; i++) h = (h * 31 + key.charCodeAt(i)) >>> 0;
+  const [bg, fg] = MAIL_FACES[h % MAIL_FACES.length];
+  return { ini, bg, fg };
+}
+function MailFace({ who, addr }) {
+  const f = mailFace(who, addr);
+  return <span aria-hidden="true" style={{ width: 42, height: 42, borderRadius: "50%", background: f.bg, color: f.fg, display: "flex", alignItems: "center", justifyContent: "center", fontSize: 15, fontWeight: 800, flexShrink: 0 }}>{f.ini}</span>;
+}
+// Post's emails as conversations, newest first: each with its emails (newest first), the flagged ones not yet
+// cleared, the cleared ones, and the email that speaks for it (the newest flagged one, else the newest).
+function mailThreads(rows) {
+  const by = new Map();
+  for (const m of rows || []) {
+    const k = m.thread_id || m.gmail_id;
+    if (!by.has(k)) by.set(k, []);
+    by.get(k).push(m);
+  }
+  const at = m => Date.parse(m.received_at) || 0;
+  return [...by.entries()].map(([key, msgs]) => {
+    msgs.sort((a, b) => at(b) - at(a));
+    const flagged = msgs.filter(m => m.needs && !m.cleared_at);
+    return { key, msgs, last: msgs[0], flagged, cleared: msgs.filter(m => m.cleared_at), lead: flagged[0] || msgs[0] };
+  }).sort((a, b) => at(b.last) - at(a.last));
+}
+const mailTime = at => { const d = new Date(at); return isNaN(d.getTime()) ? "" : d.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" }); };
+// All post's day headings: Today, Yesterday, a weekday this week, then "Tuesday 15 December".
+function mailDay(at, now = Date.now()) {
+  const d = new Date(at);
+  if (isNaN(d.getTime())) return "Earlier";
+  const today = localISO(new Date(now)), day = localISO(d);
+  if (day === today) return "Today";
+  if (day === isoAddDays(today, -1)) return "Yesterday";
+  if (day > isoAddDays(today, -7)) return d.toLocaleDateString("en-GB", { weekday: "long" });
+  return d.toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long" });
+}
+const mailAdvert = m => m.tag === "promo" || (m.labels || []).includes("CATEGORY_PROMOTIONS") || (m.labels || []).includes("CATEGORY_SOCIAL");
+const MAIL_CHIPS = [["all", "All"], ["bills", "Bills"], ["deliveries", "Deliveries"], ["work", "Work"], ["accounts", "Accounts"], ["adverts", "Adverts"]];
+const MAIL_CHIP_TEST = {
+  all: () => true,
+  bills: m => ["bill", "renewal", "payment"].includes(m.tag),
+  deliveries: m => m.tag === "delivery",
+  work: m => m.tag === "work",
+  accounts: m => m.tag === "account",
+  adverts: mailAdvert,
+};
+const mailMatch = (m, q) => [m.from_name, m.from_addr, m.subject, m.snippet, m.why, m.handled_note].some(x => x && String(x).toLowerCase().includes(q));
+const POST_PILL = { minHeight: 40, padding: "0 12px", background: "#1e2535", border: "1px solid #2a3050", borderRadius: 999, color: "#8ec5ff", fontSize: 12.5, fontWeight: 700, fontFamily: "inherit", flexShrink: 0, cursor: "pointer" };
+const POST_LABEL = { fontSize: 11.5, color: SUBTEXT, fontWeight: 700, letterSpacing: 1, textTransform: "uppercase", padding: "16px 4px 6px" };
+const TICK = "M20 6L9 17l-5-5";
+
+// One conversation in the list: sender, subject and Claude's line (amber when it needs him, green when Vaulted
+// dealt with it). time: the clock time (All post, under its day) or how long ago (Needs you).
+function MailRow({ t, time, isNew, onOpen }) {
+  const m = t.lead, last = t.last;
+  const flagged = t.flagged.length > 0;
+  const who = mailWho(last);
+  const line = flagged ? (MAIL_TAGS[m.tag] || "⚠️") + " " + (m.why || "Needs you")
+    : last.handled ? "✓ " + (last.handled_note || "Done by Vaulted")
+    : (last.triaged_at && last.why) || last.snippet || "";
+  return (
+    <button onClick={onOpen} style={{ display: "flex", alignItems: "flex-start", gap: 12, width: "100%", textAlign: "left", padding: "12px 16px", background: flagged ? "#1c1709" : "#0d0f14", border: "none", borderTop: "1px solid #1a1f2e", cursor: "pointer", fontFamily: "inherit", color: "#e8eaf0" }}>
+      <MailFace who={who} addr={last.from_addr}/>
+      <span style={{ flex: 1, minWidth: 0 }}>
+        <span style={{ display: "flex", alignItems: "baseline", gap: 6 }}>
+          <span style={{ fontSize: 15, fontWeight: flagged || isNew ? 800 : 500, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", minWidth: 0 }}>{who}</span>
+          {t.msgs.length > 1 && <span style={{ fontSize: 12.5, color: SUBTEXT, flexShrink: 0 }}>{"· " + t.msgs.length}</span>}
+          <span style={{ flex: 1 }}/>
+          <span style={{ fontSize: 12.5, color: SUBTEXT, flexShrink: 0 }}>{time}</span>
+          {isNew && !flagged && <span aria-label="New" style={{ width: 9, height: 9, borderRadius: "50%", background: "#4a9eff", flexShrink: 0, alignSelf: "center" }}/>}
+        </span>
+        <span style={{ display: "block", fontSize: 13.5, marginTop: 1, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{(last.attachments || []).length ? "📎 " : ""}{last.subject || "(No subject)"}</span>
+        <span style={{ display: "block", fontSize: flagged ? 13.5 : 13, marginTop: 2, lineHeight: 1.4, color: flagged ? "#ffb84a" : last.handled ? "#00c88c" : SUBTEXT, fontWeight: flagged ? 700 : 400, ...(flagged ? { wordBreak: "break-word" } : { whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }) }}>{line}</span>
+      </span>
+    </button>
+  );
+}
+// Swipe left to clear (Needs you): the row slides off over a green Done, or springs back if it's not far enough.
+function SwipeClear({ onClear, children }) {
+  const [dx, setDx] = useState(0);
+  const [drag, setDrag] = useState(false);
+  const g = useRef(null);          // the touch: {x, y, dir: null | "x" | "y"}
+  const off = useRef(0);
+  const moved = useRef(false);
+  const start = e => { const p = e.touches[0]; g.current = { x: p.clientX, y: p.clientY, dir: null }; moved.current = false; };
+  const move = e => {
+    const s = g.current;
+    if (!s) return;
+    const p = e.touches[0], mx = p.clientX - s.x, my = p.clientY - s.y;
+    if (!s.dir) { if (Math.abs(mx) > 10 && Math.abs(mx) > Math.abs(my) * 1.5) { s.dir = "x"; setDrag(true); } else if (Math.abs(my) > 10) s.dir = "y"; }
+    if (s.dir !== "x") return;
+    e.stopPropagation();           // not a pull-to-refresh
+    moved.current = true;
+    off.current = Math.min(0, mx);
+    setDx(off.current);
+  };
+  const end = () => {
+    const s = g.current;
+    g.current = null;
+    setDrag(false);
+    if (!s || s.dir !== "x") return;
+    if (off.current < -90) {
+      haptic("success");
+      setDx(-(window.innerWidth || 400));
+      setTimeout(onClear, 180);
+      setTimeout(() => setDx(0), 700);   // if it's still here (it didn't save), it comes back
+    } else setDx(0);
+    off.current = 0;
+  };
+  return (
+    <div style={{ position: "relative", overflow: "hidden" }} onClickCapture={e => { if (moved.current) { e.stopPropagation(); e.preventDefault(); moved.current = false; } }}>
+      <div aria-hidden="true" style={{ position: "absolute", inset: 0, background: "#0d5c43", display: "flex", alignItems: "center", justifyContent: "flex-end" }}>
+        <span style={{ width: 100, display: "flex", flexDirection: "column", alignItems: "center", gap: 2, color: "#e8fff6", fontSize: 13, fontWeight: 700 }}><LineIcon d={TICK} size={22} color="#e8fff6" width={2.4}/>Done</span>
+      </div>
+      <div onTouchStart={start} onTouchMove={move} onTouchEnd={end} onTouchCancel={() => { g.current = null; off.current = 0; setDrag(false); setDx(0); }}
+        style={{ position: "relative", transform: "translateX(" + dx + "px)", transition: drag ? "none" : "transform 0.2s ease", touchAction: "pan-y" }}>
+        {children}
+      </div>
+    </div>
+  );
+}
+
+// Web addresses in an email's text, tappable.
+const MAIL_URL = /(https?:\/\/[^\s<>"')\]]+)/g;
+function Linked({ text }) {
+  return String(text || "").split(MAIL_URL).map((p, i) => {
+    if (i % 2 === 0) return p;
+    const url = p.replace(/[.,;:!?]+$/, "");
+    return <React.Fragment key={i}><a href={url} target="_blank" rel="noopener noreferrer" style={{ color: "#8ec5ff", wordBreak: "break-all" }}>{url}</a>{p.slice(url.length)}</React.Fragment>;
+  });
+}
+const sheetDate = at => new Date(at).toLocaleString("en-GB", { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+// One email in the reading sheet: folded to a line, or open with its text, links, attachments and quoted text.
+function MailMessage({ x, open, onToggle, end }) {
+  const [quote, setQuote] = useState(false);
+  const who = x.fromMe ? "You" : (x.from || x.addr || "Someone");
+  const head = (
+    <span style={{ display: "flex", gap: 8, alignItems: "baseline" }}>
+      <span style={{ fontSize: 14, fontWeight: 700, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", color: x.fromMe ? "#8ec5ff" : "#e8eaf0" }}>{who}</span>
+      <span style={{ flex: 1 }}/>
+      <span style={{ fontSize: 12.5, color: SUBTEXT, flexShrink: 0 }}>{open ? sheetDate(x.at) : mailWhen(x.at)}</span>
+    </span>
+  );
+  const edge = end ? {} : { borderBottom: "1px solid #1e2535" };
+  if (!open) return (
+    <button onClick={() => { haptic(); onToggle(); }} style={{ display: "block", width: "100%", textAlign: "left", background: "#11151f", border: "none", ...edge, padding: "10px 14px", fontFamily: "inherit", color: "#e8eaf0", minHeight: 56, cursor: "pointer" }}>
+      {head}
+      <span style={{ display: "block", fontSize: 13, color: SUBTEXT, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", marginTop: 2 }}>{String(x.text || "").replace(/\s+/g, " ").trim() || "(No text)"}</span>
+    </button>
+  );
+  return (
+    <div style={{ padding: "12px 14px 14px", background: "#141824", ...edge }}>
+      {onToggle
+        ? <button onClick={() => { haptic(); onToggle(); }} style={{ display: "block", width: "100%", background: "none", border: "none", padding: 0, fontFamily: "inherit", color: "#e8eaf0", textAlign: "left", cursor: "pointer" }}>{head}</button>
+        : head}
+      {!x.fromMe && x.addr && x.addr !== x.from && <div style={{ fontSize: 12.5, color: SUBTEXT, marginTop: 1, wordBreak: "break-all" }}>{x.addr}</div>}
+      {(x.attachments || []).length > 0 && <div style={{ ...TD.small, marginTop: 6, wordBreak: "break-word" }}>{"📎 " + x.attachments.map(a => a.name).join(", ")}</div>}
+      <div style={{ fontSize: 15, color: "#e8eaf0", lineHeight: 1.55, whiteSpace: "pre-wrap", wordBreak: "break-word", marginTop: 8 }}><Linked text={x.text || "(No text)"}/></div>
+      {x.cut && <div style={{ ...TD.small, marginTop: 6 }}>That's the start of it. Open in Gmail for the rest.</div>}
+      {(x.links || []).length > 0 && (
+        <div style={{ marginTop: 12, display: "flex", flexDirection: "column", gap: 6 }}>
+          <div style={TD.hdr}>Links</div>
+          {x.links.map((l, i) => (
+            <a key={i} href={l.url} target="_blank" rel="noopener noreferrer" onClick={() => haptic()} style={{ display: "block", boxSizing: "border-box", minHeight: 44, background: "#1e2535", border: "1px solid #2a3050", borderRadius: 10, padding: "8px 12px", textDecoration: "none" }}>
+              <span style={{ display: "block", fontSize: 14, fontWeight: 700, color: "#8ec5ff", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{l.text}</span>
+              <span style={{ display: "block", fontSize: 12, color: SUBTEXT, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{l.host || ""}</span>
+            </a>
+          ))}
+        </div>
+      )}
+      {x.quoted && (quote
+        ? <div style={{ marginTop: 10, borderLeft: "2px solid #2a3050", paddingLeft: 10, fontSize: 13.5, color: SUBTEXT, lineHeight: 1.5, whiteSpace: "pre-wrap", wordBreak: "break-word" }}><Linked text={x.quoted}/></div>
+        : <button onClick={() => { haptic(); setQuote(true); }} style={{ ...POST_PILL, display: "block", marginTop: 10, padding: "0 14px" }}>Show quoted text</button>)}
+    </div>
+  );
+}
+// A conversation's sheet: Claude's summary on top, then Open in Gmail / Not needed / Done, then the whole
+// conversation from Gmail (fetched when it opens, never kept): the newest open, earlier ones folded to a line.
+const SHEET_BTN = { flex: 1, minWidth: 0, minHeight: 44, display: "flex", alignItems: "center", justifyContent: "center", gap: 6, boxSizing: "border-box", background: "#1e2535", border: "1px solid #2a3050", borderRadius: 8, color: "#8ec5ff", fontSize: 13.5, fontWeight: 700, fontFamily: "inherit", cursor: "pointer", padding: "0 6px", textDecoration: "none", whiteSpace: "nowrap" };
+function MailSheet({ t, onClose, onDone, onNotNeeded }) {
+  const m = t.lead, last = t.last;
+  const [got, setGot] = useState(null);   // {subject, more, messages} | {err}
+  const [opened, setOpened] = useState({});
   useEffect(() => {
     let gone = false;
-    mailCall("read", { id: m.gmail_id }).then(r => {
+    (async () => {
+      let r = last.thread_id ? await mailCall("thread", { thread: last.thread_id }) : { error: "action" };
+      if (r.error === "action") {   // no conversation id, or an older inbox function: just this email
+        const one = await mailCall("read", { id: last.gmail_id });
+        r = one.error || one.gone || one.linked === false || (one.status && one.status !== "ok") ? one
+          : { ...one, more: 0, messages: [{ id: last.gmail_id, from: one.from, addr: one.addr, fromMe: false, at: one.at, text: one.text, cut: one.cut, quoted: null, attachments: one.attachments, links: [] }] };
+      }
       if (gone) return;
       if (r.error) setGot({ err: r.problem || mailErrText(r.error) });
-      else if (r.gone) setGot({ err: "It's not in your Gmail any more." });
-      else if (r.status && r.status !== "ok") setGot({ err: "Gmail needs you to connect again (Diag → Email)." });
+      else if (r.linked === false) setGot({ err: "Your email isn't connected (Diag → Gmail)." });
+      else if (r.status && r.status !== "ok") setGot({ err: "Gmail needs you to connect again (Diag → Gmail)." });
+      else if (r.gone || !(r.messages || []).length) setGot({ err: "It's not in your Gmail any more." });
       else setGot(r);
-    });
+    })();
     return () => { gone = true; };
-  }, [m.gmail_id]);
-  const flagged = m.needs && !m.cleared_at;
+  }, [last.thread_id, last.gmail_id]);
+  const flagged = t.flagged.length > 0;
+  const lead = flagged ? m : last;
+  const tone = flagged ? { bg: "#1f1708", bd: "#5a4210", fg: "#ffb84a" }
+    : lead.handled ? { bg: "rgba(0,200,140,0.08)", bd: "rgba(0,200,140,0.35)", fg: "#00c88c" }
+    : { bg: "#0f1a24", bd: "#1f3a50", fg: SUBTEXT };
+  const summary = flagged ? (m.why || "Needs you") : lead.handled ? (lead.handled_note || "Vaulted dealt with it")
+    : lead.triaged_at ? (lead.why || "Nothing to do") : "Claude hasn't read this one yet.";
+  const msgs = got && got.messages ? got.messages : [];
+  const newest = msgs.length ? msgs[msgs.length - 1].id : null;
+  const isOpen = x => (x.id === newest ? opened[x.id] !== false : !!opened[x.id]);
+  const count = msgs.length ? msgs.length + (got.more || 0) : t.msgs.length;
   return (
     <>
       <div onClick={onClose} style={tdDim(224)}/>
-      <div role="dialog" aria-label={m.subject || "Email"} style={tdSheet(225)}>
-        <TdSheetHead title={m.subject || "(No subject)"} onClose={onClose}/>
-        <div style={{ ...TD.small, marginTop: -4, marginBottom: 10, wordBreak: "break-word" }}>
-          {mailWho(m)}{m.from_addr ? " · " + m.from_addr : ""}<br/>
-          {new Date(m.received_at).toLocaleString("en-GB", { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })}
+      <div role="dialog" aria-label={last.subject || "Email"} style={tdSheet(225)}>
+        <TdSheetHead title={(got && got.subject) || last.subject || "(No subject)"} onClose={onClose}/>
+        <div style={{ ...TD.small, marginTop: -6, marginBottom: 12, wordBreak: "break-word" }}>
+          {mailWho(last) + (count > 1 ? " · " + count + " emails · last on " : " · ") + new Date(last.received_at).toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short" })}
         </div>
-        {(flagged || m.handled) && (
-          <div style={{ ...TD.card, background: flagged ? "#1f1708" : "#0f131d", border: "1px solid " + (flagged ? "#5a4210" : "#1e2535") }}>
-            <div style={{ fontSize: 14.5, fontWeight: 700, color: flagged ? "#ffb84a" : "#e8eaf0", lineHeight: 1.45 }}>{(MAIL_TAGS[m.tag] || "📬") + " " + (m.why || m.handled_note || "")}</div>
-            {flagged && m.due && <div style={{ ...TD.small, marginTop: 2 }}>{"By " + new Date(m.due + "T12:00:00").toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long" })}</div>}
-          </div>
-        )}
+        <div style={{ background: tone.bg, border: "1px solid " + tone.bd, borderRadius: 12, padding: "12px 14px", marginBottom: 12, display: "flex", gap: 10, alignItems: "flex-start" }}>
+          <span aria-hidden="true" style={{ fontSize: 17, lineHeight: "21px", flexShrink: 0, color: tone.fg }}>{!flagged && lead.handled ? "✓" : (MAIL_TAGS[lead.tag] || "📬")}</span>
+          <span style={{ minWidth: 0 }}>
+            <span style={{ display: "block", fontSize: 15, fontWeight: 700, color: tone.fg, lineHeight: 1.4, wordBreak: "break-word" }}>{summary}</span>
+            {flagged && m.due && <span style={{ display: "block", fontSize: 13, color: SUBTEXT, marginTop: 2 }}>{"By " + new Date(m.due + "T12:00:00").toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long" })}</span>}
+            {t.flagged.length > 1 && <span style={{ display: "block", fontSize: 13, color: SUBTEXT, marginTop: 2 }}>{t.flagged.length + " emails in this conversation were flagged"}</span>}
+          </span>
+        </div>
         <div style={{ display: "flex", gap: 8, marginBottom: 12 }}>
-          <a href={gmailLink(m)} target="_blank" rel="noopener noreferrer" onClick={() => haptic()} style={{ ...TD.mini, flex: 1, padding: "11px", textAlign: "center" }}>Open in Gmail</a>
-          {flagged && <button onClick={() => { haptic("success"); onDone(m); }} style={{ ...TD.mini, flex: 1, padding: "11px", background: "#1a3a5a", border: "1px solid #2a5a8a" }}>Done</button>}
+          <a href={gmailLink(last)} target="_blank" rel="noopener noreferrer" onClick={() => haptic()} style={SHEET_BTN}>Open in Gmail</a>
+          {flagged && <button onClick={() => { haptic(); onNotNeeded(t); }} style={SHEET_BTN}>Not needed</button>}
+          {flagged && <button onClick={() => { haptic("success"); onDone(t); }} style={{ ...SHEET_BTN, background: "#1a3a5a", border: "1px solid #2a5a8a", color: "#e8eaf0" }}><LineIcon d={TICK} size={16} color="#e8eaf0" width={2.4}/>Done</button>}
         </div>
         {!got && <div style={TD.small}>Opening…</div>}
         {got && got.err && <div style={{ ...TD.small, color: "#ffb84a" }}>{got.err}</div>}
         {got && !got.err && <>
-          {(got.attachments || []).length > 0 && <div style={{ ...TD.small, marginBottom: 8 }}>{"📎 " + got.attachments.map(a => a.name).join(", ")}</div>}
-          <div style={{ fontSize: 14, color: "#e8eaf0", lineHeight: 1.55, whiteSpace: "pre-wrap", wordBreak: "break-word" }}>{got.text || "(No text)"}</div>
+          {got.more > 0 && <div style={{ ...TD.small, marginBottom: 8 }}>{got.more + (got.more === 1 ? " earlier email isn't" : " earlier emails aren't") + " shown here. Open in Gmail for those."}</div>}
+          <div style={{ border: "1px solid #1e2535", borderRadius: 12, overflow: "hidden" }}>
+            {msgs.map((x, i) => <MailMessage key={x.id} x={x} open={isOpen(x)} end={i === msgs.length - 1}
+              onToggle={msgs.length > 1 ? () => setOpened(o => ({ ...o, [x.id]: !isOpen(x) })) : null}/>)}
+          </div>
         </>}
       </div>
     </>
   );
 }
+
 const DONE_UNDO_DAYS = 30;
-function PostPage({ mfa, onEnterCode, reloadTick, home, done, problems, onUndo, onProblem, onSettings, onChanged }) {
+// Done for you's icons.
+const DONE_LINE = {
+  price: "M17 3a2.85 2.85 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5z",
+  bill: "M5 3h14v18l-2.5-1.5L14 21l-2-1.5L10 21l-2.5-1.5L5 21z M9 8h6 M9 12h6",
+  todo: "M9 11l3 3L22 4 M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11",
+  policy: ICON.shield, payslip: ICON.file,
+  shifts: "M8 2v4 M16 2v4 M5 4h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2z M3 10h18",
+};
+const MAIL_PAGE = 400;   // emails loaded at a time
+function PostPage({ tab, onNeeds, mfa, onEnterCode, reloadTick, pullTick, home, done, problems, onUndo, onProblem, onSettings, onChanged, onToast }) {
   const [rows, setRows] = useState(null);
+  const [cursor, setCursor] = useState(null);       // the oldest email of the pages loaded, when there are older ones
   const [state, setState] = useState("loading");     // loading | ready | locked | error
-  const [open, setOpen] = useState(null);            // the email whose sheet is showing
+  const [open, setOpen] = useState(null);            // the conversation whose sheet is showing (its key)
+  const [seenKeys, setSeenKeys] = useState({});      // conversations opened since Post opened: not new any more
   const [shown, setShown] = useState(40);
+  const [q, setQ] = useState("");
+  const [chip, setChip] = useState("all");
   const [allDone, setAllDone] = useState(false);
+  const [allCleared, setAllCleared] = useState(false);
   const [checking, setChecking] = useState(false);
+  const [olderBusy, setOlderBusy] = useState(false);
   const [note, setNote] = useState(null);
   const [busyId, setBusyId] = useState(null);
+  // New = came in after he last left Post (kept on this phone; it starts at this update).
+  const [since, setSince] = useState(() => { const v = Number(load(SK.mailSeen, 0)); if (v > 0) return v; const now = Date.now(); save(SK.mailSeen, now); return now; });
   const linked = !!(home && home.linked);
   const aal2 = mfa.level === "aal2";
-  const load = useCallback(async () => {
+  const fetchMail = useCallback(async () => {
     if (!aal2) { setState("locked"); return; }
-    const { data, error } = await jwtRetry(() => supabase.from("mail_items").select(MAIL_COLS).order("received_at", { ascending: false }).limit(400));
+    const since30 = new Date(Date.now() - DONE_UNDO_DAYS * 86400000).toISOString();
+    const [a, b] = await Promise.all([
+      jwtRetry(() => supabase.from("mail_items").select(MAIL_COLS).order("received_at", { ascending: false }).limit(MAIL_PAGE)),
+      // and anything older that Needs you or Done shows
+      jwtRetry(() => supabase.from("mail_items").select(MAIL_COLS).or("and(needs.eq.true,cleared_at.is.null),cleared_at.gte." + since30).order("received_at", { ascending: false }).limit(300)),
+    ]);
+    const error = a.error || b.error;
     if (error) { reportDbError("getMail", error); setState(s => (s === "ready" ? "ready" : "error")); return; }
-    setRows(data || []); setState("ready");
+    const main = a.data || [];
+    const by = new Map();
+    for (const m of [...main, ...(b.data || [])]) by.set(m.gmail_id, m);
+    setRows([...by.values()]);
+    setCursor(main.length === MAIL_PAGE ? main[main.length - 1].received_at : null);
+    setState("ready");
   }, [aal2]);
-  useEffect(() => { load(); }, [load, reloadTick, home && home.total, home && home.waiting]);
-  const check = async () => {
+  useEffect(() => { fetchMail(); }, [fetchMail, reloadTick, home && home.total, home && home.waiting]);
+  useEffect(() => {
+    const vis = () => { if (document.hidden) save(SK.mailSeen, Date.now()); else setSince(Number(load(SK.mailSeen, 0)) || Date.now()); };
+    document.addEventListener("visibilitychange", vis);
+    return () => { document.removeEventListener("visibilitychange", vis); save(SK.mailSeen, Date.now()); };
+  }, []);
+  const loadOlder = async () => {
+    if (olderBusy || !cursor) return;
+    haptic(); setOlderBusy(true);
+    const { data, error } = await jwtRetry(() => supabase.from("mail_items").select(MAIL_COLS).lt("received_at", cursor).order("received_at", { ascending: false }).limit(MAIL_PAGE));
+    setOlderBusy(false);
+    if (error) { reportDbError("getMail", error); setNote({ ok: false, text: "Couldn't load older emails. Try again." }); return; }
+    const got = data || [];
+    setRows(l => { const by = new Map((l || []).map(m => [m.gmail_id, m])); for (const m of got) by.set(m.gmail_id, m); return [...by.values()]; });
+    setCursor(got.length === MAIL_PAGE ? got[got.length - 1].received_at : null);
+  };
+  const check = async quiet => {
     if (checking) return;
-    haptic(); setNote(null); setChecking(true);
+    if (!quiet) haptic();
+    setNote(null); setChecking(true);
     const r = await mailCall("check");
     setChecking(false);
     if (r.error) { setNote({ ok: false, text: r.problem || mailErrText(r.error) }); return; }
-    if (r.status === "reauth") { setNote({ ok: false, text: "Google needs you to connect your email again (Diag → Email)." }); return; }
-    setNote({ ok: true, text: r.recent ? "Checked a moment ago." : r.added ? r.added + (r.added === 1 ? " new email." : " new emails.") : "Nothing new." });
-    onChanged(); load();
+    if (r.status === "reauth") { setNote({ ok: false, text: "Google needs you to connect your email again (Diag → Gmail)." }); return; }
+    if (!quiet || r.added) setNote({ ok: true, text: r.recent ? "Checked a moment ago." : r.added ? r.added + (r.added === 1 ? " new email." : " new emails.") : "Nothing new." });
+    onChanged(); fetchMail();
   };
-  const markDone = async m => {
-    const at = new Date().toISOString();
-    setRows(l => (l || []).map(x => (x.gmail_id === m.gmail_id ? { ...x, cleared_at: at } : x)));
-    setOpen(null);
-    const { error } = await trackSave(supabase.from("mail_items").update({ cleared_at: at }).eq("gmail_id", m.gmail_id));
-    if (error) { reportDbError("mailDone", error); setNote({ ok: false, text: "Couldn't save that. Try again." }); load(); return; }
+  // Pull down (or coming back to the app) on Post looks for new emails too.
+  const pulled = useRef(pullTick);
+  useEffect(() => {
+    if (pullTick === pulled.current) return;
+    pulled.current = pullTick;
+    if (linked && aal2 && !(home && home.status === "reauth")) check(true);
+  }, [pullTick]);
+  // A conversation's flagged emails cleared (swipe, Done, Not needed), with Undo; Done can bring them back.
+  const bringBack = async ids => {
+    setRows(l => (l || []).map(x => (ids.includes(x.gmail_id) ? { ...x, cleared_at: null, not_needed: false } : x)));
+    const { error } = await trackSave(supabase.from("mail_items").update({ cleared_at: null, not_needed: false }).in("gmail_id", ids));
+    if (error) { reportDbError("mailBack", error); setNote({ ok: false, text: "Couldn't bring that back. Try again." }); fetchMail(); return; }
     onChanged();
   };
+  const clear = async (t, notNeeded) => {
+    const ids = t.flagged.map(m => m.gmail_id);
+    if (!ids.length) return;
+    const at = new Date().toISOString();
+    const patch = notNeeded ? { cleared_at: at, not_needed: true } : { cleared_at: at };
+    setRows(l => (l || []).map(x => (ids.includes(x.gmail_id) ? { ...x, ...patch } : x)));
+    setOpen(null);
+    const { error } = await trackSave(supabase.from("mail_items").update(patch).in("gmail_id", ids));
+    if (error) { reportDbError("mailDone", error); setNote({ ok: false, text: "Couldn't save that. Try again." }); fetchMail(); return; }
+    onChanged();
+    onToast((notNeeded ? "Not needed: " : "Cleared: ") + mailWho(t.last), () => bringBack(ids));
+  };
+  const threads = mailThreads(rows);
+  const due = t => t.flagged.reduce((d, m) => (m.due && (!d || m.due < d) ? m.due : d), null) || "9999";
+  const needT = threads.filter(t => t.flagged.length).sort((a, b) => due(a).localeCompare(due(b)) || (Date.parse(b.lead.received_at) || 0) - (Date.parse(a.lead.received_at) || 0));
+  const needCount = needT.length + problems.length;
+  useEffect(() => { if (state === "ready") onNeeds(needCount); }, [state, needCount]);
+
   const card = TD.card;
   if (home && !linked) return (
     <div style={{ ...card, textAlign: "center", padding: "22px 16px" }}>
@@ -10446,89 +10770,157 @@ function PostPage({ mfa, onEnterCode, reloadTick, home, done, problems, onUndo, 
       <button onClick={() => { haptic(); onEnterCode(); }} style={{ ...TD.mini, padding: "11px 16px" }}>Enter code</button>
     </div>
   );
-  const list = rows || [];
-  const needs = list.filter(m => m.needs && !m.cleared_at).sort((a, b) => (a.due || "9999").localeCompare(b.due || "9999") || String(b.received_at).localeCompare(String(a.received_at)));
-  const recentDone = (done || []).filter(d => Date.now() - Date.parse(d.at) < 14 * 86400000);
-  const doneShown = allDone ? recentDone : recentDone.slice(0, 5);
-  const row = m => {
-    const flagged = m.needs && !m.cleared_at;
-    return (
-      <button key={m.gmail_id} onClick={() => { haptic(); setOpen(m); }} style={{ display: "block", width: "100%", textAlign: "left", background: "none", border: "none", borderTop: "1px solid #1a1f2e", padding: "11px 2px", cursor: "pointer", fontFamily: "inherit" }}>
-        <span style={{ display: "flex", alignItems: "baseline", gap: 8 }}>
-          <span style={{ flex: 1, minWidth: 0, fontSize: 14.5, fontWeight: 700, color: "#e8eaf0", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{mailWho(m)}</span>
-          <span style={{ fontSize: 12.5, color: SUBTEXT, flexShrink: 0 }}>{mailWhen(m.received_at)}</span>
-        </span>
-        <span style={{ display: "block", fontSize: 13.5, color: "#e8eaf0", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", marginTop: 1 }}>{(m.attachments || []).length ? "📎 " : ""}{m.subject || "(No subject)"}</span>
-        <span style={{ display: "block", fontSize: 12.5, color: flagged ? "#ffb84a" : m.handled ? "#00c88c" : SUBTEXT, fontWeight: flagged ? 700 : 400, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", marginTop: 1 }}>
-          {flagged ? (MAIL_TAGS[m.tag] || "⚠️") + " " + (m.why || "Needs you") : m.handled ? "✓ " + (m.handled_note || "Done by Vaulted") : m.triaged_at ? (m.why || m.snippet || "") : (m.snippet || "")}
-        </span>
-      </button>
-    );
-  };
-  return (
-    <div>
-      <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 10 }}>
-        <span style={{ flex: 1, minWidth: 0, ...TD.small }}>
-          {home && home.status === "reauth" ? <span style={{ color: "#ffb84a", fontWeight: 700 }}>Google needs you to connect again</span>
-            : "Checked " + (home && home.synced_at ? mailAgo(home.synced_at) : "soon") + (home && home.waiting ? " · reading " + home.waiting + " new" : "")}
-        </span>
-        {home && home.status === "reauth"
-          ? <button onClick={() => { haptic(); onSettings(); }} style={TD.mini}>Connect</button>
-          : <button onClick={check} disabled={checking} style={{ ...TD.mini, opacity: checking ? 0.6 : 1 }}>{checking ? "Checking…" : "Check now"}</button>}
-      </div>
-      {note && <div style={{ fontSize: 13.5, color: note.ok ? "#00c88c" : "#ff6b8a", margin: "-2px 0 10px", lineHeight: 1.5 }}>{note.text}</div>}
+  const openT = open ? threads.find(t => t.key === open) || null : null;
+  const openRow = t => () => { haptic(); setSeenKeys(s => ({ ...s, [t.key]: true })); setOpen(t.key); };
+  const isNew = t => !seenKeys[t.key] && (Date.parse(t.last.received_at) || 0) > since;
+  const reauth = home && home.status === "reauth";
+  const caption = reauth ? (
+    <div style={{ display: "flex", alignItems: "center", gap: 10, background: "#1f1708", border: "1px solid #5a4210", borderRadius: 12, padding: "10px 12px", marginBottom: 4 }}>
+      <span style={{ flex: 1, minWidth: 0, fontSize: 13.5, fontWeight: 700, color: "#ffb84a", lineHeight: 1.4 }}>Google needs you to connect your email again</span>
+      <button onClick={() => { haptic(); onSettings(); }} style={{ ...TD.mini, padding: "10px 12px" }}>Connect</button>
+    </div>
+  ) : (
+    <button onClick={() => check(false)} disabled={checking} style={{ display: "block", width: "100%", minHeight: 36, background: "none", border: "none", fontFamily: "inherit", fontSize: 12.5, color: SUBTEXT, textAlign: "center", padding: "4px 8px", cursor: "pointer", lineHeight: 1.45 }}>
+      {checking ? "Checking your email…" : "Checked " + (home && home.synced_at ? mailAgo(home.synced_at) : "soon") + (home && home.waiting ? " · reading " + home.waiting + " new" : "") + " · pull down to check again"}
+    </button>
+  );
+  const top = <>
+    {caption}
+    {note && <div style={{ fontSize: 13.5, color: note.ok ? "#00c88c" : "#ff6b8a", textAlign: "center", margin: "0 8px 6px", lineHeight: 1.5 }}>{note.text}</div>}
+    {state === "loading" && <div style={{ ...TD.small, textAlign: "center", padding: 16 }}>Loading…</div>}
+    {state === "error" && <div style={{ ...TD.small, textAlign: "center", padding: 16, color: "#ff6b8a" }}>Couldn't load your post. Pull down to try again.</div>}
+  </>;
 
-      {(needs.length > 0 || problems.length > 0) && (
-        <div style={{ ...card, border: "1px solid #5a4210" }}>
-          <div style={{ ...TD.hdr, color: "#ffb84a" }}>{"Needs you · " + (needs.length + problems.length)}</div>
-          {problems.map(p => (
-            <div key={p.key} style={{ borderTop: "1px solid #1a1f2e", padding: "11px 2px" }}>
-              <div style={{ fontSize: 14.5, fontWeight: 700, color: "#ffb84a", lineHeight: 1.4 }}>{"⚠️ " + p.title}</div>
-              {p.sub && <div style={{ ...TD.small, fontSize: 12.5, marginTop: 2, wordBreak: "break-word" }}>{p.sub}</div>}
+  // ── Needs you ──
+  const needsView = <>
+    {top}
+    {state === "ready" && (needCount > 0 ? <>
+      <div style={{ display: "flex", alignItems: "baseline", justifyContent: "space-between", gap: 8, padding: "10px 4px 6px" }}>
+        <span style={{ ...POST_LABEL, padding: 0, color: "#ffb84a" }}>{needCount + (needCount === 1 ? " needs you" : " need you")}</span>
+        {needT.length > 0 && <span style={{ fontSize: 12, color: SUBTEXT }}>Swipe left when it's done</span>}
+      </div>
+      <div style={{ margin: "0 -12px", borderBottom: "1px solid #1a1f2e" }}>
+        {problems.map(p => (
+          <div key={p.key} style={{ display: "flex", alignItems: "flex-start", gap: 12, padding: "12px 16px", background: "#1c1709", borderTop: "1px solid #1a1f2e" }}>
+            <span aria-hidden="true" style={{ width: 42, height: 42, borderRadius: "50%", background: "rgba(255,184,74,0.14)", display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0, fontSize: 18 }}>⚠️</span>
+            <div style={{ flex: 1, minWidth: 0 }}>
+              <div style={{ fontSize: 14.5, fontWeight: 700, color: "#ffb84a", lineHeight: 1.4 }}>{p.title}</div>
+              {p.sub && <div style={{ fontSize: 12.5, color: SUBTEXT, marginTop: 2, lineHeight: 1.4, wordBreak: "break-word" }}>{p.sub}</div>}
               <div style={{ display: "flex", gap: 8, marginTop: 8 }}>
                 {p.go && <button onClick={async () => { haptic(); setBusyId(p.key); try { await onProblem(p, "go"); } finally { setBusyId(null); } }} disabled={busyId === p.key} style={{ ...TD.mini, flex: 1, padding: "10px", background: "#1a3a5a", border: "1px solid #2a5a8a" }}>{busyId === p.key ? "…" : p.go}</button>}
                 <button onClick={async () => { haptic(); setBusyId(p.key); try { await onProblem(p, "leave"); } finally { setBusyId(null); } }} disabled={busyId === p.key} style={{ ...TD.mini, flex: p.go ? "0 0 auto" : 1, padding: "10px 12px" }}>{p.leave || "Leave it"}</button>
               </div>
             </div>
-          ))}
-          {needs.map(row)}
-        </div>
-      )}
-
-      {recentDone.length > 0 && (
-        <div style={card}>
-          <div style={TD.hdr}>{"Done for you · " + recentDone.length}</div>
-          {doneShown.map(d => {
-            const canUndo = !!d.undo && !d.undone_at && Date.now() - Date.parse(d.at) < DONE_UNDO_DAYS * 86400000;
-            return (
-              <div key={d.id} style={{ display: "flex", alignItems: "flex-start", gap: 10, borderTop: "1px solid #1a1f2e", padding: "10px 2px" }}>
-                <span style={{ fontSize: 18, lineHeight: "22px", flexShrink: 0 }}>{DONE_ICON[d.kind] || "✓"}</span>
-                <span style={{ flex: 1, minWidth: 0 }}>
-                  <span style={{ display: "block", fontSize: 14, fontWeight: 700, color: d.undone_at ? SUBTEXT : "#e8eaf0", textDecoration: d.undone_at ? "line-through" : "none", wordBreak: "break-word" }}>{d.title}</span>
-                  <span style={{ display: "block", fontSize: 12.5, color: SUBTEXT, lineHeight: 1.4, wordBreak: "break-word" }}>{(d.detail ? d.detail + " · " : "") + mailWhen(d.at)}{d.undone_at ? " · undone" : ""}</span>
-                </span>
-                {canUndo && <button onClick={async () => { haptic(); setBusyId(d.id); try { await onUndo(d); } finally { setBusyId(null); } }} disabled={busyId === d.id} style={{ ...TD.mini, flexShrink: 0 }}>{busyId === d.id ? "…" : "Undo"}</button>}
-              </div>
-            );
-          })}
-          {recentDone.length > 5 && <button onClick={() => { haptic(); setAllDone(v => !v); }} style={{ ...TD.mini, marginTop: 6 }}>{allDone ? "Show fewer" : "Show all " + recentDone.length}</button>}
-        </div>
-      )}
-
-      <div style={card}>
-        <div style={TD.hdr}>{"Your post" + (list.length ? " · " + list.length : "")}</div>
-        {state === "loading" && <div style={{ ...TD.small, padding: "8px 0" }}>Loading…</div>}
-        {state === "error" && <div style={{ ...TD.small, padding: "8px 0", color: "#ff6b8a" }}>Couldn't load your post. Pull down to try again.</div>}
-        {state === "ready" && !list.length && <div style={{ ...TD.small, padding: "8px 0" }}>{home && !home.synced_at ? "Vaulted's having its first look at your email. Give it a minute." : "No emails in the last 60 days."}</div>}
-        {list.slice(0, shown).map(row)}
-        {list.length > shown && <button onClick={() => { haptic(); setShown(n => n + 40); }} style={{ ...TD.mini, marginTop: 8, width: "100%", padding: "10px" }}>Show more</button>}
+          </div>
+        ))}
+        {needT.map(t => <SwipeClear key={t.key} onClear={() => clear(t)}><MailRow t={t} time={mailWhen(t.lead.received_at)} onOpen={openRow(t)}/></SwipeClear>)}
       </div>
-      {open && <MailSheet m={open} onClose={() => setOpen(null)} onDone={markDone}/>}
+      <div style={{ fontSize: 13, color: SUBTEXT, textAlign: "center", padding: 16 }}>That's everything that needs you.</div>
+    </> : (
+      <div style={{ textAlign: "center", padding: "36px 16px" }}>
+        <div style={{ width: 56, height: 56, borderRadius: "50%", background: "rgba(0,200,140,0.12)", display: "flex", alignItems: "center", justifyContent: "center", margin: "0 auto 10px" }}><LineIcon d={TICK} size={26} color="#00c88c" width={2.4}/></div>
+        <div style={{ fontSize: 16, fontWeight: 800, color: "#e8eaf0" }}>Nothing needs you</div>
+        <div style={{ ...TD.small, marginTop: 4 }}>Everything else is in All post.</div>
+      </div>
+    ))}
+  </>;
+
+  // ── All post ──
+  const ql = q.trim().toLowerCase();
+  const allT = threads.filter(t => (chip === "all" || t.msgs.some(MAIL_CHIP_TEST[chip])) && (!ql || t.msgs.some(m => mailMatch(m, ql))));
+  const groups = [];
+  for (const t of allT.slice(0, shown)) {
+    const day = mailDay(t.last.received_at), g = groups[groups.length - 1];
+    if (g && g.day === day) g.list.push(t); else groups.push({ day, list: [t] });
+  }
+  const allView = <>
+    <label style={{ display: "flex", alignItems: "center", gap: 8, background: "#141824", border: "1px solid #1e2535", borderRadius: 999, padding: "0 4px 0 14px", minHeight: 46 }}>
+      <LineIcon d="M11 4a7 7 0 1 0 0 14a7 7 0 1 0 0-14z M21 21l-4.35-4.35" size={18}/>
+      <input type="text" value={q} onChange={e => { setQ(e.target.value); setShown(40); }} aria-label="Search your post" placeholder="Search your post" enterKeyHint="search"
+        style={{ flex: 1, minWidth: 0, background: "transparent", border: "none", outline: "none", color: "#e8eaf0", fontSize: 16, fontFamily: "inherit", padding: "10px 0" }}/>
+      {q && <button aria-label="Clear the search" onClick={() => { haptic(); setQ(""); }} style={{ width: 40, height: 40, borderRadius: "50%", background: "#1e2535", border: "none", display: "flex", alignItems: "center", justifyContent: "center", cursor: "pointer", padding: 0, flexShrink: 0 }}><LineIcon d={ICON.close} size={16}/></button>}
+    </label>
+    <div style={{ display: "flex", gap: 6, overflowX: "auto", margin: "10px -12px 4px", padding: "0 12px", scrollbarWidth: "none" }}>
+      {MAIL_CHIPS.map(([k, label]) => {
+        const on = chip === k;
+        return <button key={k} onClick={() => { if (!on) { haptic(); setChip(k); setShown(40); } }} aria-pressed={on} style={{ ...POST_PILL, padding: "0 14px", fontSize: 13, ...(on ? { background: "rgba(74,158,255,0.14)", border: "1px solid #2a5a8a", color: "#e8eaf0" } : { background: "#141824", border: "1px solid #1e2535" }) }}>{label}</button>;
+      })}
+    </div>
+    {top}
+    {state === "ready" && !allT.length && <div style={{ ...TD.small, textAlign: "center", padding: "20px 8px" }}>
+      {ql || chip !== "all" ? "Nothing matches." : home && !home.synced_at ? "Vaulted's having its first look at your email. Give it a minute." : "No emails in the last 60 days."}
+    </div>}
+    {groups.map(g => (
+      <div key={g.day}>
+        <div style={POST_LABEL}>{g.day}</div>
+        <div style={{ margin: "0 -12px", borderBottom: "1px solid #1a1f2e" }}>
+          {g.list.map(t => <MailRow key={t.key} t={t} time={mailTime(t.last.received_at)} isNew={isNew(t)} onOpen={openRow(t)}/>)}
+        </div>
+      </div>
+    ))}
+    {allT.length > shown
+      ? <button onClick={() => { haptic(); setShown(n => n + 40); }} style={{ ...TD.mini, marginTop: 12, width: "100%", padding: "12px" }}>Show more</button>
+      : cursor && state === "ready" ? <button onClick={loadOlder} disabled={olderBusy} style={{ ...TD.mini, marginTop: 12, width: "100%", padding: "12px" }}>{olderBusy ? "Loading…" : "Show older emails"}</button> : null}
+  </>;
+
+  // ── Done ──
+  const fresh = at => Date.now() - (Date.parse(at) || 0) < DONE_UNDO_DAYS * 86400000;
+  const recentDone = (done || []).filter(d => fresh(d.at));
+  const clearedT = threads.map(t => ({ t, ms: t.cleared.filter(m => m.needs && fresh(m.cleared_at)) })).filter(x => x.ms.length)
+    .map(x => ({ ...x, at: x.ms.reduce((a, m) => Math.max(a, Date.parse(m.cleared_at) || 0), 0) })).sort((a, b) => b.at - a.at);
+  const doneView = <>
+    <div style={{ fontSize: 12.5, color: SUBTEXT, textAlign: "center", padding: "2px 16px 0", lineHeight: 1.45 }}>What Vaulted did by itself, and the emails you've cleared. Undo works for 30 days.</div>
+    <div style={{ ...POST_LABEL, color: "#00c88c" }}>Done for you</div>
+    <div style={{ margin: "0 -12px", borderBottom: "1px solid #1a1f2e" }}>
+      {!recentDone.length && <div style={{ ...TD.small, padding: "12px 16px", borderTop: "1px solid #1a1f2e" }}>Nothing in the last 30 days.</div>}
+      {(allDone ? recentDone : recentDone.slice(0, 10)).map(d => {
+        const canUndo = !!d.undo && !d.undone_at;
+        return (
+          <div key={d.id} style={{ display: "flex", alignItems: "center", gap: 12, padding: "12px 16px", borderTop: "1px solid #1a1f2e" }}>
+            <span aria-hidden="true" style={{ width: 42, height: 42, borderRadius: "50%", background: d.undone_at ? "#1a1f2e" : "rgba(0,200,140,0.14)", display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0 }}><LineIcon d={DONE_LINE[d.kind] || TICK} color={d.undone_at ? SUBTEXT : "#00c88c"}/></span>
+            <span style={{ flex: 1, minWidth: 0 }}>
+              <span style={{ display: "block", fontSize: 15, fontWeight: 700, lineHeight: 1.3, color: d.undone_at ? SUBTEXT : "#e8eaf0", textDecoration: d.undone_at ? "line-through" : "none", wordBreak: "break-word" }}>{d.title}</span>
+              <span style={{ display: "block", fontSize: 13, color: SUBTEXT, marginTop: 1, lineHeight: 1.4, wordBreak: "break-word" }}>{(d.detail ? d.detail + " · " : "") + mailWhen(d.at) + (d.undone_at ? " · undone" : "")}</span>
+            </span>
+            {canUndo && <button onClick={async () => { haptic(); setBusyId(d.id); try { await onUndo(d); } finally { setBusyId(null); } }} disabled={busyId === d.id} style={POST_PILL}>{busyId === d.id ? "…" : "Undo"}</button>}
+          </div>
+        );
+      })}
+    </div>
+    {recentDone.length > 10 && <button onClick={() => { haptic(); setAllDone(v => !v); }} style={{ ...TD.mini, marginTop: 10 }}>{allDone ? "Show fewer" : "Show all " + recentDone.length}</button>}
+    <div style={POST_LABEL}>You cleared</div>
+    <div style={{ margin: "0 -12px", borderBottom: "1px solid #1a1f2e" }}>
+      {state !== "ready" ? <div style={{ ...TD.small, padding: "12px 16px", borderTop: "1px solid #1a1f2e" }}>{state === "error" ? "Couldn't load your post. Pull down to try again." : "Loading…"}</div>
+        : !clearedT.length ? <div style={{ ...TD.small, padding: "12px 16px", borderTop: "1px solid #1a1f2e" }}>Nothing cleared in the last 30 days.</div>
+        : (allCleared ? clearedT : clearedT.slice(0, 20)).map(({ t, ms, at }) => {
+          const nn = ms.some(m => m.not_needed);
+          return (
+            <div key={t.key} style={{ display: "flex", alignItems: "center", gap: 12, padding: "12px 16px", borderTop: "1px solid #1a1f2e" }}>
+              <button onClick={openRow(t)} style={{ flex: 1, minWidth: 0, display: "flex", alignItems: "center", gap: 12, background: "none", border: "none", padding: 0, textAlign: "left", fontFamily: "inherit", color: "#e8eaf0", cursor: "pointer" }}>
+                <MailFace who={mailWho(ms[0])} addr={ms[0].from_addr}/>
+                <span style={{ flex: 1, minWidth: 0 }}>
+                  <span style={{ display: "block", fontSize: 15, fontWeight: 500, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{mailWho(ms[0])}</span>
+                  <span style={{ display: "block", fontSize: 13.5, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{ms[0].subject || "(No subject)"}</span>
+                  <span style={{ display: "block", fontSize: 13, color: SUBTEXT }}>{(nn ? "Not needed · " : "Cleared · ") + mailWhen(new Date(at).toISOString())}</span>
+                </span>
+              </button>
+              <button onClick={async () => { haptic(); setBusyId(t.key); try { await bringBack(ms.map(m => m.gmail_id)); } finally { setBusyId(null); } }} disabled={busyId === t.key} style={POST_PILL}>{busyId === t.key ? "…" : "Bring back"}</button>
+            </div>
+          );
+        })}
+    </div>
+    {clearedT.length > 20 && <button onClick={() => { haptic(); setAllCleared(v => !v); }} style={{ ...TD.mini, marginTop: 10 }}>{allCleared ? "Show fewer" : "Show all " + clearedT.length}</button>}
+  </>;
+
+  return (
+    <div>
+      {tab === "needs" ? needsView : tab === "done" ? doneView : allView}
+      {openT && <MailSheet t={openT} onClose={() => setOpen(null)} onDone={t => clear(t)} onNotNeeded={t => clear(t, true)}/>}
     </div>
   );
 }
 
-// ── Diag → Email ──
+// ── Diag → Gmail ──
 function MailSettings({ mfa, onEnterCode, returned, onReturnTaken, onChanged }) {
   const twoStep = mfa.level === "aal2";
   const [st, setSt] = useState(null);
@@ -11045,7 +11437,7 @@ export default function App() {
   const [calReturn,setCalReturn]=useState(()=>{try{const v=new URLSearchParams(window.location.search).get("cal");return v&&/^[a-z_]{2,16}$/.test(v)?v:null;}catch(e){return null;}});
   const [calNote,setCalNote]=useState(null);
   const takeCalNote=useCallback(()=>setCalNote(null),[]);
-  // Back from Google's Gmail sign-in (?mail=…, v1.46.0): handed to Diag → Email on Glyn's phone.
+  // Back from Google's Gmail sign-in (?mail=…, v1.46.0): handed to Diag → Gmail on Glyn's phone.
   const [mailReturn,setMailReturn]=useState(()=>{try{const v=new URLSearchParams(window.location.search).get("mail");return v&&/^[a-z_]{2,16}$/.test(v)?v:null;}catch(e){return null;}});
   const [mailNote,setMailNote]=useState(null);
   const takeMailNote=useCallback(()=>setMailNote(null),[]);
@@ -11350,10 +11742,13 @@ export default function App() {
   // Vaulted for them go to the card, which reads them. Glyn's phone only from v1.44.0 (Hollie won't use it).
   const credit=useCreditScores(isOwner&&roleKnown?user:null,policyTick);
   const [creditShare,setCreditShare]=useState(null);
-  // From email (v1.45.0, Glyn's phone): payslips and policy documents his Google script sends in, read again
+  // From email (v1.45.0, Glyn's phone; from the inbox function since v1.46.0): payslips and policy documents, read again
   // on pull to refresh and each time Home comes back. What "To check" has had approved or put aside.
   // Post (v1.46.0): his email's counts for Home, Done for you, his shifts; read again on Home, on Post and after a look.
   const [mailTick,setMailTick]=useState(0);
+  const [postTab,setPostTab]=useState(null);       // Post's tab (v1.48.0): null until it's picked (Needs you when something does, else All post)
+  const [postNeeds,setPostNeeds]=useState(null);   // what Post's Needs you shows, once it's loaded
+  React.useEffect(()=>{ if(tab!=="Post"){setPostTab(null);setPostNeeds(null);} },[tab]);
   const mailHere=tab==="Home"||tab==="Post";
   const inbox=useInbox(user,isOwner&&roleKnown,policyTick*1000+mailTick*2+(tab==="Home"?1:0));
   const mailHome=useMailHome(user,isOwner&&roleKnown,policyTick*1000+mailTick*2+(mailHere?1:0));
@@ -12319,6 +12714,7 @@ export default function App() {
   const [showPayslipUpload,setShowPayslipUpload]=useState(false);   // Diag sections start closed; alerts and shares open the right one
   const [showQueueDiag,setShowQueueDiag]=useState(false);
   const [showDiagApp,setShowDiagApp]=useState(false);
+  const [showDiagInfo,setShowDiagInfo]=useState(false);   // Diag → Diagnostics (v1.48.0)
   const [showDiagTimesheets,setShowDiagTimesheets]=useState(false);
   const [showDiagAccount,setShowDiagAccount]=useState(false);
   const [showDiagBackup,setShowDiagBackup]=useState(false);
@@ -14206,7 +14602,7 @@ const calcTimesheetTotals = days => {
     })();
   }, [inbox.items, user, isOwner, roleKnown, mfa.level, myPolicies]);
 
-  // Claude's read of new emails (Haiku 5.5, a dozen at a time), then bills from them into the Budget.
+  // Claude's read of new emails (Sonnet 5.5, a dozen at a time), then bills from them into the Budget.
   const triageBusy = useRef(false), triageFailAt = useRef(0);
   React.useEffect(() => {
     const h = mailHome.data;
@@ -14216,6 +14612,9 @@ const calcTimesheetTotals = days => {
       let did = 0;
       const bills = [];
       try {
+        // the last 20 he said weren't needed, as examples (none if that can't be read)
+        const nn = await supabase.from("mail_items").select("from_name,from_addr,subject,why").eq("not_needed", true).order("cleared_at", { ascending: false }).limit(20);
+        const notNeeded = nn.error ? [] : nn.data || [];
         for (let round = 0; round < 6; round++) {
           const { data, error } = await supabase.from("mail_items").select("gmail_id,from_name,from_addr,subject,snippet,excerpt,received_at,labels,attachments,handled,handled_note")
             .is("triaged_at", null).order("received_at", { ascending: false }).limit(12);
@@ -14223,7 +14622,7 @@ const calcTimesheetTotals = days => {
           if (!data || !data.length) break;
           const done = [], ask = [];
           for (const m of data) { const q = mailQuick(m); if (q) done.push({ m, t: q, model: "vaulted" }); else ask.push(m); }
-          if (ask.length) { const r = await triageMail(ask, localISO()); r.rows.forEach(x => done.push({ ...x, model: r.model || AI_TRIAGE.model })); }
+          if (ask.length) { const r = await triageMail(ask, localISO(), notNeeded); r.rows.forEach(x => done.push({ ...x, model: r.model || AI_TRIAGE.model })); }
           const at = new Date().toISOString();
           for (const x of done) {
             const t = x.t || { needs: false, why: null, tag: "info", due: null, bill: null };   // Claude said nothing about it
@@ -14333,6 +14732,40 @@ const calcTimesheetTotals = days => {
   const financeTabs = isOwner ? FINANCE_TABS : PARTNER_FINANCE_TABS;
   const financeTabsShown = isOwner && showHiddenTabs ? [...FINANCE_TABS, ...HIDDEN_TABS] : financeTabs;
   const inFinance = financeTabsShown.includes(tab);
+  // Post's tabs (v1.48.0) under the top bar, once his email's connected and two-step is done.
+  const postNeedsCount = postNeeds != null ? postNeeds : ((mailHome.data && mailHome.data.needs) || 0) + mailProblems.length;
+  const postTabShown = postTab || (postNeedsCount > 0 ? "needs" : "all");
+  const postTabsOn = tab === "Post" && isOwner && roleKnown && mfaAal2 && !!(mailHome.data && mailHome.data.linked);
+  // Diag's Connections card (v1.48.0): each link at a glance (ok, needs you, or not connected), with its settings
+  // under it when tapped. Energy and Spotify keep theirs on their own pages.
+  const linkState = (on, bad, badText, okText) => (!on ? { state: "off", line: "Not connected" } : bad ? { state: "needs", line: badText } : { state: "ok", line: okText });
+  const linkAgo = (what, at) => (at && !isNaN(Date.parse(at)) ? what + " " + mailAgo(at) : "Connected");
+  const enterCode = () => setMfa(m => ({ ...m, need: true, skipped: false }));
+  const energyDay = homeEnergy && homeEnergy.house && homeEnergy.house.length ? homeEnergy.house.reduce((d, r) => (r.day > d ? r.day : d), "") : null;
+  const mh = mailHome.data, bankL = bank.link;
+  const diagLinks = [
+    { k: "bank", name: "Monzo", open: showDiagBank, tap: () => setShowDiagBank(v => !v),
+      ...(!mfa.hasFactor ? { state: "off", line: "Needs two-step sign-in first" }
+        : !mfaAal2 ? { state: "off", line: "Enter your two-step code to see it" }
+        : linkState(!!(bankL && bankL.linked), !!bankL && bankL.status !== "ok", bankL && bankL.status === "approve" ? "Monzo wants you to approve Vaulted again" : "The link has stopped: link it again", linkAgo("Updated", bankL && bankL.lastSync))),
+      panel: () => <BankSettings part="bank" isOwner={isOwner} mfa={mfa} onMfaChanged={checkMfa} bank={bank} onEnterCode={enterCode}
+        reloadBank={() => (loadBankRef.current ? loadBankRef.current({ noSync: true }) : Promise.resolve())}
+        onWatch={() => setLinkSheet({ phase: "wait" })} onSigningIn={() => setLinkSheet({ phase: "signin" })} onUnlinked={clearBankSummary}/> },
+    isOwner && roleKnown && { k: "mail", name: "Gmail", ref: diagMailRef, open: showDiagMail, tap: () => setShowDiagMail(v => !v),
+      ...linkState(!!(mh && mh.linked), !!mh && mh.status !== "ok", "Google needs you to connect again", linkAgo("Checked", mh && mh.synced_at)),
+      panel: () => <MailSettings mfa={mfa} returned={mailNote} onReturnTaken={takeMailNote} onChanged={() => { mailHome.reload(); setMailTick(t => t + 1); }} onEnterCode={enterCode}/> },
+    isOwner && roleKnown && { k: "cal", name: "Google Calendar", ref: diagCalRef, open: showDiagCal, tap: () => setShowDiagCal(v => !v),
+      ...linkState(!!(calHome && calHome.linked), !!calHome && calHome.status !== "ok", "Google needs you to connect again", linkAgo("Updated", calHome && calHome.events_at)),
+      panel: () => <CalSettings mfa={mfa} returned={calNote} onReturnTaken={takeCalNote} onChanged={() => setCalTick(t => t + 1)} onEnterCode={enterCode}/> },
+    isOwner && roleKnown && { k: "car", name: "Car", ref: diagCarRef, open: showDiagCar, tap: () => setShowDiagCar(v => !v),
+      ...linkState(!!(carHome && carHome.linked), !!(carHome && carHome.status) && carHome.status !== "ok", "The car needs you to connect again", linkAgo("Last reading", carHome && carHome.latest_at)),
+      panel: () => <CarSettings mfa={mfa} returned={carNote} onReturnTaken={takeCarNote} onEnterCode={enterCode}/> },
+    { k: "energy", name: "Energy", page: true, tap: () => goTab("Energy"),
+      ...(energyDay ? { state: energyDay >= isoAddDays(localISO(), -2) ? "ok" : "needs", line: "Readings up to " + (energyDay === localISO() ? "today" : energyDayLabel(energyDay)) }
+        : { state: "off", line: "Set up on the Energy page" }) },
+    roleKnown && { k: "spotify", name: "Spotify", page: true, tap: () => goTab("Spotify"),
+      ...linkState(!!(spotifyHome && spotifyHome.linked), !!(spotifyHome && spotifyHome.status) && spotifyHome.status !== "ok", "Spotify needs you to connect again", "Connected") },
+  ].filter(Boolean);
   const goTab = t => { haptic(); setTab(t); window.scrollTo(0, 0); };
   const homePayday = (() => {
     const today = new Date(nowTick); today.setHours(0, 0, 0, 0);
@@ -14568,6 +15001,7 @@ const calcTimesheetTotals = days => {
           </div>
         </div>
         {inFinance&&<FinanceTabs tabs={financeTabsShown} tab={tab} onGo={goTab}/>}
+        {postTabsOn&&<PostTabs tab={postTabShown} needs={postNeedsCount} onPick={k=>{setPostTab(k);window.scrollTo(0,0);}}/>}
       </div>
 
       <div style={{padding:"14px 12px"}}>
@@ -17130,7 +17564,8 @@ const calcTimesheetTotals = days => {
         </>)}
 
         {tab==="Post"&&isOwner&&roleKnown&&(
-          <PostPage mfa={mfa} reloadTick={policyTick*1000+mailTick} home={mailHome.data} done={autoDone.list} problems={mailProblems}
+          <PostPage tab={postTabShown} onNeeds={n=>{setPostNeeds(n);setPostTab(t=>t||(n>0?"needs":"all"));}} onToast={showUndoToast}
+            mfa={mfa} reloadTick={policyTick*1000+mailTick} pullTick={policyTick} home={mailHome.data} done={autoDone.list} problems={mailProblems}
             onUndo={undoDone} onProblem={onMailProblem} onSettings={()=>openSettings("mail")} onChanged={()=>{mailHome.reload();setMailTick(t=>t+1);}}
             onEnterCode={()=>setMfa(m=>({...m,need:true,skipped:false}))}/>
         )}
@@ -17206,71 +17641,190 @@ const calcTimesheetTotals = days => {
         {tab==="Diag"&&(
           <div>
 
-            {/* ── 1. APP & STATUS ── */}
+            {/* ── Connections (v1.48.0): each link at a glance; tap one for its settings (Energy and Spotify: their pages) ── */}
+            <div style={{...card,marginBottom:12,padding:0}}>
+              <div style={{padding:"14px 14px 8px",fontSize:11.5,color:SUBTEXT,fontWeight:700,letterSpacing:1,textTransform:"uppercase"}}>🔌 Connections</div>
+              {diagLinks.map(c=>(
+                <div key={c.k} ref={c.ref||null} style={{borderTop:"1px solid #1a1f2e",scrollMarginTop:70}}>
+                  <button onClick={()=>{haptic();c.tap();}} aria-expanded={c.page?undefined:!!c.open} style={{display:"flex",alignItems:"center",gap:12,width:"100%",minHeight:56,padding:"10px 14px",background:"none",border:"none",textAlign:"left",fontFamily:"inherit",color:"#e8eaf0",cursor:"pointer"}}>
+                    <span aria-label={c.state==="ok"?"OK":c.state==="needs"?"Needs you":"Not connected"} style={{width:10,height:10,borderRadius:"50%",background:c.state==="ok"?"#00c88c":c.state==="needs"?"#ffb84a":"#3a4560",flexShrink:0}}/>
+                    <span style={{flex:1,minWidth:0}}>
+                      <span style={{display:"block",fontSize:14.5,fontWeight:700}}>{c.name}</span>
+                      <span style={{display:"block",fontSize:12.5,color:c.state==="needs"?"#ffb84a":SUBTEXT,marginTop:1,lineHeight:1.4}}>{c.line}</span>
+                    </span>
+                    <LineIcon d={c.page?ICON.chevR:c.open?"M6 15l6-6 6 6":"M6 9l6 6 6-6"} size={18}/>
+                  </button>
+                  {c.open&&c.panel&&<div style={{padding:"0 14px 14px"}}>{c.panel()}</div>}
+                </div>
+              ))}
+            </div>
+
+            {/* ── App (v1.48.0: the version, What's new and hidden tabs; the rest is in Diagnostics) ── */}
             <div style={{...card,marginBottom:12,padding:0}}>
               <div onClick={()=>{haptic();setShowDiagApp(v=>!v);}} style={{padding:"14px",cursor:"pointer",display:"flex",alignItems:"center",justifyContent:"space-between"}}>
-                <div style={{fontSize:11.5,color:SUBTEXT,fontWeight:700,letterSpacing:1,textTransform:"uppercase"}}>📱 App & Status</div>
+                <div style={{fontSize:11.5,color:SUBTEXT,fontWeight:700,letterSpacing:1,textTransform:"uppercase"}}>📱 App</div>
                 <span style={{color:SUBTEXT,fontSize:14}}>{showDiagApp?"⌃":"⌄"}</span>
               </div>
               {showDiagApp&&(<div style={{padding:"0 14px 14px"}}>
-                {(()=>{
-                  const now=new Date();
-                  let ps,pe;
-                  if(now.getDate()>=29){ps=new Date(now.getFullYear(),now.getMonth(),29);pe=new Date(now.getFullYear(),now.getMonth()+1,28);}
-                  else{ps=new Date(now.getFullYear(),now.getMonth()-1,29);pe=new Date(now.getFullYear(),now.getMonth(),28);}
-                  const fmtD=(d)=>d.toLocaleDateString("en-GB",{day:"numeric",month:"short",year:"numeric"});
-                  return(
-                    <>
-                      <div style={row}><span style={{color:SUBTEXT}}>Version</span><span style={{display:"flex",alignItems:"center",gap:8}}><span style={{color:SUBTEXT,fontWeight:700}}>v{APP_VERSION}</span>
-                        <button onClick={()=>{haptic();setNews(newsFor(WHATS_NEW,isOwner));}} style={{background:"#1e2535",border:"1px solid #2a3050",borderRadius:6,color:"#a0c0ff",fontSize:12.5,fontWeight:700,padding:"4px 10px",cursor:"pointer"}}>What's new</button></span></div>
-                      {isOwner&&<div style={row}><span style={{color:SUBTEXT}}>Show hidden tabs <span style={{color:SUBTEXT}}>(Pay Info, Tax Year, Leave)</span></span>
-                        <button onClick={()=>{haptic();const v=!showHiddenTabs;setShowHiddenTabs(v);try{localStorage.setItem("vaulted_show_hidden_tabs",v?"1":"0");}catch(e){}}}
-                          style={{background:showHiddenTabs?"#1a3a2a":"#1e2535",border:"1px solid "+(showHiddenTabs?"#00c88c":"#2a3050"),borderRadius:6,color:showHiddenTabs?"#00c88c":SUBTEXT,fontSize:12.5,fontWeight:700,padding:"4px 10px",cursor:"pointer"}}>{showHiddenTabs?"On":"Off"}</button></div>}
-                      <div style={row}><span style={{color:SUBTEXT}}>Signed in</span><span style={{color:SUBTEXT,wordBreak:"break-all"}}>{user?user.email:"no"}</span></div>
-                      <div style={row}><span style={{color:SUBTEXT}}>Pay period</span><span style={{color:SUBTEXT}}>{fmtD(ps)} – {fmtD(pe)}</span></div>
-                      <div style={{...row,borderBottom:"1px solid #1a1f2e"}}><span style={{color:SUBTEXT}}>Standard hours</span><span style={{color:SUBTEXT,fontWeight:700}}>{getCurrentMonthHours()}h</span></div>
-                    </>
-                  );
-                })()}
-                {[
-                  ["Payslips",history.length],
-                  ["Shared bills",sharedBills.length],
-                  ["Glyn bills",glynBills.length],
-                  ["Categories",cats.length+glynCats.length],
-                  ["Monthly timesheets",monthlyTs.length],
-                  ["Leave logs",leaveLogs.length],
-                  ["Accumulator days",(accumulated.days||[]).length],
-                ].map((pair,i,a)=>(
-                  <div key={pair[0]} style={i===a.length-1?{...row,borderBottom:"none"}:row}>
-                    <span style={{color:SUBTEXT}}>{pair[0]}</span>
-                    <span style={{color:SUBTEXT,fontWeight:700}}>{pair[1]}</span>
-                  </div>
-                ))}
-                <div style={{fontSize:12.5,color:SUBTEXT,marginTop:8,paddingTop:8,borderTop:"1px solid #1a1f2e"}}>
-                  Accumulator OT {accumulated.otHrs||0}h · weekend {accumulated.weekendOtHrs||0}h
+                  <div style={row}><span style={{color:SUBTEXT}}>Version</span><span style={{display:"flex",alignItems:"center",gap:8}}><span style={{color:SUBTEXT,fontWeight:700}}>v{APP_VERSION}</span>
+                    <button onClick={()=>{haptic();setNews(newsFor(WHATS_NEW,isOwner));}} style={{background:"#1e2535",border:"1px solid #2a3050",borderRadius:6,color:"#a0c0ff",fontSize:12.5,fontWeight:700,padding:"4px 10px",cursor:"pointer"}}>What's new</button></span></div>
+                  {isOwner&&<div style={row}><span style={{color:SUBTEXT}}>Show hidden tabs <span style={{color:SUBTEXT}}>(Pay Info, Tax Year, Leave)</span></span>
+                    <button onClick={()=>{haptic();const v=!showHiddenTabs;setShowHiddenTabs(v);try{localStorage.setItem("vaulted_show_hidden_tabs",v?"1":"0");}catch(e){}}}
+                      style={{background:showHiddenTabs?"#1a3a2a":"#1e2535",border:"1px solid "+(showHiddenTabs?"#00c88c":"#2a3050"),borderRadius:6,color:showHiddenTabs?"#00c88c":SUBTEXT,fontSize:12.5,fontWeight:700,padding:"4px 10px",cursor:"pointer"}}>{showHiddenTabs?"On":"Off"}</button></div>}
+              </div>)}
+            </div>
+
+            {/* ── Account & two-step ── */}
+            <div style={{...card,marginBottom:12,padding:0}}>
+              <div onClick={()=>{haptic();setShowDiagAccount(v=>!v);}} style={{padding:"14px",cursor:"pointer",display:"flex",alignItems:"center",justifyContent:"space-between"}}>
+                <div style={{fontSize:11.5,color:SUBTEXT,fontWeight:700,letterSpacing:1,textTransform:"uppercase"}}>👤 Account & two-step</div>
+                <span style={{color:SUBTEXT,fontSize:14}}>{showDiagAccount?"⌃":"⌄"}</span>
+              </div>
+              {showDiagAccount&&(<div style={{padding:"0 14px 14px"}}>
+                <BankSettings part="twostep" isOwner={isOwner} mfa={mfa} onMfaChanged={checkMfa} bank={bank}
+                  onEnterCode={()=>setMfa(m=>({...m,need:true,skipped:false}))}
+                  reloadBank={()=>loadBankRef.current?loadBankRef.current({noSync:true}):Promise.resolve()}
+                  onWatch={()=>setLinkSheet({phase:"wait"})}
+                  onSigningIn={()=>setLinkSheet({phase:"signin"})}
+                  onUnlinked={clearBankSummary}/>
+                <div style={{padding:"10px 12px",background:"#111520",borderRadius:8,border:"1px solid #1e2535",marginBottom:10}}>
+                  <div style={{fontSize:12.5,color:SUBTEXT,marginBottom:4}}>Signed in as</div>
+                  <div style={{fontSize:13.5,color:"#e8eaf0",fontWeight:600,wordBreak:"break-all"}}>{user?.email||"--"}</div>
                 </div>
-                <div style={{marginTop:12,paddingTop:12,borderTop:"1px solid #1a1f2e"}}>
-                  <div style={{fontSize:11.5,color:SUBTEXT,fontWeight:700,letterSpacing:1,textTransform:"uppercase",marginBottom:8}}>PWA / Sync</div>
-                  <DiagProbe prompt={pwaPrompt} user={user}/>
-                  <div style={{marginTop:10,paddingTop:10,borderTop:"1px solid #1a1f2e"}}>
-                    {dbError?(
-                      <div style={{background:"#1a0a0a",border:"1px solid #3a1a1a",borderRadius:8,padding:"10px 12px"}}>
-                        <div style={{fontSize:12.5,fontWeight:700,color:"#ff6b8a",marginBottom:4}}>⚠ Last sync error</div>
-                        <div style={{fontSize:12.5,color:"#e8eaf0",wordBreak:"break-all"}}>{dbError.where}: {dbError.message}</div>
-                        <div style={{fontSize:12,color:SUBTEXT,marginTop:4}}>{new Date(dbError.at).toLocaleString("en-GB",{day:"2-digit",month:"short",hour:"2-digit",minute:"2-digit"})}</div>
-                        <button onClick={()=>{haptic();lastDbError=null;dbErrorListeners.forEach(fn=>fn(null));}} style={{marginTop:8,width:"100%",background:"#141824",border:"1px solid #2a3050",borderRadius:6,color:SUBTEXT,fontSize:12.5,fontWeight:600,padding:"7px",cursor:"pointer"}}>Clear</button>
-                      </div>
-                    ):(
-                      <div style={{fontSize:12.5,color:SUBTEXT}}>No sync errors logged.</div>
-                    )}
+                {notifPerm==="granted"?(
+                  <div style={{display:"flex",alignItems:"center",gap:10,padding:"10px 12px",background:"#0a1a10",borderRadius:8,border:"1px solid #1a4030",marginBottom:10}}>
+                    <span style={{fontSize:18}}>🔔</span>
+                    <div>
+                      <div style={{fontSize:13.5,fontWeight:600,color:"#00c88c"}}>Notifications enabled</div>
+                      <div style={{fontSize:12.5,color:SUBTEXT,marginTop:2}}>Payday reminder + timesheet Mondays</div>
+                    </div>
                   </div>
+                ):notifPerm==="denied"?(
+                  <div style={{padding:"10px 12px",background:"#1a1a0a",borderRadius:8,border:"1px solid #3a3a10",marginBottom:10}}>
+                    <div style={{fontSize:13.5,fontWeight:600,color:"#ffb84a",marginBottom:4}}>Notifications blocked</div>
+                    <div style={{fontSize:12.5,color:SUBTEXT,lineHeight:1.6}}>Allow in browser site settings then tap below.</div>
+                    <button onClick={requestAndSaveNotifPerm} style={{marginTop:10,background:"#ffb84a22",border:"1px solid #ffb84a",borderRadius:8,color:"#ffb84a",fontSize:13,fontWeight:700,padding:"8px 14px",cursor:"pointer"}}>Check again</button>
+                  </div>
+                ):(
+                  <div style={{padding:"10px 12px",background:"#111520",borderRadius:8,border:"1px solid #1e2535",marginBottom:10}}>
+                    <div style={{fontSize:13.5,color:SUBTEXT,marginBottom:10}}>Enable browser notifications for payday reminders and weekly timesheet alerts.</div>
+                    <button onClick={requestAndSaveNotifPerm} style={{width:"100%",background:"#4a9eff",border:"none",borderRadius:8,color:"#000",fontSize:13.5,fontWeight:700,padding:"11px",cursor:"pointer"}}>🔔 Enable Notifications</button>
+                  </div>
+                )}
+                <div style={{display:"flex",gap:8,flexWrap:"wrap"}}>
+                  <button onClick={()=>{haptic("medium");refreshAll();}} style={{flex:"1 1 100px",background:"#1e2535",border:"none",borderRadius:8,color:"#4a9eff",fontSize:13,fontWeight:600,padding:"10px",cursor:"pointer"}}>🔄 Refresh data</button>
+                  <button onClick={()=>{haptic();exportData();}} style={{flex:"1 1 100px",background:"#1e2535",border:"none",borderRadius:8,color:"#00c88c",fontSize:13,fontWeight:600,padding:"10px",cursor:"pointer"}}>📥 Export backup</button>
+                  <button onClick={async()=>{
+                    if(!window.confirm("Sign out? You will need to log in again to access your data."))return;
+                    haptic("heavy");await handleSignOut();
+                  }} style={{flex:"1 1 100px",background:"#1e2535",border:"none",borderRadius:8,color:"#ff6b8a",fontSize:13,fontWeight:600,padding:"10px",cursor:"pointer"}}>🚪 Sign out</button>
                 </div>
               </div>)}
             </div>
 
+            {/* ── Backups ── */}
+            <div style={{...card,marginBottom:12,padding:0}}>
+              <div onClick={()=>{haptic();setShowDiagBackup(v=>!v);}} style={{padding:"14px",cursor:"pointer",display:"flex",alignItems:"center",justifyContent:"space-between"}}>
+                <div style={{fontSize:11.5,color:SUBTEXT,fontWeight:700,letterSpacing:1,textTransform:"uppercase"}}>☁️ Backup & Restore</div>
+                <span style={{color:SUBTEXT,fontSize:14}}>{showDiagBackup?"⌃":"⌄"}</span>
+              </div>
+              {showDiagBackup&&(<div style={{padding:"0 14px 14px"}}>
+                <p style={{fontSize:13,color:SUBTEXT,marginBottom:10,lineHeight:1.6}}>Data is auto-backed up daily to the cloud. You can also export a JSON file for offline storage.</p>
+                <div style={{background:"#0d1117",border:"1px solid #1e2535",borderRadius:8,marginBottom:10,overflow:"hidden"}}>
+                  <div onClick={async()=>{
+                    haptic();
+                    if(!showBackups&&user){
+                      setBackupLoading(true);
+                      try{setBackupList((await db.getBackups(user.id)) || []);}catch(e){}
+                      setBackupLoading(false);
+                    }
+                    setShowBackups(v=>!v);
+                  }} style={{padding:"10px 12px",cursor:"pointer",display:"flex",justifyContent:"space-between",alignItems:"center"}}>
+                    <div style={{fontSize:12.5,color:SUBTEXT,fontWeight:700,letterSpacing:1,textTransform:"uppercase"}}>☁️ Cloud Backups</div>
+                    <span style={{color:SUBTEXT,fontSize:12.5}}>{showBackups?"⌃":"⌄"}</span>
+                  </div>
+                  {showBackups&&(
+                    <div style={{padding:"0 10px 10px"}}>
+                      <button onClick={async()=>{
+                        haptic("medium");
+                        if(!user)return;
+                        setBackupLoading(true);
+                        try{
+                          const backupData=await buildBackupData();
+                          await db.createBackup(user.id,backupData,"manual");
+                          setBackupList((await db.getBackups(user.id)) || []);
+                          setImportMsg("✓ Backup saved to cloud");
+                        }catch(e){setImportMsg("⚠ Backup failed");}
+                        setBackupLoading(false);
+                        setTimeout(()=>setImportMsg(""),3000);
+                      }} style={{width:"100%",background:"#0a1a10",border:"1px solid #00c88c",borderRadius:6,color:"#00c88c",fontSize:13,fontWeight:700,padding:"10px",cursor:"pointer",marginBottom:8}}>+ Backup Now</button>
+                      {backupLoading&&<div style={{fontSize:12.5,color:SUBTEXT,textAlign:"center",padding:8}}>Loading...</div>}
+                      {!backupLoading&&backupList.length===0&&<div style={{fontSize:12.5,color:SUBTEXT,textAlign:"center",padding:8}}>No cloud backups yet</div>}
+                      {!backupLoading&&backupList.map(b=>(
+                        <div key={b.id} style={{display:"flex",justifyContent:"space-between",alignItems:"center",padding:"8px",background:"#141824",borderRadius:6,marginBottom:4,fontSize:12.5}}>
+                          <div>
+                            <div style={{color:"#e8eaf0",fontWeight:600}}>{new Date(b.created_at).toLocaleString("en-GB",{day:"2-digit",month:"short",year:"numeric",hour:"2-digit",minute:"2-digit"})}</div>
+                            <div style={{color:SUBTEXT,fontSize:12}}>{(b.size_bytes/1024).toFixed(1)}KB - {b.trigger}</div>
+                          </div>
+                          <div style={{display:"flex",gap:4}}>
+                            <button onClick={async()=>{
+                              haptic("medium");
+                              if(!window.confirm("Restore this backup? Your current data will be replaced."))return;
+                              try{
+                                const full=await db.getBackup(b.id);
+                                await restoreFromData(full&&full.data);
+                                setImportMsg("✓ Backup restored");
+                              }catch(e){setImportMsg("⚠ Restore failed");}
+                              setTimeout(()=>setImportMsg(""),3000);
+                            }} style={{background:"#1a2535",border:"1px solid #4a9eff",borderRadius:4,color:"#4a9eff",fontSize:12,fontWeight:700,padding:"5px 8px",cursor:"pointer"}}>Restore</button>
+                            <button onClick={async()=>{
+                              if(!window.confirm("Delete this backup?"))return;
+                              haptic("medium");
+                              try{
+                                await db.deleteBackup(b.id);
+                                setBackupList((await db.getBackups(user.id)) || []);
+                              }catch(e){}
+                            }} style={{background:"none",border:"none",color:SUBTEXT,fontSize:14,cursor:"pointer",padding:"2px 4px"}}>✕</button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+                <p style={{fontSize:12.5,color:SUBTEXT,marginBottom:10,lineHeight:1.5}}>Or export a local JSON file (useful before major changes):</p>
+                <div style={{display:"flex",gap:8,marginBottom:12}}>
+                  <button onClick={exportData} style={{flex:1,background:"#1a2535",border:"1px solid #4a9eff",borderRadius:8,color:"#4a9eff",fontSize:13.5,fontWeight:700,padding:"12px",cursor:"pointer"}}>⬇ Export Backup</button>
+                  <label style={{flex:1,background:"#1a2535",border:"1px solid #00c88c",borderRadius:8,color:"#00c88c",fontSize:13.5,fontWeight:700,padding:"12px",cursor:"pointer",textAlign:"center"}}>
+                    ⬆ Import Backup
+                    <input type="file" accept=".json" onChange={importData} style={{display:"none"}}/>
+                  </label>
+                </div>
+                {importMsg&&(
+                  <div style={{padding:"10px 12px",borderRadius:8,background:importMsg.startsWith("✓")?"#0a1a10":"#2a0f15",border:"1px solid "+(importMsg.startsWith("✓")?"#1a4030":"#5a1a2a"),color:importMsg.startsWith("✓")?"#00c88c":"#ff6b8a",fontSize:13,textAlign:"center"}}>
+                    {importMsg}
+                  </div>
+                )}
+              </div>)}
+            </div>
+
+            {/* ── Claude credit (Glyn only) ── */}
+            {isOwner&&(
+            <div style={{...card,marginBottom:12,padding:0}}>
+              <div onClick={()=>{haptic();if(!showDiagAi)loadAiCredit();setShowDiagAi(v=>!v);}} style={{padding:"14px",cursor:"pointer",display:"flex",alignItems:"center",justifyContent:"space-between",gap:8}}>
+                <div style={{fontSize:11.5,color:SUBTEXT,fontWeight:700,letterSpacing:1,textTransform:"uppercase"}}>🤖 Claude credit</div>
+                <span style={{display:"flex",alignItems:"center",gap:8}}>
+                  {aiSummary&&(aiSummary.credit||aiNotice)&&<span style={{fontSize:12.5,fontWeight:700,color:aiNotice?(aiNotice.level==="out"?"#ff6b8a":"#ffb84a"):"#00c88c"}}>{aiNotice&&aiNotice.key.startsWith("out:")?"Run out":aiNotice&&aiNotice.key.startsWith("expired:")?"Expired":usd(Math.max(0,aiSummary.left))+" left"}</span>}
+                  <span style={{color:SUBTEXT,fontSize:14}}>{showDiagAi?"⌃":"⌄"}</span>
+                </span>
+              </div>
+              {showDiagAi&&(<div style={{padding:"0 14px 14px"}}>
+                <AiCreditCard user={user} summary={aiSummary||aiCreditSummary({credit:null,rows:[],latest:null,monthStart:new Date().toISOString()})} onChanged={loadAiCredit}/>
+              </div>)}
+            </div>)}
+
             {/* Payslips and Timesheets are Glyn's: not on Hollie's phone */}
             {isOwner&&(<>
-            {/* ── 2. PAYSLIPS ── */}
+            {/* ── Payslips ── */}
             <div style={{...card,marginBottom:multiResults.length>0?0:12,padding:0}}>
               <div onClick={()=>{haptic();setShowPayslipUpload(v=>!v);}} style={{padding:"14px",cursor:"pointer",display:"flex",alignItems:"center",justifyContent:"space-between"}}>
                 <div style={{fontSize:11.5,color:SUBTEXT,fontWeight:700,letterSpacing:1,textTransform:"uppercase"}}>📄 Payslips</div>
@@ -17323,7 +17877,7 @@ const calcTimesheetTotals = days => {
               </div>
             )}
 
-            {/* ── 3. TIMESHEETS ── */}
+            {/* ── Timesheets ── */}
             <div style={{...card,marginBottom:12,padding:0}}>
               <div onClick={()=>{haptic();setShowDiagTimesheets(v=>!v);}} style={{padding:"14px",cursor:"pointer",display:"flex",alignItems:"center",justifyContent:"space-between"}}>
                 <div style={{fontSize:11.5,color:SUBTEXT,fontWeight:700,letterSpacing:1,textTransform:"uppercase"}}>⏱ Timesheets</div>
@@ -17483,203 +18037,62 @@ const calcTimesheetTotals = days => {
             </div>
             </>)}
 
-            {/* ── 4. ACCOUNT ── */}
+            {/* ── Diagnostics (v1.48.0): sign-in, pay period, counts, sync ── */}
             <div style={{...card,marginBottom:12,padding:0}}>
-              <div onClick={()=>{haptic();setShowDiagAccount(v=>!v);}} style={{padding:"14px",cursor:"pointer",display:"flex",alignItems:"center",justifyContent:"space-between"}}>
-                <div style={{fontSize:11.5,color:SUBTEXT,fontWeight:700,letterSpacing:1,textTransform:"uppercase"}}>👤 Account</div>
-                <span style={{color:SUBTEXT,fontSize:14}}>{showDiagAccount?"⌃":"⌄"}</span>
+              <div onClick={()=>{haptic();setShowDiagInfo(v=>!v);}} style={{padding:"14px",cursor:"pointer",display:"flex",alignItems:"center",justifyContent:"space-between"}}>
+                <div style={{fontSize:11.5,color:SUBTEXT,fontWeight:700,letterSpacing:1,textTransform:"uppercase"}}>🩺 Diagnostics</div>
+                <span style={{color:SUBTEXT,fontSize:14}}>{showDiagInfo?"⌃":"⌄"}</span>
               </div>
-              {showDiagAccount&&(<div style={{padding:"0 14px 14px"}}>
-                <div style={{padding:"10px 12px",background:"#111520",borderRadius:8,border:"1px solid #1e2535",marginBottom:10}}>
-                  <div style={{fontSize:12.5,color:SUBTEXT,marginBottom:4}}>Signed in as</div>
-                  <div style={{fontSize:13.5,color:"#e8eaf0",fontWeight:600,wordBreak:"break-all"}}>{user?.email||"--"}</div>
+              {showDiagInfo&&(<div style={{padding:"0 14px 14px"}}>
+                {(()=>{
+                  const now=new Date();
+                  let ps,pe;
+                  if(now.getDate()>=29){ps=new Date(now.getFullYear(),now.getMonth(),29);pe=new Date(now.getFullYear(),now.getMonth()+1,28);}
+                  else{ps=new Date(now.getFullYear(),now.getMonth()-1,29);pe=new Date(now.getFullYear(),now.getMonth(),28);}
+                  const fmtD=(d)=>d.toLocaleDateString("en-GB",{day:"numeric",month:"short",year:"numeric"});
+                  return(
+                    <>
+                      <div style={row}><span style={{color:SUBTEXT}}>Signed in</span><span style={{color:SUBTEXT,wordBreak:"break-all"}}>{user?user.email:"no"}</span></div>
+                      <div style={row}><span style={{color:SUBTEXT}}>Pay period</span><span style={{color:SUBTEXT}}>{fmtD(ps)} – {fmtD(pe)}</span></div>
+                      <div style={{...row,borderBottom:"1px solid #1a1f2e"}}><span style={{color:SUBTEXT}}>Standard hours</span><span style={{color:SUBTEXT,fontWeight:700}}>{getCurrentMonthHours()}h</span></div>
+                    </>
+                  );
+                })()}
+                {[
+                  ["Payslips",history.length],
+                  ["Shared bills",sharedBills.length],
+                  ["Glyn bills",glynBills.length],
+                  ["Categories",cats.length+glynCats.length],
+                  ["Monthly timesheets",monthlyTs.length],
+                  ["Leave logs",leaveLogs.length],
+                  ["Accumulator days",(accumulated.days||[]).length],
+                ].map((pair,i,a)=>(
+                  <div key={pair[0]} style={i===a.length-1?{...row,borderBottom:"none"}:row}>
+                    <span style={{color:SUBTEXT}}>{pair[0]}</span>
+                    <span style={{color:SUBTEXT,fontWeight:700}}>{pair[1]}</span>
+                  </div>
+                ))}
+                <div style={{fontSize:12.5,color:SUBTEXT,marginTop:8,paddingTop:8,borderTop:"1px solid #1a1f2e"}}>
+                  Accumulator OT {accumulated.otHrs||0}h · weekend {accumulated.weekendOtHrs||0}h
                 </div>
-                {notifPerm==="granted"?(
-                  <div style={{display:"flex",alignItems:"center",gap:10,padding:"10px 12px",background:"#0a1a10",borderRadius:8,border:"1px solid #1a4030",marginBottom:10}}>
-                    <span style={{fontSize:18}}>🔔</span>
-                    <div>
-                      <div style={{fontSize:13.5,fontWeight:600,color:"#00c88c"}}>Notifications enabled</div>
-                      <div style={{fontSize:12.5,color:SUBTEXT,marginTop:2}}>Payday reminder + timesheet Mondays</div>
-                    </div>
+                <div style={{marginTop:12,paddingTop:12,borderTop:"1px solid #1a1f2e"}}>
+                  <div style={{fontSize:11.5,color:SUBTEXT,fontWeight:700,letterSpacing:1,textTransform:"uppercase",marginBottom:8}}>PWA / Sync</div>
+                  <DiagProbe prompt={pwaPrompt} user={user}/>
+                  <div style={{marginTop:10,paddingTop:10,borderTop:"1px solid #1a1f2e"}}>
+                    {dbError?(
+                      <div style={{background:"#1a0a0a",border:"1px solid #3a1a1a",borderRadius:8,padding:"10px 12px"}}>
+                        <div style={{fontSize:12.5,fontWeight:700,color:"#ff6b8a",marginBottom:4}}>⚠ Last sync error</div>
+                        <div style={{fontSize:12.5,color:"#e8eaf0",wordBreak:"break-all"}}>{dbError.where}: {dbError.message}</div>
+                        <div style={{fontSize:12,color:SUBTEXT,marginTop:4}}>{new Date(dbError.at).toLocaleString("en-GB",{day:"2-digit",month:"short",hour:"2-digit",minute:"2-digit"})}</div>
+                        <button onClick={()=>{haptic();lastDbError=null;dbErrorListeners.forEach(fn=>fn(null));}} style={{marginTop:8,width:"100%",background:"#141824",border:"1px solid #2a3050",borderRadius:6,color:SUBTEXT,fontSize:12.5,fontWeight:600,padding:"7px",cursor:"pointer"}}>Clear</button>
+                      </div>
+                    ):(
+                      <div style={{fontSize:12.5,color:SUBTEXT}}>No sync errors logged.</div>
+                    )}
                   </div>
-                ):notifPerm==="denied"?(
-                  <div style={{padding:"10px 12px",background:"#1a1a0a",borderRadius:8,border:"1px solid #3a3a10",marginBottom:10}}>
-                    <div style={{fontSize:13.5,fontWeight:600,color:"#ffb84a",marginBottom:4}}>Notifications blocked</div>
-                    <div style={{fontSize:12.5,color:SUBTEXT,lineHeight:1.6}}>Allow in browser site settings then tap below.</div>
-                    <button onClick={requestAndSaveNotifPerm} style={{marginTop:10,background:"#ffb84a22",border:"1px solid #ffb84a",borderRadius:8,color:"#ffb84a",fontSize:13,fontWeight:700,padding:"8px 14px",cursor:"pointer"}}>Check again</button>
-                  </div>
-                ):(
-                  <div style={{padding:"10px 12px",background:"#111520",borderRadius:8,border:"1px solid #1e2535",marginBottom:10}}>
-                    <div style={{fontSize:13.5,color:SUBTEXT,marginBottom:10}}>Enable browser notifications for payday reminders and weekly timesheet alerts.</div>
-                    <button onClick={requestAndSaveNotifPerm} style={{width:"100%",background:"#4a9eff",border:"none",borderRadius:8,color:"#000",fontSize:13.5,fontWeight:700,padding:"11px",cursor:"pointer"}}>🔔 Enable Notifications</button>
-                  </div>
-                )}
-                <div style={{display:"flex",gap:8,flexWrap:"wrap"}}>
-                  <button onClick={()=>{haptic("medium");refreshAll();}} style={{flex:"1 1 100px",background:"#1e2535",border:"none",borderRadius:8,color:"#4a9eff",fontSize:13,fontWeight:600,padding:"10px",cursor:"pointer"}}>🔄 Refresh data</button>
-                  <button onClick={()=>{haptic();exportData();}} style={{flex:"1 1 100px",background:"#1e2535",border:"none",borderRadius:8,color:"#00c88c",fontSize:13,fontWeight:600,padding:"10px",cursor:"pointer"}}>📥 Export backup</button>
-                  <button onClick={async()=>{
-                    if(!window.confirm("Sign out? You will need to log in again to access your data."))return;
-                    haptic("heavy");await handleSignOut();
-                  }} style={{flex:"1 1 100px",background:"#1e2535",border:"none",borderRadius:8,color:"#ff6b8a",fontSize:13,fontWeight:600,padding:"10px",cursor:"pointer"}}>🚪 Sign out</button>
                 </div>
               </div>)}
             </div>
-
-            {/* ── 5. BACKUP & RESTORE ── */}
-            <div style={{...card,marginBottom:12,padding:0}}>
-              <div onClick={()=>{haptic();setShowDiagBackup(v=>!v);}} style={{padding:"14px",cursor:"pointer",display:"flex",alignItems:"center",justifyContent:"space-between"}}>
-                <div style={{fontSize:11.5,color:SUBTEXT,fontWeight:700,letterSpacing:1,textTransform:"uppercase"}}>☁️ Backup & Restore</div>
-                <span style={{color:SUBTEXT,fontSize:14}}>{showDiagBackup?"⌃":"⌄"}</span>
-              </div>
-              {showDiagBackup&&(<div style={{padding:"0 14px 14px"}}>
-                <p style={{fontSize:13,color:SUBTEXT,marginBottom:10,lineHeight:1.6}}>Data is auto-backed up daily to the cloud. You can also export a JSON file for offline storage.</p>
-                <div style={{background:"#0d1117",border:"1px solid #1e2535",borderRadius:8,marginBottom:10,overflow:"hidden"}}>
-                  <div onClick={async()=>{
-                    haptic();
-                    if(!showBackups&&user){
-                      setBackupLoading(true);
-                      try{setBackupList((await db.getBackups(user.id)) || []);}catch(e){}
-                      setBackupLoading(false);
-                    }
-                    setShowBackups(v=>!v);
-                  }} style={{padding:"10px 12px",cursor:"pointer",display:"flex",justifyContent:"space-between",alignItems:"center"}}>
-                    <div style={{fontSize:12.5,color:SUBTEXT,fontWeight:700,letterSpacing:1,textTransform:"uppercase"}}>☁️ Cloud Backups</div>
-                    <span style={{color:SUBTEXT,fontSize:12.5}}>{showBackups?"⌃":"⌄"}</span>
-                  </div>
-                  {showBackups&&(
-                    <div style={{padding:"0 10px 10px"}}>
-                      <button onClick={async()=>{
-                        haptic("medium");
-                        if(!user)return;
-                        setBackupLoading(true);
-                        try{
-                          const backupData=await buildBackupData();
-                          await db.createBackup(user.id,backupData,"manual");
-                          setBackupList((await db.getBackups(user.id)) || []);
-                          setImportMsg("✓ Backup saved to cloud");
-                        }catch(e){setImportMsg("⚠ Backup failed");}
-                        setBackupLoading(false);
-                        setTimeout(()=>setImportMsg(""),3000);
-                      }} style={{width:"100%",background:"#0a1a10",border:"1px solid #00c88c",borderRadius:6,color:"#00c88c",fontSize:13,fontWeight:700,padding:"10px",cursor:"pointer",marginBottom:8}}>+ Backup Now</button>
-                      {backupLoading&&<div style={{fontSize:12.5,color:SUBTEXT,textAlign:"center",padding:8}}>Loading...</div>}
-                      {!backupLoading&&backupList.length===0&&<div style={{fontSize:12.5,color:SUBTEXT,textAlign:"center",padding:8}}>No cloud backups yet</div>}
-                      {!backupLoading&&backupList.map(b=>(
-                        <div key={b.id} style={{display:"flex",justifyContent:"space-between",alignItems:"center",padding:"8px",background:"#141824",borderRadius:6,marginBottom:4,fontSize:12.5}}>
-                          <div>
-                            <div style={{color:"#e8eaf0",fontWeight:600}}>{new Date(b.created_at).toLocaleString("en-GB",{day:"2-digit",month:"short",year:"numeric",hour:"2-digit",minute:"2-digit"})}</div>
-                            <div style={{color:SUBTEXT,fontSize:12}}>{(b.size_bytes/1024).toFixed(1)}KB - {b.trigger}</div>
-                          </div>
-                          <div style={{display:"flex",gap:4}}>
-                            <button onClick={async()=>{
-                              haptic("medium");
-                              if(!window.confirm("Restore this backup? Your current data will be replaced."))return;
-                              try{
-                                const full=await db.getBackup(b.id);
-                                await restoreFromData(full&&full.data);
-                                setImportMsg("✓ Backup restored");
-                              }catch(e){setImportMsg("⚠ Restore failed");}
-                              setTimeout(()=>setImportMsg(""),3000);
-                            }} style={{background:"#1a2535",border:"1px solid #4a9eff",borderRadius:4,color:"#4a9eff",fontSize:12,fontWeight:700,padding:"5px 8px",cursor:"pointer"}}>Restore</button>
-                            <button onClick={async()=>{
-                              if(!window.confirm("Delete this backup?"))return;
-                              haptic("medium");
-                              try{
-                                await db.deleteBackup(b.id);
-                                setBackupList((await db.getBackups(user.id)) || []);
-                              }catch(e){}
-                            }} style={{background:"none",border:"none",color:SUBTEXT,fontSize:14,cursor:"pointer",padding:"2px 4px"}}>✕</button>
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </div>
-                <p style={{fontSize:12.5,color:SUBTEXT,marginBottom:10,lineHeight:1.5}}>Or export a local JSON file (useful before major changes):</p>
-                <div style={{display:"flex",gap:8,marginBottom:12}}>
-                  <button onClick={exportData} style={{flex:1,background:"#1a2535",border:"1px solid #4a9eff",borderRadius:8,color:"#4a9eff",fontSize:13.5,fontWeight:700,padding:"12px",cursor:"pointer"}}>⬇ Export Backup</button>
-                  <label style={{flex:1,background:"#1a2535",border:"1px solid #00c88c",borderRadius:8,color:"#00c88c",fontSize:13.5,fontWeight:700,padding:"12px",cursor:"pointer",textAlign:"center"}}>
-                    ⬆ Import Backup
-                    <input type="file" accept=".json" onChange={importData} style={{display:"none"}}/>
-                  </label>
-                </div>
-                {importMsg&&(
-                  <div style={{padding:"10px 12px",borderRadius:8,background:importMsg.startsWith("✓")?"#0a1a10":"#2a0f15",border:"1px solid "+(importMsg.startsWith("✓")?"#1a4030":"#5a1a2a"),color:importMsg.startsWith("✓")?"#00c88c":"#ff6b8a",fontSize:13,textAlign:"center"}}>
-                    {importMsg}
-                  </div>
-                )}
-              </div>)}
-            </div>
-
-            {/* ── 6. BANK & TWO-STEP ── */}
-            <div style={{...card,marginBottom:12,padding:0}}>
-              <div onClick={()=>{haptic();setShowDiagBank(v=>!v);}} style={{padding:"14px",cursor:"pointer",display:"flex",alignItems:"center",justifyContent:"space-between"}}>
-                <div style={{fontSize:11.5,color:SUBTEXT,fontWeight:700,letterSpacing:1,textTransform:"uppercase"}}>🏦 Bank & two-step</div>
-                <span style={{color:SUBTEXT,fontSize:14}}>{showDiagBank?"⌃":"⌄"}</span>
-              </div>
-              {showDiagBank&&(<div style={{padding:"0 14px 14px"}}>
-                <BankSettings isOwner={isOwner} mfa={mfa} onMfaChanged={checkMfa} bank={bank}
-                  onEnterCode={()=>setMfa(m=>({...m,need:true,skipped:false}))}
-                  reloadBank={()=>loadBankRef.current?loadBankRef.current({noSync:true}):Promise.resolve()}
-                  onWatch={()=>setLinkSheet({phase:"wait"})}
-                  onSigningIn={()=>setLinkSheet({phase:"signin"})}
-                  onUnlinked={clearBankSummary}/>
-              </div>)}
-            </div>
-
-            {/* ── 7. CAR AND CALENDAR SETTINGS (Glyn only, v1.40.0) ── */}
-            {isOwner&&roleKnown&&(
-            <div ref={diagCarRef} style={{...card,marginBottom:12,padding:0,scrollMarginTop:70}}>
-              <div onClick={()=>{haptic();setShowDiagCar(v=>!v);}} style={{padding:"14px",cursor:"pointer",display:"flex",alignItems:"center",justifyContent:"space-between"}}>
-                <div style={{fontSize:11.5,color:SUBTEXT,fontWeight:700,letterSpacing:1,textTransform:"uppercase"}}>🚗 Car</div>
-                <span style={{color:SUBTEXT,fontSize:14}}>{showDiagCar?"⌃":"⌄"}</span>
-              </div>
-              {showDiagCar&&(<div style={{padding:"0 14px 14px"}}>
-                <CarSettings mfa={mfa} returned={carNote} onReturnTaken={takeCarNote}
-                  onEnterCode={()=>setMfa(m=>({...m,need:true,skipped:false}))}/>
-              </div>)}
-            </div>
-            )}
-
-            {isOwner&&roleKnown&&(
-            <div ref={diagCalRef} style={{...card,marginBottom:12,padding:0,scrollMarginTop:70}}>
-              <div onClick={()=>{haptic();setShowDiagCal(v=>!v);}} style={{padding:"14px",cursor:"pointer",display:"flex",alignItems:"center",justifyContent:"space-between"}}>
-                <div style={{fontSize:11.5,color:SUBTEXT,fontWeight:700,letterSpacing:1,textTransform:"uppercase"}}>📅 Calendar</div>
-                <span style={{color:SUBTEXT,fontSize:14}}>{showDiagCal?"⌃":"⌄"}</span>
-              </div>
-              {showDiagCal&&(<div style={{padding:"0 14px 14px"}}>
-                <CalSettings mfa={mfa} returned={calNote} onReturnTaken={takeCalNote} onChanged={()=>setCalTick(t=>t+1)}
-                  onEnterCode={()=>setMfa(m=>({...m,need:true,skipped:false}))}/>
-              </div>)}
-            </div>
-            )}
-
-            {isOwner&&roleKnown&&(
-            <div ref={diagMailRef} style={{...card,marginBottom:12,padding:0,scrollMarginTop:70}}>
-              <div onClick={()=>{haptic();setShowDiagMail(v=>!v);}} style={{padding:"14px",cursor:"pointer",display:"flex",alignItems:"center",justifyContent:"space-between"}}>
-                <div style={{fontSize:11.5,color:SUBTEXT,fontWeight:700,letterSpacing:1,textTransform:"uppercase"}}>📧 Email</div>
-                <span style={{color:SUBTEXT,fontSize:14}}>{showDiagMail?"⌃":"⌄"}</span>
-              </div>
-              {showDiagMail&&(<div style={{padding:"0 14px 14px"}}>
-                <MailSettings mfa={mfa} returned={mailNote} onReturnTaken={takeMailNote} onChanged={()=>{mailHome.reload();setMailTick(t=>t+1);}}
-                  onEnterCode={()=>setMfa(m=>({...m,need:true,skipped:false}))}/>
-              </div>)}
-            </div>
-            )}
-
-            {/* ── 8. CLAUDE CREDIT (Glyn only) ── */}
-            {isOwner&&(
-            <div style={{...card,marginBottom:12,padding:0}}>
-              <div onClick={()=>{haptic();if(!showDiagAi)loadAiCredit();setShowDiagAi(v=>!v);}} style={{padding:"14px",cursor:"pointer",display:"flex",alignItems:"center",justifyContent:"space-between",gap:8}}>
-                <div style={{fontSize:11.5,color:SUBTEXT,fontWeight:700,letterSpacing:1,textTransform:"uppercase"}}>🤖 Claude credit</div>
-                <span style={{display:"flex",alignItems:"center",gap:8}}>
-                  {aiSummary&&(aiSummary.credit||aiNotice)&&<span style={{fontSize:12.5,fontWeight:700,color:aiNotice?(aiNotice.level==="out"?"#ff6b8a":"#ffb84a"):"#00c88c"}}>{aiNotice&&aiNotice.key.startsWith("out:")?"Run out":aiNotice&&aiNotice.key.startsWith("expired:")?"Expired":usd(Math.max(0,aiSummary.left))+" left"}</span>}
-                  <span style={{color:SUBTEXT,fontSize:14}}>{showDiagAi?"⌃":"⌄"}</span>
-                </span>
-              </div>
-              {showDiagAi&&(<div style={{padding:"0 14px 14px"}}>
-                <AiCreditCard user={user} summary={aiSummary||aiCreditSummary({credit:null,rows:[],latest:null,monthStart:new Date().toISOString()})} onChanged={loadAiCredit}/>
-              </div>)}
-            </div>)}
 
           </div>
         )}

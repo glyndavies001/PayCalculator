@@ -1,6 +1,6 @@
 // Checks from v1.46.2 on: payslips from email added on top by themselves (or to the month they make up for), Undo, no double
 // adding, a re-issued copy still asking, and the filing decision for documents from email; the Car page (v1.47.x);
-// the Calendar page's colours and key (v1.47.4).
+// the Calendar page's colours and key (v1.47.4); Post's new look, Claude's flags and Diag's Connections (v1.48.0).
 // node test2.js <port>
 // Playwright from the sandbox's tools (or one installed alongside); the system Chrome when there is one.
 const { chromium } = (() => { try { return require("/opt/npm-tools/node_modules/playwright"); } catch (e) { return require("playwright"); } })();
@@ -55,6 +55,7 @@ const near = (a, b) => Math.abs(Number(a) - Number(b)) < 0.001;
     ok(db.auto_done.some(x => /^lock:payslip:i1:\d+$/.test(x.ref)), "a lock was taken first");
     // Undo from Post
     await page.getByText("Post", { exact: true }).first().click();
+    await page.getByRole("tab", { name: "Done" }).click();   // v1.48.0: Done for you is under Post's Done tab
     const seen = await waitFor(page, () => document.body.innerText.includes("Extra payslip added to Oct 2026"));
     ok(seen, "Post lists it under Done for you");
     ok(!(await page.evaluate(() => document.body.innerText.includes("In hand"))), "the lock isn't listed");
@@ -372,6 +373,213 @@ const near = (a, b) => Math.abs(Number(a) - Number(b)) < 0.001;
       if (who === "owner") await page.screenshot({ path: "/tmp/apptest/cal-colours.png", fullPage: true });
       await page.close();
     }
+  }
+
+  console.log("L. Post's new look (v1.48.0): tabs, conversations, swipe, Not needed, the reading sheet, Done, search");
+  {
+    const now = Date.now(), ago = m => new Date(now - m * 60000).toISOString();
+    const mail = (id, o) => ({ gmail_id: id, user_id: OWNER, thread_id: id, from_name: "Someone", from_addr: "someone@example.com", subject: "Hello", snippet: "Hi there", received_at: ago(10),
+      labels: ["INBOX"], attachments: [], handled: null, handled_note: null, needs: false, why: null, tag: "info", due: null, cleared_at: null, triaged_at: ago(5), not_needed: false, ...o });
+    const rows = [
+      mail("k1", { thread_id: "tk", from_name: "Kia Finance", from_addr: "noreply@kia.example", subject: "Settlement Letter", needs: true, why: "Check the settlement figure", tag: "bill", due: "2026-12-30", received_at: ago(120) }),
+      mail("k2", { thread_id: "tk", from_name: "Kia Finance", from_addr: "noreply@kia.example", subject: "Settlement Letter", why: "Letter coming", received_at: ago(180) }),
+      mail("l1", { thread_id: "tl", from_name: "LR Painting", from_addr: "lr@painting.example", subject: "Re: Contact form", needs: true, why: "Reply with your address", tag: "reply", received_at: ago(1500) }),
+      mail("r1", { thread_id: "tr", from_name: "Royal Mail", from_addr: "no-reply@royalmail.example", subject: "Your parcel has been delivered", tag: "delivery", why: "Delivered today", received_at: ago(30) }),
+      mail("t1", { thread_id: "tt", from_name: "Tesco Mobile", from_addr: "offers@tesco.example", subject: "A quicker way to replace your SIM", tag: "promo", why: "Advert", labels: ["CATEGORY_PROMOTIONS"], received_at: ago(60 * 24 * 5) }),
+      mail("j1", { thread_id: "tj", from_name: "JLI rota", from_addr: "rota@jlitrading.example", subject: "Your Shift Schedule - Week 52", tag: "work", handled: "rota", handled_note: "Week 52's shifts are in your calendar", received_at: ago(70) }),
+      mail("g1", { thread_id: "tg", from_name: "Google", from_addr: "no-reply@accounts.google.example", subject: "Security alert", needs: true, why: "New sign-in on Linux", tag: "account", received_at: ago(60 * 30), cleared_at: ago(60 * 24), not_needed: true }),
+    ];
+    const done = [{ id: "d1", user_id: OWNER, ref: "shifts:52", kind: "shifts", title: "Week 52's shifts are in your calendar", detail: "From the rota email", undo: null, at: ago(65), undone_at: null }];
+    const thread = { linked: true, status: "ok", thread: "tk", subject: "Settlement Letter", more: 0, messages: [
+      { id: "k2", from: "Kia Finance", addr: "noreply@kia.example", fromMe: false, at: ago(180), text: "Your settlement letter is on its way.", quoted: null, attachments: [], links: [] },
+      { id: "k0", from: "Glyn Davies", addr: "me@example.com", fromMe: true, at: ago(150), text: "Thanks, what's the figure?", quoted: null, attachments: [], links: [] },
+      { id: "k1", from: "Kia Finance", addr: "noreply@kia.example", fromMe: false, at: ago(120), text: "Your settlement figure is £9,876.54. See https://kia.example/settle for details.",
+        quoted: "On Tue, Glyn wrote:\n> Thanks, what's the figure?", attachments: [{ name: "Settlement.pdf", size: 1000 }], links: [{ text: "View your statement", url: "https://kia.example/statement", host: "kia.example" }] },
+    ] };
+    const page = await browser.newPage({ viewport: { width: 390, height: 844 }, hasTouch: true });
+    const errs = [];
+    page.on("pageerror", e => errs.push(String(e.message).slice(0, 150)));
+    await page.addInitScript(([d, th, seenAt]) => {
+      window.__seed = d;
+      window.__asked = [];
+      window.__rpc = { mail_home: { linked: true, status: "ok", synced_at: new Date().toISOString(), needs: 2, waiting: 0, total: 7 } };
+      window.__fn = { thread: b => { window.__asked.push(b.thread); return b.thread === "tk" ? th : { linked: true, status: "ok", gone: true }; }, check: { linked: true, status: "ok", added: 0 } };
+      try { localStorage.setItem("vaulted_seen_version", "9.99.99"); localStorage.setItem("vaulted_mail_seen", String(seenAt)); } catch (e) {}
+    }, [{ ...seed([OCT, NOV], []), mail_items: rows, auto_done: done }, thread, now - 45 * 60000]);
+    await page.goto("http://localhost:" + port + "/");
+    await waitFor(page, () => document.body.innerText.includes("Post"));
+    await page.getByText("Post", { exact: true }).first().click();
+    ok(await waitFor(page, () => document.body.innerText.includes("Kia Finance")), "Post opens");
+    const tabSel = () => page.evaluate(() => { const t = document.querySelector('[role="tab"][aria-selected="true"]'); return t ? t.innerText.replace(/\s+/g, " ").trim() : null; });
+    const text = () => page.evaluate(() => document.body.innerText);
+    const mailRow = async id => (await dbOf(page)).mail_items.find(x => x.gmail_id === id);
+    ok((await tabSel()) === "Needs you 2", "opens on Needs you, with its count", await tabSel());
+    let t = await text();
+    ok(/2 need you/i.test(t) && t.indexOf("Kia Finance") < t.indexOf("LR Painting"), "the two flagged conversations, the one with a date first");
+    ok(/Kia Finance\s*· 2/.test(t), "Kia's two emails are one conversation");
+    ok(!t.includes("Royal Mail") && !t.includes("Security alert"), "nothing else is in Needs you");
+    await page.screenshot({ path: "/tmp/apptest/post-needs.png" });
+    // the reading sheet
+    await page.getByText("Kia Finance").first().click();
+    ok(await waitFor(page, () => document.body.innerText.includes("Your settlement figure is £9,876.54")), "the sheet shows the conversation from Gmail");
+    ok(JSON.stringify(await page.evaluate(() => window.__asked)) === JSON.stringify(["tk"]), "it asked for that conversation");
+    t = await text();
+    ok(t.includes("Check the settlement figure") && t.includes("Open in Gmail") && t.includes("Not needed"), "Claude's summary and the buttons");
+    ok(/\bYou\b/.test(t) && t.includes("Kia Finance · 3 emails"), "his reply shows as You, and the count includes it");
+    ok(t.includes("Settlement.pdf"), "the attachment's named");
+    ok(!t.includes("> Thanks, what's the figure?"), "quoted text is folded");
+    await page.getByRole("button", { name: "Show quoted text" }).click();
+    ok((await text()).includes("> Thanks, what's the figure?"), "and shows when asked");
+    const links = await page.evaluate(() => [...document.querySelectorAll('[role="dialog"] a')].map(a => [a.innerText.replace(/\s+/g, " ").trim(), a.getAttribute("href"), a.getAttribute("target")]));
+    ok(links.some(l => l[1] === "https://kia.example/settle" && l[2] === "_blank"), "a web address in the text is a link", links);
+    ok(links.some(l => l[0] === "View your statement kia.example" && l[1] === "https://kia.example/statement"), "the email's links, with where they go", links);
+    await page.screenshot({ path: "/tmp/apptest/post-sheet.png" });
+    // Not needed, then Undo
+    await page.getByRole("button", { name: "Not needed" }).click();
+    ok(await waitFor(page, () => (window.__db.mail_items.find(x => x.gmail_id === "k1") || {}).not_needed === true), "Not needed clears it and marks it");
+    const k1 = await mailRow("k1"), k2 = await mailRow("k2");
+    ok(!!k1.cleared_at && !k2.cleared_at && !k2.not_needed, "only the flagged email in the conversation", [k1, k2]);
+    ok(await waitFor(page, () => document.body.innerText.includes("Not needed: Kia Finance")), "with an Undo toast");
+    await page.getByRole("button", { name: "Undo" }).first().click();
+    ok(await waitFor(page, () => { const r = window.__db.mail_items.find(x => x.gmail_id === "k1"); return r && !r.cleared_at && !r.not_needed; }), "Undo brings it back");
+    // swipe LR Painting left
+    await waitFor(page, () => document.body.innerText.includes("LR Painting"));
+    await page.evaluate(async () => {
+      const el = [...document.querySelectorAll("button")].find(b => b.innerText.includes("LR Painting"));
+      const r = el.getBoundingClientRect(), y = r.top + r.height / 2;
+      const fire = (type, x) => {
+        const touch = new Touch({ identifier: 7, target: el, clientX: x, clientY: y });
+        el.dispatchEvent(new TouchEvent(type, { bubbles: true, cancelable: true, touches: type === "touchend" ? [] : [touch], targetTouches: type === "touchend" ? [] : [touch], changedTouches: [touch] }));
+      };
+      fire("touchstart", 330);
+      for (const x of [315, 290, 250, 200, 160, 140]) { fire("touchmove", x); await new Promise(res => setTimeout(res, 20)); }
+      fire("touchend", 140);
+    });
+    ok(await waitFor(page, () => !!(window.__db.mail_items.find(x => x.gmail_id === "l1") || {}).cleared_at), "swiping left clears it");
+    ok(await waitFor(page, () => { const t = document.querySelector('[role="tab"][aria-selected="true"]'); return t && t.innerText.replace(/\s+/g, " ").trim() === "Needs you 1"; }), "and the count goes down", await tabSel());
+    // All post
+    await page.getByRole("tab", { name: "All post" }).click();
+    ok(await waitFor(page, () => document.body.innerText.includes("Royal Mail")), "All post lists everything");
+    t = await text();
+    ok(/\bToday\b/i.test(t) && /\bYesterday\b/i.test(t), "by day");
+    ok((await page.evaluate(() => document.querySelectorAll('[aria-label="New"]').length)) === 1, "the one email since he last looked has a blue dot");
+    ok(t.includes("Week 52's shifts are in your calendar"), "what Vaulted did shows on the email");
+    await page.getByLabel("Search your post").fill("royal");
+    t = await text();
+    ok(t.includes("Royal Mail") && !t.includes("Tesco Mobile") && !t.includes("JLI rota"), "search finds it");
+    await page.getByRole("button", { name: "Clear the search" }).click();
+    await page.getByRole("button", { name: "Adverts" }).click();
+    t = await text();
+    ok(t.includes("Tesco Mobile") && !t.includes("Royal Mail"), "Adverts shows just adverts");
+    await page.getByRole("button", { name: "Work" }).click();
+    t = await text();
+    ok(t.includes("JLI rota") && !t.includes("Tesco Mobile"), "Work shows the rota");
+    await page.getByRole("button", { name: "All", exact: true }).click();
+    await page.screenshot({ path: "/tmp/apptest/post-all.png" });
+    // Done
+    await page.getByRole("tab", { name: "Done" }).click();
+    ok(await waitFor(page, () => /you cleared/i.test(document.body.innerText)), "Done opens");
+    t = await text();
+    ok(t.includes("Week 52's shifts are in your calendar") && /done for you/i.test(t), "Done for you");
+    ok(/LR Painting[\s\S]*Cleared ·/.test(t) && /Google[\s\S]*Not needed ·/.test(t), "You cleared, with which were not needed");
+    await page.screenshot({ path: "/tmp/apptest/post-done.png" });
+    await page.evaluate(() => { const row = [...document.querySelectorAll("div")].find(d => d.children.length === 2 && d.innerText.includes("LR Painting") && d.innerText.includes("Bring back")); [...row.querySelectorAll("button")].find(b => b.innerText === "Bring back").click(); });
+    ok(await waitFor(page, () => !(window.__db.mail_items.find(x => x.gmail_id === "l1") || {}).cleared_at), "Bring back un-clears it");
+    // leaving Post keeps when he last looked
+    await page.getByRole("button", { name: "Home" }).first().click();
+    const seenNow = await page.evaluate(() => Number(localStorage.getItem("vaulted_mail_seen")));
+    ok(seenNow > now - 60000, "leaving Post saves when he last looked", seenNow);
+    ok(errs.length === 0, "no errors", errs);
+    await page.close();
+  }
+
+  console.log("M. Post: nothing needs him → All post; an older inbox function → just the email (v1.48.0)");
+  {
+    const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
+    const errs = [];
+    page.on("pageerror", e => errs.push(String(e.message).slice(0, 150)));
+    const row = { gmail_id: "a1", user_id: OWNER, thread_id: "ta", from_name: "Fuel Finder", from_addr: "ff@example.com", subject: "Access restored", snippet: "It works again", received_at: new Date(Date.now() - 3600e3).toISOString(),
+      labels: ["INBOX"], attachments: [], handled: null, handled_note: null, needs: false, why: "Fuel Finder works again", tag: "info", due: null, cleared_at: null, triaged_at: new Date().toISOString(), not_needed: false };
+    await page.addInitScript(([d]) => {
+      window.__seed = d;
+      window.__rpc = { mail_home: { linked: true, status: "ok", synced_at: new Date().toISOString(), needs: 0, waiting: 0, total: 1 } };
+      window.__fn = { thread: { error: "action" }, read: { linked: true, status: "ok", from: "Fuel Finder", addr: "ff@example.com", at: new Date().toISOString(), text: "Plain old read of the email", attachments: [] } };
+      try { localStorage.setItem("vaulted_seen_version", "9.99.99"); } catch (e) {}
+    }, [{ ...seed([OCT, NOV], []), mail_items: [row] }]);
+    await page.goto("http://localhost:" + port + "/");
+    await waitFor(page, () => document.body.innerText.includes("Post"));
+    await page.getByText("Post", { exact: true }).first().click();
+    ok(await waitFor(page, () => document.body.innerText.includes("Fuel Finder")), "Post opens");
+    const sel = await page.evaluate(() => { const t = document.querySelector('[role="tab"][aria-selected="true"]'); return t ? t.innerText.trim() : null; });
+    ok(sel === "All post", "on All post", sel);
+    await page.getByText("Fuel Finder").first().click();
+    ok(await waitFor(page, () => document.body.innerText.includes("Plain old read of the email")), "the sheet falls back to the one email");
+    ok((await page.evaluate(() => document.body.innerText)).includes("Fuel Finder works again"), "Claude's line on top, in ice blue");
+    ok(errs.length === 0, "no errors", errs);
+    await page.close();
+  }
+
+  console.log("N. Claude reads new emails on Sonnet 5.5, with what he said wasn't needed (v1.48.0)");
+  {
+    const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
+    const errs = [];
+    page.on("pageerror", e => errs.push(String(e.message).slice(0, 150)));
+    let asked = null;
+    await page.route("**/api/claude**", route => {
+      asked = route.request().postDataJSON();
+      route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ content: [{ type: "text", text: JSON.stringify({ emails: [
+        { n: 1, needs: false, why: "Weekly digest", tag: "info", due: null, bill: null }, { n: 2, needs: false, why: "New sign-in", tag: "account", due: null, bill: null }] }) }], usage: { input_tokens: 10, output_tokens: 10 } }) });
+    });
+    const base = { user_id: OWNER, labels: ["INBOX"], attachments: [], handled: null, handled_note: null, due: null, snippet: "", excerpt: "x" };
+    const rows = [
+      { ...base, gmail_id: "n1", thread_id: "n1", from_name: "Basecamp", from_addr: "notify@basecamp.example", subject: "Weekly digest", received_at: new Date().toISOString(), needs: null, why: null, tag: null, triaged_at: null, cleared_at: null, not_needed: false },
+      { ...base, gmail_id: "g1", thread_id: "g1", from_name: "Google", from_addr: "no-reply@accounts.google.example", subject: "Security alert", received_at: new Date(Date.now() - 86400e3).toISOString(), needs: true, why: "New sign-in on Linux", tag: "account", triaged_at: new Date().toISOString(), cleared_at: new Date().toISOString(), not_needed: true },
+    ];
+    await page.addInitScript(([d]) => {
+      window.__seed = d;
+      window.__rpc = { mail_home: { linked: true, status: "ok", synced_at: new Date().toISOString(), needs: 0, waiting: 1, total: 2 } };
+      try { localStorage.setItem("vaulted_seen_version", "9.99.99"); } catch (e) {}
+    }, [{ ...seed([OCT, NOV], []), mail_items: rows }]);
+    await page.goto("http://localhost:" + port + "/");
+    ok(await waitFor(page, () => (window.__db.mail_items.find(x => x.gmail_id === "n1") || {}).triaged_at), "the new email was read");
+    ok(asked && asked.model === "claude-sonnet-5-5" && asked.thinking && asked.thinking.type === "between_tools", "on Sonnet 5.5, its lowest setting", asked && { model: asked.model, thinking: asked.thinking });
+    const prompt = asked ? asked.messages[0].content : "";
+    ok(prompt.includes("Glyn said these recent emails didn't need him") && prompt.includes("- Google <no-reply@accounts.google.example>: Security alert (New sign-in on Linux)"), "what he said wasn't needed is in the prompt", prompt.slice(-600));
+    const n1 = (await dbOf(page)).mail_items.find(x => x.gmail_id === "n1");
+    ok(n1.triage_model === "claude-sonnet-5-5" && n1.why === "Weekly digest" && n1.needs === false, "saved with the model", n1);
+    ok(errs.length === 0, "no errors", errs);
+    await page.close();
+  }
+
+  console.log("O. Diag: Connections at the top, Diagnostics at the bottom (v1.48.0)");
+  for (const who of ["owner", "partner"]) {
+    const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
+    const errs = [];
+    page.on("pageerror", e => errs.push(String(e.message).slice(0, 150)));
+    await page.addInitScript(([d]) => {
+      window.__seed = d;
+      window.__rpc = { mail_home: { linked: true, status: "reauth", synced_at: new Date().toISOString(), needs: 0, waiting: 0, total: 0 },
+        cal_home: { linked: true, status: "ok", events: [], events_at: new Date(Date.now() - 600000).toISOString() }, spotify_home: { linked: false } };
+      try { localStorage.setItem("vaulted_seen_version", "9.99.99"); } catch (e) {}
+    }, [{ ...seed([OCT, NOV], []), profiles: [{ id: OWNER, role: who }] }]);
+    await page.goto("http://localhost:" + port + "/");
+    await waitFor(page, () => !!document.querySelector('[aria-label="Settings and Diag"]'));
+    await page.click('[aria-label="Settings and Diag"]');
+    ok(await waitFor(page, () => /connections/i.test(document.body.innerText)), who + ": Diag opens");
+    const t = await page.evaluate(() => document.body.innerText);
+    const order = ["CONNECTIONS", "APP", "ACCOUNT & TWO-STEP", "BACKUP", "DIAGNOSTICS"].map(x => t.toUpperCase().indexOf(x));
+    ok(order.every((x, i) => x >= 0 && (i === 0 || x > order[i - 1])), who + ": Connections, App, Account & two-step, Backups … Diagnostics", order);
+    ok(t.includes("Monzo") && t.includes("Energy") && t.includes("Spotify"), who + ": Monzo, Energy and Spotify");
+    if (who === "owner") {
+      ok(t.includes("Gmail") && t.includes("Google needs you to connect again") && t.includes("Google Calendar") && /Updated 10 min ago/.test(t), "owner: Gmail needs him, Calendar's fine", t.slice(0, 400));
+      const dots = await page.evaluate(() => [...document.querySelectorAll('[aria-label="Needs you"],[aria-label="OK"],[aria-label="Not connected"]')].map(d => d.getAttribute("aria-label")));
+      ok(dots.includes("Needs you") && dots.includes("OK"), "owner: a dot for each", dots);
+      await page.getByRole("button", { name: /Gmail/ }).click();
+      ok(await waitFor(page, () => /Disconnect|Connect|two-step/i.test(document.body.innerText.split("Gmail")[1] || "")), "owner: tapping Gmail opens its settings");
+      await page.screenshot({ path: "/tmp/apptest/diag-owner.png", fullPage: true });
+    } else ok(!t.includes("Gmail") && !t.includes("Google Calendar"), "partner: not Glyn's Gmail or Calendar");
+    ok(errs.length === 0, who + ": no errors", errs);
+    await page.close();
   }
 
   await browser.close();

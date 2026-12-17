@@ -13,6 +13,7 @@
 // POST …/inbox {action:"status"}                  the setup (no secrets)
 // POST …/inbox {action:"check"}                   look for new emails now (at most once a minute)
 // POST …/inbox {action:"read", id}                an email's text, for Post (two-step)
+// POST …/inbox {action:"thread", thread}          an email's whole conversation, for Post (two-step, v1.48.0)
 // POST …/inbox {action:"link"}                    the Google sign-in address (two-step)
 // POST …/inbox {action:"unlink"}                  forget the sign-in and Post's list (two-step)
 // POST …/inbox {action:"timesheet_key", token}    the timesheet secret from his phone (two-step)
@@ -39,6 +40,10 @@ const LOCK_MS = 170000;                    // a run holds its lock at most this 
 const MAX_BYTES = 12 * 1024 * 1024;        // PDFs bigger than this are left for adding by hand
 const EXCERPT = 1500;                      // characters of each email kept for Claude's read
 const READ_MAX = 30000;                    // characters of an email sent to Post's reading sheet
+const THREAD_MAX = 20;                     // messages of one conversation sent to Post (the latest)
+const THREAD_TEXT = 8000;                  // characters of each earlier message in it (the newest gets READ_MAX)
+const QUOTE_MAX = 8000;                    // characters of the quoted text under a message
+const LINKS_MAX = 15;                      // links listed under a message
 const TS_MARGIN_MS = 6 * 3600000;          // timesheets from this long before Gmail was linked still go
 // Web domains that aren't one company's (matching them would take in everyone's emails).
 const SHARED_DOMAINS = ["gov.uk", "gov.wales", "nhs.uk", "google.com", "gmail.com", "outlook.com", "hotmail.com", "yahoo.com", "icloud.com", "apple.com"];
@@ -317,6 +322,60 @@ export function textOf(msg) {
   const pt = plain ? tidyText(decodePart(plain)) : "";
   if (pt && (pt.length >= 200 || !html)) return pt;
   return html ? htmlToText(decodePart(html)) : pt;
+}
+export const htmlPartOf = msg => flatParts(msg && msg.payload).find(p => /^text\/html/i.test(String(p.mimeType || "")) && !p.filename && p.body && p.body.data) || null;
+// A reply's own words and the older email it quotes ("On … wrote:", an Outlook header block, "Original
+// Message", or a last run of "> " lines), for Post to fold away. quoted is null when there's none.
+export function splitQuoted(full) {
+  const all = String(full || "");
+  const lines = all.split("\n");
+  const t = i => (lines[i] || "").trim();
+  let at = -1;
+  for (let i = 1; i < lines.length && at < 0; i++) {
+    const l = t(i);
+    if (/^On\b.{4,300}\bwrote:$/i.test(l) || (/^On\b/i.test(l) && /^On\b.{4,300}\bwrote:$/i.test(`${l} ${t(i + 1)}`))) at = i;
+    else if (/^-{2,}\s*Original Message\s*-{2,}$/i.test(l)) at = i;
+    else if (/^From:\s*\S/.test(l) && [1, 2, 3, 4].some(k => /^(Sent|Date):\s*\S/.test(t(i + k))) && [1, 2, 3, 4, 5].some(k => /^(To|Subject):/.test(t(i + k)))) at = i;
+  }
+  if (at < 0) {   // a last run of "> " lines (blank lines between them too)
+    let j = lines.length - 1;
+    while (j >= 0 && !t(j)) j--;
+    let k = j;
+    while (k >= 0 && (/^>/.test(t(k)) || !t(k))) k--;
+    if (k < j && k >= 0) at = k + 1;
+  }
+  const fwd = lines.findIndex(l => /^-{2,}\s*Forwarded message\s*-{2,}$|^Begin forwarded message:?$/i.test(l.trim()));
+  if (fwd >= 0 && at > fwd) at = -1;   // a forwarded email is the point of it: never folded
+  const main = at > 0 ? tidyText(lines.slice(0, at).join("\n")).replace(/\n[_\-–—=]{5,}$/, "").trim() : "";
+  if (!main) return { text: tidyText(all), quoted: null };
+  return { text: main, quoted: tidyText(lines.slice(at).join("\n")) || null };
+}
+// The links in an email's HTML ({text, url, host}), for Post's reading sheet: web links with words on them,
+// without the unsubscribe, privacy and social media ones.
+const LINK_SKIP_TEXT = /unsubscribe|opt[\s-]?out|manage (your )?(preferences|subscriptions?|emails?)|email preferences|privacy|cookie|terms (and|&) conditions|terms of (use|service)|^terms$|legal notice/i;
+const LINK_SKIP_URL = /unsubscribe|opt-?out|privacy|cookie-?policy|email-?preferences|manage-?preferences|list-manage\.com\/(profile|unsub)/i;
+const SOCIAL = ["facebook.com", "fb.com", "twitter.com", "x.com", "instagram.com", "linkedin.com", "youtube.com", "youtu.be", "tiktok.com", "pinterest.com", "pinterest.co.uk", "threads.net", "snapchat.com", "whatsapp.com"];
+export const hostOf = u => { try { return new URL(u).hostname.toLowerCase().replace(/^www\./, ""); } catch (_) { return ""; } };
+export function linksOf(html) {
+  const out = [], seen = new Set();
+  const re = /<a\b([^>]*)>([\s\S]*?)<\/a\s*>/gi;
+  let m;
+  while ((m = re.exec(String(html || ""))) && out.length < LINKS_MAX) {
+    const h = /\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i.exec(m[1]);
+    if (!h) continue;
+    const url = decodeEntities(h[1] ?? h[2] ?? h[3] ?? "").trim();
+    if (!/^https?:\/\//i.test(url) || url.length > 2000) continue;
+    const host = hostOf(url);
+    if (!host || SOCIAL.some(d => host === d || host.endsWith(`.${d}`))) continue;
+    let text = htmlToText(m[2]).replace(/\s+/g, " ").trim();
+    if (!text) { const alt = /\balt\s*=\s*(?:"([^"]*)"|'([^']*)')/i.exec(m[2]); text = alt ? decodeEntities(alt[1] ?? alt[2] ?? "").replace(/\s+/g, " ").trim() : ""; }
+    if (text.length < 2 || LINK_SKIP_TEXT.test(text) || LINK_SKIP_URL.test(url)) continue;
+    const k = `${text.toLowerCase()}|${url}`;
+    if (seen.has(k)) continue;
+    seen.add(k);
+    out.push({ text: cut(text, 80), url, host });
+  }
+  return out;
 }
 export function attachmentsOf(msg) {
   return flatParts(msg && msg.payload).filter(p => p.filename && p.body && (p.body.attachmentId || p.body.data)).map(p => ({
@@ -785,6 +844,50 @@ async function readOne(link, cfg, id) {
   };
 }
 
+// An email's whole conversation for Post's reading sheet (not kept anywhere): oldest first, the latest
+// THREAD_MAX, each with its quoted text split off and its links. fromMe = Glyn sent it.
+const clip = (s, n) => (s.length > n ? `${s.slice(0, n)}\n\n…` : s);
+async function threadOne(link, cfg, threadId) {
+  const r = await call(link, cfg, `/threads/${enc(threadId)}`, { format: "full" });
+  if (r.status === 404) return { gone: true };
+  if (!r.ok) throw new Error(`thread ${r.status}`);
+  const me = String(link.email || "").toLowerCase();
+  const when = msg => Number(msg.internalDate) || Date.parse(headerOf(msg, "Date")) || 0;
+  const all = ((r.data && r.data.messages) || []).filter(m => !(m.labelIds || []).includes("DRAFT")).sort((a, b) => when(a) - when(b));
+  if (!all.length) return { gone: true };
+  const shown = all.slice(-THREAD_MAX);
+  const messages = shown.map((msg, i) => {
+    const from = splitFrom(headerOf(msg, "From"));
+    const { text, quoted } = splitQuoted(textOf(msg));
+    const max = i === shown.length - 1 ? READ_MAX : THREAD_TEXT;
+    const html = htmlPartOf(msg);
+    return {
+      id: String(msg.id), from: from.name ? cut(decodeEntities(from.name), 120) : from.addr, addr: from.addr,
+      fromMe: (msg.labelIds || []).includes("SENT") || (!!me && from.addr === me),
+      to: cut(headerOf(msg, "To"), 300), at: iso(when(msg) || Date.now()),
+      text: clip(text, max), cut: text.length > max, quoted: quoted ? clip(quoted, QUOTE_MAX) : null,
+      attachments: attachmentsOf(msg).slice(0, 20).map(a => ({ name: a.name, size: a.size })),
+      // a link only in the quoted text belongs to an older message
+      links: html ? linksOf(decodePart(html)).filter(l => !quoted || text.includes(l.text) || !quoted.includes(l.text)) : [],
+    };
+  });
+  return {
+    thread: cut(threadId, 64), subject: cut(decodeEntities(headerOf(all[0], "Subject")).replace(/\s+/g, " ").trim(), 300),
+    more: all.length - shown.length, messages,
+  };
+}
+// read / thread: what Gmail says, or why there's nothing.
+async function fromGmail(cfg, get) {
+  const link = await getLink();
+  if (!linkedOk(link) || !ready(cfg)) return json({ linked: false });
+  if (link.status !== "ok") return json({ linked: true, status: link.status || null });
+  try { return json({ linked: true, status: "ok", ...(await get(link)) }); }
+  catch (e) {
+    if (e instanceof Dead) { await putLink({ status: "reauth", last_error: null }); return json({ linked: true, status: "reauth" }); }
+    return json({ linked: true, error: e.code || "google", problem: problemText(e) });
+  }
+}
+
 export async function handler(req) {
   if (req.method === "OPTIONS") return new Response("ok", { headers: CORS });
   const url = new URL(req.url);
@@ -829,17 +932,11 @@ export async function handler(req) {
 
     if (user.aal !== "aal2") return json({ error: "two_step" }, 403);
 
-    if (body.action === "read") {
-      const id = String(body.id || "");
+    if (body.action === "read" || body.action === "thread") {
+      const thread = body.action === "thread";
+      const id = String((thread ? body.thread : body.id) || "");
       if (!/^[A-Za-z0-9]{6,40}$/.test(id)) return json({ error: "bad_id" }, 400);
-      const link = await getLink();
-      if (!linkedOk(link) || !ready(cfg)) return json({ linked: false });
-      if (link.status !== "ok") return json({ linked: true, status: link.status || null });
-      try { return json({ linked: true, status: "ok", ...(await readOne(link, cfg, id)) }); }
-      catch (e) {
-        if (e instanceof Dead) { await putLink({ status: "reauth", last_error: null }); return json({ linked: true, status: "reauth" }); }
-        return json({ linked: true, error: e.code || "google", problem: problemText(e) });
-      }
+      return await fromGmail(cfg, link => (thread ? threadOne(link, cfg, id) : readOne(link, cfg, id)));
     }
     if (body.action === "link") {
       if (!ready(cfg)) return json({ error: "not_configured" });
