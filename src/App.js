@@ -1058,7 +1058,7 @@ function parseTierOverride(v) {
   if (typeof v === "object" && Number.isInteger(v.tierIdx)) return v.period === getCurrentPayPeriodKey() ? v.tierIdx : null;
   return null;
 }
-const APP_VERSION = "1.48.2";
+const APP_VERSION = "1.48.3";
 // What's new: after an update, a note of what's changed shows once on each phone (every version
 // since it was last opened; not on a new install), and again from Diag → App & Status.
 // Add an entry, newest first, with every update you'd notice. Each point is {b: bold start, t: the rest}.
@@ -1067,6 +1067,10 @@ const newsFor = (notes, isOwner) => notes
   .map(n => ({ ...n, items: n.items.filter(it => (!it.owner || isOwner) && (!it.partner || !isOwner)) }))
   .filter(n => n.items.length);
 const WHATS_NEW = [
+  { v: "1.48.3", date: "18 Dec 2026", items: [
+    { b: "Early money put away", t: " — money paid in early for next month that's then moved into a pot, or used for one of next month's bills like the car tax, now counts as set aside, so the joint account no longer shows as short." },
+    { b: "Paid ahead", t: " — next month's car tax or pot top-up paid early from that money counts as paid for next month, so January shows the car tax and the Car pot as done." },
+  ] },
   { v: "1.48.2", date: "18 Dec 2026", items: [
     { b: "Cost to fill up", t: " — the Car page now learns from your fill-ups how many litres each 1% on the fuel gauge really is, so the estimate matches the pump. The litres in the tank and the real MPG use it too." },
   ] },
@@ -2100,6 +2104,68 @@ function paidFromPot(txns) {
   }
   return out;
 }
+// ── Early money put to use (v1.48.3) ─────────────────────────────────────────────────────────
+// A share paid in early is next month's money. Once it's in (since → until, the payday it's for),
+// what's moved from the joint account into a pot, less £100+ moved back out of that pot (smaller
+// amounts are everyday spending from the pot, like Gaia's), and what's paid for one of next month's
+// one-off Budget bills (the car tax), has been put away or used, so isn't set aside again.
+const EARLY_BACK_MIN = 10000;   // pence
+// The joint one-off (non-monthly) Budget bills in month m (1-12) of year y: [{key, name, amount (pence)}].
+function sharedOneOffsIn(sched, y, m) {
+  return (sched || []).filter(b => b.scope === "shared" && Array.isArray(b.months) && b.months.includes(m)
+    && (b.freq !== "once" || (b.year || 0) === y) && Number(b.total) > 0)
+    .map(b => ({ key: "sched:" + b.id, name: b.name, amount: Math.round(Number(b.total) * 100) }));
+}
+// Payments out of the account between since and until that pay those one-offs: each one-off takes the
+// closest unused payment within 10% (or £1) of its amount. [{key, name, amount (paid), at}]
+function earlyPaidOneOffs(txns, accountId, since, until, oneOffs) {
+  const a = since.getTime(), b = until.getTime();
+  const pays = (txns || []).filter(t => t.account_id === accountId && !isPotMove(t) && Number(t.amount) < 0
+    && txWhen(t).getTime() >= a && txWhen(t).getTime() < b).sort((p, q) => txWhen(p) - txWhen(q));
+  const used = new Set(), out = [];
+  for (const o of oneOffs || []) {
+    if (!(o.amount > 0)) continue;
+    let best = null;
+    for (const t of pays) {
+      if (used.has(t)) continue;
+      const p = -Number(t.amount), d = Math.abs(p - o.amount);
+      if (d <= Math.max(100, o.amount * 0.1) && (!best || d < best.d)) best = { t, d, p };
+    }
+    if (best) { used.add(best.t); out.push({ key: o.key, name: o.name, amount: best.p, at: txWhen(best.t) }); }
+  }
+  return out;
+}
+// {bills: earlyPaidOneOffs, pots: [{name, amount}] (what's still in each pot from the moves, biggest first)}
+function earlyUseOf({ txns, accountId, since, until, pots = [], oneOffs = [] }) {
+  const a = since.getTime(), b = until.getTime();
+  const names = new Map((pots || []).map(p => [p.pot_id, p.name || "a"]));
+  const per = new Map();
+  for (const t of txns || []) {
+    if (t.account_id !== accountId || !isPotMove(t)) continue;
+    const ms = txWhen(t).getTime();
+    if (ms < a || ms >= b) continue;
+    const id = t.pot_id || t.description, v = Number(t.amount) || 0;
+    const e = per.get(id) || { name: names.get(id) || "a", into: 0, back: 0 };
+    if (v < 0) e.into -= v; else if (v >= EARLY_BACK_MIN) e.back += v;
+    per.set(id, e);
+  }
+  const inPots = [...per.values()].map(e => ({ name: e.name, amount: Math.max(0, e.into - e.back) }))
+    .filter(e => e.amount > 0).sort((p, q) => q.amount - p.amount);
+  return { bills: earlyPaidOneOffs(txns, accountId, since, until, oneOffs), pots: inPots };
+}
+// What's really left's line for early money: "− £1,299.10 set aside for January (Hollie paid in early)",
+// or once some of it's been put away or used, "£1,299.10 for January (Hollie paid in early): £640.00 paid
+// for Car Tax, £160.00 in the Car pot, £499.10 in the Gaia pot". money: pence → text.
+function earlyMoneyText(r, money = v => fmt(pounds(v))) {
+  const month = r.asideMonth ? r.asideMonth.toLocaleDateString("en-GB", { month: "long" }) : "next month";
+  const who = (r.aside || []).map(c => c.who).join(" and ");
+  const parts = r.earlyParts || [];
+  if (!parts.length) return "− " + money(r.asideTotal) + " set aside for " + month + " (" + who + " paid in early)";
+  const total = (r.aside || []).reduce((s, c) => s + (Number(c.amount) || 0), 0);
+  const bits = parts.map(p => money(p.amount) + (p.kind === "bill" ? " paid for " + p.name : " in the " + p.name + " pot"));
+  if (r.asideTotal > 0) bits.push(money(r.asideTotal) + " still in the account, set aside");
+  return money(total) + " for " + month + " (" + who + " paid in early): " + bits.join(", ");
+}
 // What's really left in each linked account before the next payday: its balance, less what your
 // Budget still has to take out of it, plus (the joint account) any share not paid in yet.
 // A bill counts on the day its money leaves the main balance (paid out, or put in the pot it's
@@ -2109,13 +2175,19 @@ function paidFromPot(txns) {
 // Bills set to "don't track" (Head Room, there to absorb surprises) and the Overdraft (the balance
 // already shows it) stay in what's left. A bill with no payee yet, or a one-off from the Budget,
 // counts until a payment of the same amount leaves its account this pay month.
-// pay (Glyn's phone): {jointId, glyn, hollie (pence paid in since payday), want: {glyn, hollie}}.
-// early: {jointId, glyn, hollie (pence already in for the coming payday), month}: next month's money,
-// set aside rather than counted as spare (v1.40.1).
-function budgetLeft({ accounts, bills, sched = [], match, txns = [], myId = null, pay = null, early = null, now = new Date() }) {
+// pay (Glyn's phone): {jointId, glyn, hollie (pence paid in since payday), want: {glyn, hollie}, first}.
+// early: {jointId, glyn, hollie (pence already in for the coming payday), month, payday, since}: next
+// month's money, set aside rather than counted as spare (v1.40.1), less what's been put in a pot or
+// paid for next month's one-off bills since it came in (v1.48.3, earlyUseOf).
+// pots: the accounts' pots, for their names.
+function budgetLeft({ accounts, bills, sched = [], match, txns = [], myId = null, pay = null, early = null, pots = [], now = new Date() }) {
   const { start, next, st } = match.cyc;
   const fundMk = fundMonthKey(start);   // the Budget month this pay month's wage pays for
   const [fy, fm] = fundMk.split("-").map(Number);
+  // One-offs for this pay month already paid out of the joint account before payday, after a share came
+  // in early for it (v1.48.3: the car tax paid in December from January's money).
+  const paidEarly = pay && pay.first && pay.first.getTime() < start.getTime()
+    ? new Set(earlyPaidOneOffs(txns, pay.jointId, pay.first, start, sharedOneOffsIn(sched, fy, fm)).map(x => x.key)) : new Set();
   const idOf = type => (accounts.find(a => a.type === type) || {}).account_id;
   const personalId = idOf("uk_retail"), jointId = idOf("uk_retail_joint");
   const items = new Map(accounts.map(a => [a.account_id, []]));
@@ -2143,6 +2215,7 @@ function budgetLeft({ accounts, bills, sched = [], match, txns = [], myId = null
   for (const b of sched) {
     const ms = Array.isArray(b.months) ? b.months : [];
     if (!ms.includes(fm) || (b.freq === "once" && (b.year || 0) !== fy)) continue;
+    if (b.scope === "shared" && paidEarly.has("sched:" + b.id)) continue;
     const acc = b.scope === "shared" ? jointId : b.scope === "personal" && b.owner === myId ? personalId : null;
     if (acc) loose.push({ acc, key: "sched:" + b.id, name: b.name, amount: Math.round((Number(b.total) || 0) * 100) });
   }
@@ -2178,13 +2251,24 @@ function budgetLeft({ accounts, bills, sched = [], match, txns = [], myId = null
     const comeTotal = toCome.reduce((s, c) => s + c.amount, 0);
     const aside = early && a.account_id === early.jointId
       ? [["you", early.glyn], ["Hollie", early.hollie]].filter(([, v]) => Number(v) > 0).map(([who, amount]) => ({ who, amount: Number(amount) })) : [];
-    const asideTotal = aside.reduce((s, c) => s + c.amount, 0);
+    // Early money already put in a pot or paid for next month's one-offs: only the rest is still in the
+    // account to set aside (v1.48.3). earlyParts, in order: bills paid, then pots, each capped at what's left.
+    let asideTotal = aside.reduce((s, c) => s + c.amount, 0);
+    const earlyParts = [];
+    if (asideTotal > 0 && early.since && early.payday) {
+      const nx = early.month ? sharedOneOffsIn(sched, early.month.getFullYear(), early.month.getMonth() + 1) : [];
+      const use = earlyUseOf({ txns, accountId: a.account_id, since: early.since, until: early.payday, pots, oneOffs: nx });
+      for (const x of [...use.bills.map(b => ({ kind: "bill", name: b.name, amount: b.amount })), ...use.pots.map(p => ({ kind: "pot", name: p.name, amount: p.amount }))]) {
+        const amt = Math.min(x.amount, asideTotal);
+        if (amt > 0) { earlyParts.push({ ...x, amount: amt }); asideTotal -= amt; }
+      }
+    }
     const balance = Number(a.balance) || 0;
     // Through what's due in date order, shares to come counted first: the first payment it won't cover.
     let run = balance + comeTotal - asideTotal, shortAt = null;
     for (const d of due) { run -= d.amount; if (run < 0 && !shortAt) shortAt = d; }
     return { id: a.account_id, type: a.type, label: BANK_LABEL[a.type], balance, due, dueTotal, come: toCome, comeTotal,
-      aside, asideTotal, asideMonth: aside.length ? early.month : null,
+      aside, asideTotal, earlyParts, asideMonth: aside.length ? early.month : null,
       left: balance + comeTotal - asideTotal - dueTotal, shortAt, unlisted, taken };
   });
 }
@@ -2456,18 +2540,33 @@ function linkKeys(key, groups, used = new Set()) {
 // its usual day) or none (paid now and then; `last` is when). Direct debits count every payment;
 // otherwise a bill with a set amount leaves out payments well off it (round-ups, extra top-ups),
 // and one that varies, paid into a pot, leaves out the round-ups.
-function billStatus(keys, groups, mk, pence, now = new Date()) {
+// early (v1.48.3): [{since, until, mk}], a share paid in early for the payday `until` (the first one came
+// in at `since`), which pays for month mk. A payment of the bill's amount (within £1) made in that
+// window counts for mk when its own month had already been paid before the share came in: next
+// month's top-up paid early (the Car pot's £160 for January, moved in December). Not Direct Debits.
+function billStatus(keys, groups, mk, pence, now = new Date(), early = []) {
   const gs = keys.map(k => groups.get(k)).filter(Boolean);
   if (!gs.length) return null;
   const pays = [];
   for (const g of gs) {
     // Paid into a pot, a bill that varies still leaves out round-ups (under a tenth of its usual top-up).
     const small = pence > 0 || !g.pot ? 0 : medianOf(g.main.map(t => -Number(t.amount))) * 0.1;
+    const own = [];   // [payment, the month it pays for]
     for (const t of g.txs) {
       const p = -Number(t.amount);
       if (pence > 0 && !g.isDD && (p < pence * 0.4 || p > pence * 2.5)) continue;
       if (p < small) continue;
-      if ((g.payday ? paydayMonthOf(txWhen(t)) : billMonthOf(txWhen(t), g.day, g.card ? 2 : 7)) === mk) pays.push(t);
+      own.push([t, g.payday ? paydayMonthOf(txWhen(t)) : billMonthOf(txWhen(t), g.day, g.card ? 2 : 7)]);
+    }
+    for (const [t, m0] of own) {
+      let m = m0;
+      if (early.length && pence > 0 && !g.isDD && !g.payday && Math.abs(-Number(t.amount) - pence) <= 100) {
+        const ms = txWhen(t).getTime();
+        const w = early.find(w => ms >= w.since.getTime() && ms < w.until.getTime() && m0 < w.mk
+          && own.some(([u, mu]) => u !== t && mu === m0 && txWhen(u).getTime() < w.since.getTime()));
+        if (w) m = w.mk;
+      }
+      if (m === mk) pays.push(t);
     }
   }
   const g0 = gs[0];
@@ -2678,7 +2777,7 @@ function paydayTransfers(txns, jointId, payday, now = new Date(), want = null) {
   const smallFrom = payday.getTime() - 3 * DAY_MS, to = Math.min(now.getTime(), payday.getTime() + 8 * DAY_MS);
   const next = getPayday(payday.getFullYear(), payday.getMonth() + 1);
   const topTo = Math.min(now.getTime(), next.getTime() - 3 * DAY_MS);
-  const out = { glyn: 0, hollie: 0, when: {} };
+  const out = { glyn: 0, hollie: 0, when: {}, first: null };   // first: when the first £100+ one came in
   const small = [];
   for (const t of txns) {
     if (t.account_id !== jointId || isPotMove(t) || !(Number(t.amount) > 0)) continue;
@@ -2686,7 +2785,9 @@ function paydayTransfers(txns, jointId, payday, now = new Date(), want = null) {
     const n = String(t.counterparty || t.description || "").trim().toLowerCase();
     const k = /^glyn\b/.test(n) ? "glyn" : /^hollie\b/.test(n) ? "hollie" : null;
     if (!k) continue;
-    if (Number(t.amount) >= 10000) { if (ms >= from && ms <= to) { out[k] += Number(t.amount); out.when[k] = txWhen(t); } }
+    if (Number(t.amount) >= 10000) {
+      if (ms >= from && ms <= to) { out[k] += Number(t.amount); out.when[k] = txWhen(t); if (!out.first || ms < out.first.getTime()) out.first = txWhen(t); }
+    }
     else if (want && ms >= smallFrom && ms <= topTo) small.push({ k, amount: Number(t.amount), ms });
   }
   // Top-ups, oldest first: each that fits in what that share is still short (1p either way).
@@ -3712,8 +3813,8 @@ function MoneySummary({ left, payday, onPayday, stats }) {
       {rows.filter(r => r.comeTotal > 0).map(r => (
         <div key={"c" + r.id} data-come="1" style={small}>+ {fmt(pounds(r.comeTotal))} from {r.come.map(c => c.who).join(" and ")}, not in yet{rows.length > 1 ? " (" + r.label + ")" : ""}</div>
       ))}
-      {rows.filter(r => r.asideTotal > 0).map(r => (
-        <div key={"a" + r.id} data-aside="1" style={small}>− {fmt(pounds(r.asideTotal))} set aside for {r.asideMonth ? r.asideMonth.toLocaleDateString("en-GB", { month: "long" }) : "next month"} ({r.aside.map(c => c.who).join(" and ")} paid in early){rows.length > 1 ? " (" + r.label + ")" : ""}</div>
+      {rows.filter(r => r.asideTotal > 0 || (r.earlyParts && r.earlyParts.length > 0)).map(r => (
+        <div key={"a" + r.id} data-aside="1" style={small}>{earlyMoneyText(r)}{rows.length > 1 ? " (" + r.label + ")" : ""}</div>
       ))}
       {main && <button onClick={() => { haptic(); setOpen(o => !o); }} aria-expanded={open} style={{ display: "block", background: "none", border: "none", padding: "8px 0 0", margin: 0, color: "#4a9eff", fontSize: 13, cursor: "pointer", fontFamily: "inherit", textAlign: "left" }}>
         {open ? "▾" : "▸"} {n ? `${n} Budget payment${n === 1 ? "" : "s"} still to go` : "Nothing in your Budget left to go out before payday"}
@@ -13995,6 +14096,16 @@ const calcTimesheetTotals = days => {
     const groups=payeeGroups(bank.txns,bank.pots,now);
     // Payees you pay by hand on payday from your own account (Lloyds, Ocean, Flex) go by payday (v1.31.0).
     for(const g of groups.values())if(pIds.includes(g.accountId)&&paidOnPayday(g)){g.payday=true;g.rule="p";}
+    // Shares paid into the joint account early for this payday, the next or the last (v1.48.3): from
+    // the first one until that payday, next month's top-up paid early counts for that month (billStatus).
+    const early=[];
+    if(jIds.length){
+      const c=payCycle(now),pds=[getPayday(c.start.getFullYear(),c.start.getMonth()-1),c.start,c.next];
+      for(const pd of pds){
+        const tr=paydayTransfers(bank.txns,jIds[0],pd,now);
+        if(tr.first&&tr.first.getTime()<pd.getTime()&&!early.some(w=>w.until.getTime()===pd.getTime()))early.push({since:tr.first,until:pd,mk:fundMonthKey(pd)});
+      }
+    }
     const links=bankPrefs.links||{};
     const mk=monthKeyOf(now.getFullYear(),now.getMonth()+1);
     const all=[...sharedBills.map(b=>({ref:"s:"+b.id,b,shared:true})),...glynBills.map(b=>({ref:"g:"+b.id,b,shared:false}))];
@@ -14034,7 +14145,7 @@ const calcTimesheetTotals = days => {
         }
       }
       let status=null,odFills=null;
-      if(kind==="tx")status=billStatus(keys,groups,mk,penceOf(x.b),now);
+      if(kind==="tx")status=billStatus(keys,groups,mk,penceOf(x.b),now,early);
       else if(kind==="od"&&personal[0]){
         status=overdraftStatus(bank.txns,personal[0],mk,now);   // this month's tick
         odFills=odMonths.map(k=>[k,k===mk?status:overdraftStatus(bank.txns,personal[0],k,now)]);
@@ -14058,7 +14169,7 @@ const calcTimesheetTotals = days => {
         const r=byRef[x.ref];
         if(r.kind!=="tx"||!r.keys.length)continue;
         const pence=penceIn(x.b,k);
-        own.set(x.ref,billStatus(r.keys,groups,k,pence,now));
+        own.set(x.ref,billStatus(r.keys,groups,k,pence,now,early));
         list.push({ref:x.ref,name:x.b.name,pence,month:pence!=null?pence:Math.round((Number((x.b.amounts||{})[k])||0)*100),key:r.keys[0],status:own.get(x.ref)});
       }
       for(const [ref,s] of potGroupTicks(list,groups,bank.potHist||[],bank.txns,k,now).status)own.set(ref,s);
@@ -14225,7 +14336,8 @@ const calcTimesheetTotals = days => {
     const nm=it=>String(it.key||"").startsWith("g:")?"Glyn's bill":it.name;
     const left=jr?{next:localISO(bankLeft.next),balance:jr.balance,dueTotal:jr.dueTotal,left:jr.left,comeTotal:jr.comeTotal,
       come:jr.come.map(c=>({who:c.who==="you"?"Glyn":c.who,amount:c.amount})),unlisted:jr.unlisted||0,taken:jr.taken.map(nm),
-      ...(jr.asideTotal>0?{asideTotal:jr.asideTotal,aside:jr.aside.map(c=>({who:c.who==="you"?"Glyn":c.who,amount:c.amount})),asideMonth:localISO(jr.asideMonth)}:{}),
+      ...(jr.aside.length&&jr.asideMonth?{asideTotal:jr.asideTotal,aside:jr.aside.map(c=>({who:c.who==="you"?"Glyn":c.who,amount:c.amount})),asideMonth:localISO(jr.asideMonth),
+        ...((jr.earlyParts||[]).length?{early:jr.earlyParts.map(p=>({k:p.kind==="bill"?"b":"p",n:p.name,a:p.amount}))}:{})}:{}),
       due:jr.due.map(d=>({n:nm(d),a:d.amount,d:d.due?localISO(d.due):null,...(d.late?{l:1}:{}),...(d.pot?{p:d.pot}:{})})),
       short:jr.shortAt?{n:nm(jr.shortAt),a:jr.shortAt.amount,d:jr.shortAt.due?localISO(jr.shortAt.due):null}:null}:null;
     // joint: who's paid into the joint account this payday, against the shares; pots: the joint pots.
@@ -14295,7 +14407,7 @@ const calcTimesheetTotals = days => {
     const {month:nm,want}=jointWant(cyc.start);
     const tr=paydayTransfers(bank.txns,j.account_id,cyc.start,now,want);   // top-ups to a share count
     return {jointId:j.account_id,payday:cyc.start,month:nm,glyn:tr.glyn,hollie:tr.hollie,
-      want,late:now.getTime()-cyc.start.getTime()>3*DAY_MS};
+      want,late:now.getTime()-cyc.start.getTime()>3*DAY_MS,first:tr.first};
   })();
   // From a week before payday: who's paid in for the coming one so far (the card's week-ahead view).
   // What's really left until payday still counts last payday's (jointPay).
@@ -14314,7 +14426,7 @@ const calcTimesheetTotals = days => {
     const pd=jointNext.cyc.next;
     const {month,want}=jointWant(pd);
     const tr=paydayTransfers(bank.txns,jointPay.jointId,pd,new Date(nowTick),want);
-    return tr.glyn>0||tr.hollie>0?{jointId:jointPay.jointId,payday:pd,month,glyn:tr.glyn,hollie:tr.hollie,want}:null;
+    return tr.glyn>0||tr.hollie>0?{jointId:jointPay.jointId,payday:pd,month,glyn:tr.glyn,hollie:tr.hollie,want,since:tr.first}:null;
   })();
   // What's really left in each account before payday: the balance less the Budget bills still to
   // go out of it, plus any share not in the joint account yet.
@@ -14322,7 +14434,7 @@ const calcTimesheetTotals = days => {
     if(!bank.accounts.length||!bankMatch||!bankMatch.cyc)return null;
     const rows=budgetLeft({accounts:bank.accounts,
       bills:[...sharedBills.map(b=>({ref:"s:"+b.id,b,shared:true})),...glynBills.map(b=>({ref:"g:"+b.id,b,shared:false}))],
-      sched:scheduledBills,match:bankMatch,txns:bank.txns,myId,pay:jointPay,early:jointEarly,now:new Date(nowTick)});
+      sched:scheduledBills,match:bankMatch,txns:bank.txns,myId,pay:jointPay,early:jointEarly,pots:bank.pots,now:new Date(nowTick)});
     const updated=bank.accounts.reduce((m,a)=>!m||(a.updated_at&&a.updated_at>m)?a.updated_at:m,null);
     return {rows,next:bankMatch.cyc.next,updated};
   })();
@@ -14336,6 +14448,7 @@ const calcTimesheetTotals = days => {
     const row={id:"joint",type:"uk_retail_joint",label:BANK_LABEL.uk_retail_joint,balance:L.balance,dueTotal:L.dueTotal,left:L.left,
       comeTotal:L.comeTotal||0,come:(L.come||[]).map(c=>({...c,who:c.who==="Hollie"?"you":c.who})),unlisted:L.unlisted||0,
       asideTotal:L.asideTotal||0,aside:(L.aside||[]).map(c=>({...c,who:c.who==="Hollie"?"you":c.who})),asideMonth:L.asideMonth?new Date(L.asideMonth+"T00:00:00"):null,
+      earlyParts:(L.early||[]).map(p=>({kind:p.k==="b"?"bill":"pot",name:p.n,amount:p.a})),
       taken:(L.taken||[]).map(n=>({name:n})),
       shortAt:L.short?{name:L.short.n,amount:L.short.a,due:L.short.d?new Date(L.short.d+"T12:00:00"):null}:null,
       due:(L.due||[]).map((d,i)=>({key:"j"+i,name:d.n,amount:d.a,due:d.d?new Date(d.d+"T12:00:00"):null,late:!!d.l,pot:d.p||null}))};
@@ -14910,7 +15023,7 @@ const calcTimesheetTotals = days => {
       left.rows.forEach(r => {
         L.push("- " + r.label + ": " + gbp(pounds(r.left)) + " left (balance " + gbp(pounds(r.balance)) + ", " + gbp(pounds(r.dueTotal)) + " still to go"
           + (r.comeTotal > 0 ? "; " + gbp(pounds(r.comeTotal)) + " expected from " + r.come.map(c => c.who).join(" and ") : "")
-          + (r.asideTotal > 0 ? "; " + gbp(pounds(r.asideTotal)) + " already paid in early by " + r.aside.map(c => c.who).join(" and ") + " for next month, set aside" : "") + ")");
+          + (r.asideTotal > 0 || (r.earlyParts && r.earlyParts.length) ? "; " + earlyMoneyText(r, v => gbp(pounds(v))) : "") + ")");
         r.due.forEach(d => L.push("  - " + (d.due ? day(d.due) : "no date") + ": " + d.name + " " + gbp(pounds(d.amount))));
       });
     } else L.push("", "Monzo balances aren't available on this phone right now.");
