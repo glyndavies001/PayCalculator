@@ -1058,7 +1058,7 @@ function parseTierOverride(v) {
   if (typeof v === "object" && Number.isInteger(v.tierIdx)) return v.period === getCurrentPayPeriodKey() ? v.tierIdx : null;
   return null;
 }
-const APP_VERSION = "1.48.1";
+const APP_VERSION = "1.48.2";
 // What's new: after an update, a note of what's changed shows once on each phone (every version
 // since it was last opened; not on a new install), and again from Diag → App & Status.
 // Add an entry, newest first, with every update you'd notice. Each point is {b: bold start, t: the rest}.
@@ -1067,6 +1067,9 @@ const newsFor = (notes, isOwner) => notes
   .map(n => ({ ...n, items: n.items.filter(it => (!it.owner || isOwner) && (!it.partner || !isOwner)) }))
   .filter(n => n.items.length);
 const WHATS_NEW = [
+  { v: "1.48.2", date: "18 Dec 2026", items: [
+    { b: "Cost to fill up", t: " — the Car page now learns from your fill-ups how many litres each 1% on the fuel gauge really is, so the estimate matches the pump. The litres in the tank and the real MPG use it too." },
+  ] },
   { v: "1.48.1", date: "18 Dec 2026", items: [
     { b: "Paid in early", t: " — the joint account card on Overview moves on to the next payday as soon as either of you pays in early for it, so you can see it's in. Before, it waited until a week before payday." },
   ] },
@@ -7139,13 +7142,35 @@ function carFillGauge(rows, fills) {
   }
   return out;
 }
+// How many litres each 1% on the fuel gauge really is (v1.48.2), learnt from the Car pot's fill-ups: the litres
+// bought (£ ÷ that day's price) over the points from the gauge before the fill to full. A gauge keeps a few litres
+// below empty and the pump clicks off short of the brim, so it's less than the tank ÷ 100 (Glyn's first fill-up
+// with live readings, 18 Dec 2026: 28.1 L from 40% to full where 52 L ÷ 100 said 31.2). Full means the reading
+// after shows CAR_GAUGE_FULL% or more, so driving on before the car reports in doesn't skew it; a part fill is
+// left out. So are a pending amount, a jump under CAR_GAUGE_RISE points (the gauge gives whole numbers) and one
+// that can't be right for the tank (shop spending in the payment, an out-of-date reading before it). Pooled over
+// the last CAR_GAUGE_FILLS. {perPct, fills} or null.
+const CAR_GAUGE_FILLS = 5, CAR_GAUGE_RISE = 20, CAR_GAUGE_FULL = 95;
+function carGaugeLitres(rows, fills, tank) {
+  const tankL = Number(tank) > 0 ? Number(tank) : null;
+  const lo = tankL ? tankL * 0.007 : 0.2, hi = tankL ? tankL * 0.0102 : 1.5;
+  const jumps = carFillGauge(rows, fills);
+  const used = (Array.isArray(fills) ? fills : []).map(f => {
+    const j = f && jumps[f.t];
+    if (!j || f.pending || !(Number(f.litres) > 0) || j.to < CAR_GAUGE_FULL || 100 - j.from < CAR_GAUGE_RISE) return null;
+    return { t: f.t, litres: Number(f.litres), rise: 100 - j.from };
+  }).filter(x => x && x.litres / x.rise >= lo && x.litres / x.rise <= hi).sort((a, b) => b.t - a.t).slice(0, CAR_GAUGE_FILLS);
+  if (!used.length) return null;
+  const perPct = used.reduce((a, x) => a + x.litres, 0) / used.reduce((a, x) => a + x.rise, 0);
+  return { perPct: tankL ? Math.min(perPct, tankL / 100) : perPct, fills: used.length };
+}
 // The readings (car_history: [epoch s, km, fuel %, litres]) worked into miles each month, the last 30 days
 // (miles, litres used, fill-ups) and this year, real MPG and the yearly pace. Litres come from the car,
 // else from the fuel % and the tank size (as set, else worked out from litres ÷ %).
 // fills: the Car pot's fill-ups ({t, litres, pounds}, v1.39.0), complete from fillsFrom: with them, a
 // window's litres used are what was bought plus what the tank's gone down by, and its fuel cost is what was
 // paid plus the fuel the tank's gone down by at `price` (£ a litre).
-function carStats(rows, { now = Date.now(), tank = null, fills = null, fillsFrom = null, price = null } = {}) {
+function carStats(rows, { now = Date.now(), tank = null, fills = null, fillsFrom = null, price = null, perPct = null } = {}) {
   const pts = (Array.isArray(rows) ? rows : [])
     .map(r => ({ t: Number(r[0]) * 1000, km: r[1] == null ? null : Number(r[1]), pct: r[2] == null ? null : Number(r[2]), l: r[3] == null ? null : Number(r[3]) }))
     .filter(p => Number.isFinite(p.t) && p.t > 0).sort((a, b) => a.t - b.t);
@@ -7162,7 +7187,10 @@ function carStats(rows, { now = Date.now(), tank = null, fills = null, fillsFrom
     if (!start || !end || end.t < start.t) return null;
     return { km: Math.max(0, end.km - start.km), since: Math.max(start.t, from) };
   };
-  const litresOf = p => (p.l != null ? p.l : p.pct != null && tankL ? (p.pct / 100) * tankL : null);
+  // A reading's litres: from the car, else full (the tank) less the points below 100% at the litres each point
+  // really is (carGaugeLitres, v1.48.2), else the tank ÷ 100 (the same as % × tank).
+  const perPctL = Number(perPct) > 0 ? Number(perPct) : tankL ? tankL / 100 : null;
+  const litresOf = p => (p.l != null ? p.l : p.pct != null && tankL ? tankL - (100 - p.pct) * perPctL : null);
   // Fuel used: every fall in the tank, less small rises (the gauge settling); a rise of more than 3 litres
   // is a fill-up, counted on its own.
   const fuelBetween = (from, to) => {
@@ -7191,7 +7219,6 @@ function carStats(rows, { now = Date.now(), tank = null, fills = null, fillsFrom
     if (start == null) { const first = pts.find(p => p.t > from && p.t <= to && litresOf(p) != null); if (!first) return null; start = litresOf(first); from = first.t; }
     const end = levelAt(to);
     if (end == null) return null;
-    const bought = potFills.filter(x => x.t > from && x.t <= to);
     const usedFills = new Set();
     const paidByPot = (a, b) => {
       const i = potFills.findIndex((x, k) => !usedFills.has(k) && x.t > a - CAR_FILL_SLACK_MS && x.t <= b + CAR_FILL_SLACK_MS);
@@ -7206,6 +7233,10 @@ function carStats(rows, { now = Date.now(), tank = null, fills = null, fillsFrom
       if (prev != null && p.t > from && v - prev > 3 && !paidByPot(prevT, p.t)) { extraL += v - prev; extraN++; }
       prev = v; prevT = p.t;
     }
+    // A payment counts once the gauge can show it (v1.48.2): matched to a rise, or with a reading after it. One paid
+    // after the car last reported in waits, or the litres would count before the tank shows them (18 Dec 2026:
+    // £40.41 at 07:10, the last reading 07:04, and real MPG fell to about 14 until the car reported in again).
+    const bought = potFills.filter((x, k) => x.t > from && x.t <= to && (usedFills.has(k) || x.t < prevT));
     const boughtL = bought.reduce((a, x) => a + x.litres, 0);
     const paid = bought.reduce((a, x) => a + x.pounds, 0);
     return {
@@ -7490,7 +7521,8 @@ function CarPage({ isOwner, reloadTick, onSettings }) {
   const l = h.latest || null;
   const price = Number(h.fuel_price) > 0 ? Number(h.fuel_price) : null;
   const pv = carPotView(h);                          // the Car pot (v1.39.0)
-  const stats = carStats(hist || [], { tank: h.tank_l, fills: pv ? pv.fills : null, fillsFrom: pv ? pv.since : null, price });
+  const gauge = pv ? carGaugeLitres(hist || [], pv.fills, h.tank_l) : null;   // the litres each 1% really is (v1.48.2)
+  const stats = carStats(hist || [], { tank: h.tank_l, fills: pv ? pv.fills : null, fillsFrom: pv ? pv.since : null, price, perPct: gauge ? gauge.perPct : null });
   const cpm = carCostPerMile(stats, h.costs || {}, price);
   const fuelMonth = pv && pv.avg != null ? pv.avg : cpm.fuelMonth;   // an average month's fuel: what the pot's paid, else this pace
   const potLeft = carFillsLeft(pv);
@@ -7502,8 +7534,12 @@ function CarPage({ isOwner, reloadTick, onSettings }) {
   const open = carOpenBits(l);
   const warns = carWarnings(l);
   const fuelLow = !!(l && ((l.fuel_pct != null && l.fuel_pct <= CAR_FUEL_LOW) || (l.range_km != null && carMi(l.range_km) <= CAR_RANGE_LOW_MI)));
-  const fuelLeft = l ? (l.fuel_l != null ? l.fuel_l : l.fuel_pct != null && stats.tankL ? (l.fuel_pct / 100) * stats.tankL : null) : null;
-  const fill = price && stats.tankL && fuelLeft != null ? Math.max(0, stats.tankL - fuelLeft) * price : null;
+  // Litres in and the cost to fill up: the points below 100% at the litres each point really is (from the
+  // fill-ups, v1.48.2), else the tank ÷ 100 as before.
+  const perPct = gauge ? gauge.perPct : stats.tankL ? stats.tankL / 100 : null;
+  const fuelLeft = l ? (l.fuel_l != null ? l.fuel_l : l.fuel_pct != null && stats.tankL && perPct ? Math.max(0, stats.tankL - (100 - l.fuel_pct) * perPct) : null) : null;
+  const toFill = l && l.fuel_l == null && l.fuel_pct != null && perPct ? Math.max(0, 100 - l.fuel_pct) * perPct : stats.tankL && fuelLeft != null ? Math.max(0, stats.tankL - fuelLeft) : null;
+  const fill = price && toFill != null ? toFill * price : null;
   const monthName = energyMonthName(today);
   const monthMi = h.month_km != null ? carMi(h.month_km) : null;
   const lastMonth = stats.months.length > 1 ? stats.months[stats.months.length - 2] : null;
@@ -7566,6 +7602,7 @@ function CarPage({ isOwner, reloadTick, onSettings }) {
           {l.fuel_pct != null && <div style={{ height: 10, background: "#1e2535", borderRadius: 5, overflow: "hidden", marginTop: 8 }}><div style={{ height: "100%", width: Math.max(2, Math.round(l.fuel_pct)) + "%", background: fuelCol, borderRadius: 5 }}/></div>}
           {fuelLeft != null && <div style={{ ...small, marginTop: 8 }}>{Math.round(fuelLeft) + " litres in"}</div>}
           {fill != null && fill >= 1 && <div style={{ fontSize: 15, color: "#e8eaf0", marginTop: 6 }}>About <b>{fmt(fill)}</b> to fill up at {carPence(price)} a litre</div>}
+          {fill != null && fill >= 1 && gauge && <div style={{ ...small, marginTop: 2 }}>{gauge.fills === 1 ? "Going by your last fill-up" : "Going by your last " + gauge.fills + " fill-ups"}</div>}
           {!stats.tankL && isOwner && <button onClick={settings} style={linkBtn}>Set the tank size to see the litres and the cost to fill up</button>}
         </div>
       )}

@@ -200,6 +200,32 @@ const near = (a, b) => Math.abs(Number(a) - Number(b)) < 0.001;
     ok(r.fillsInTime === 1 && r.fillsEarly === 2, "a pot payment counts only when it's between the readings either side", [r.fillsInTime, r.fillsEarly]);
     ok(r.alertsShut.length === 0 && r.alertsWin.length === 1 && /window might be open/i.test(r.alertsWin[0]), "Home: no lock alert, an open window still shows", r);
     ok(r.monday === "Mon Dec 07 2026", "a week starts on Monday", r.monday);
+    // v1.48.2: the litres each 1% on the gauge really is, from the fill-ups
+    const g2 = await page.evaluate(() => {
+      const F = window.__fns, H = 3600, t0 = 1797000000;
+      if (!F.carGaugeLitres) return null;
+      const rows = [[t0, 100, 40], [t0 + H, 102, 100], [t0 + 30 * H, 300, 70], [t0 + 31 * H, 302, 98], [t0 + 50 * H, 500, 50], [t0 + 51 * H, 502, 80],
+        [t0 + 70 * H, 700, 30], [t0 + 71 * H, 702, 100], [t0 + 90 * H, 900, 85], [t0 + 91 * H, 902, 100]];
+      const at = h => (t0 + h * H + 1800) * 1000;
+      const fills = [{ t: at(0), litres: 28.08 }, { t: at(30), litres: 14 }, { t: at(50), litres: 15 }, { t: at(70), litres: 60 }, { t: at(90), litres: 7 }];
+      const sRows = [[t0 - 20 * 24 * H, 900, 80, null], [t0 + 10 * H, 1000, 30, null], [t0 + 11 * H, 1010, 100, null]];
+      const base = { tank: 54, price: 1.4, fillsFrom: (t0 - 40 * 24 * H) * 1000, now: (t0 + 12 * H) * 1000, fills: [{ t: (t0 + 10 * H + 1800) * 1000, litres: 37, pounds: 52 }] };
+      return {
+        both: F.carGaugeLitres(rows, fills, 52),
+        pending: F.carGaugeLitres(rows, [{ t: at(0), litres: 28.08, pending: true }], 52),
+        small: F.carGaugeLitres(rows, [{ t: at(90), litres: 7 }], 52),
+        noTank: F.carGaugeLitres(rows, fills, null),
+        none: F.carGaugeLitres(rows, [], 52),
+        litresAsBefore: Math.round(F.carStats(sRows, base).last30.litres * 10) / 10,
+        litresLearnt: Math.round(F.carStats(sRows, { ...base, perPct: 0.45 }).last30.litres * 10) / 10,
+        waiting: (() => { const w = F.carStats(sRows.slice(0, 2), base).last30; return [w.fills, Math.round(w.litres * 10) / 10]; })(),
+      };
+    });
+    ok(!!g2 && g2.both && g2.both.fills === 2 && Math.abs(g2.both.perPct - 42.08 / 90) < 1e-9, "litres per 1%: two full fill-ups pooled; a part fill and an impossible one left out", g2 && g2.both);
+    ok(!!g2 && g2.pending === null && g2.small === null && g2.none === null, "a pending amount, a small jump or no fill-ups learn nothing", g2);
+    ok(!!g2 && g2.noTank && g2.noTank.fills === 3, "with no tank size, only the loose limits apply", g2 && g2.noTank);
+    ok(!!g2 && g2.litresAsBefore === 26.2 && g2.litresLearnt === 28, "the 30-day litres use it (the same as before without it)", g2);
+    ok(!!g2 && JSON.stringify(g2.waiting) === "[0,27]", "a payment after the car last reported in waits for the gauge (not 64 litres)", g2 && g2.waiting);
     await page.close();
   }
 
@@ -212,7 +238,7 @@ const near = (a, b) => Math.abs(Number(a) - Number(b)) < 0.001;
       doors: [0, 1].flatMap(r => [0, 1].map(c => ({ r, c, open: false, locked: true }))), windows: [0, 1].flatMap(r => [0, 1].map(c => ({ r, c, open: false }))), boot: { open: false, locked: true } };
     const carHome = { linked: true, status: "ok", make: "KIA", model: "Sportage", year: 2023, latest, latest_at: new Date((now - 1200) * 1000).toISOString(),
       tank_l: 54, fuel_price: 1.329, month_km: 480, costs: { insurance: 45.59 }, prices: [[now - 30 * day, 132.9]],
-      pot: { name: "Car", balance: 8512, since: new Date((now - 60 * day) * 1000).toISOString(), tx: [[now - 3 * day - H - 1500, -6500, "fuel", "TESCO PEMBROKE DOCK", "SA72", null, false, false, "Pembroke Dock SA72"]] } };
+      pot: { name: "Car", balance: 8512, since: new Date((now - 60 * day) * 1000).toISOString(), tx: [[now - 3 * day - H - 1500, -4900, "fuel", "TESCO PEMBROKE DOCK", "SA72", null, false, false, "Pembroke Dock SA72"]] } };
     const page = await browser.newPage({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2 });
     const errs = [];
     page.on("pageerror", e => errs.push(String(e.message).slice(0, 150)));
@@ -230,6 +256,9 @@ const near = (a, b) => Math.abs(Number(a) - Number(b)) < 0.001;
     ok(/This week: \d+ drives?/.test(text), "with this week's total", (text.match(/This week:[^\n]*/) || [""])[0]);
     ok(!/\bUnlocked\b|\bLocked\b|Lock not known/.test(text), "no locked or unlocked anywhere");
     ok(text.includes("Everything's shut"), "Parked says everything's shut");
+    // v1.48.2: £49 at 132.9p took the gauge 30% → 100%, so 92% → full is 8 × 0.5267 L, not 8 × 0.54 (£5.74)
+    ok(/About £5\.60 to fill up at 132\.9p a litre/.test(text) && text.includes("Going by your last fill-up"), "the cost to fill up goes by the fill-up",
+      (text.match(/About[^\n]*fill up[^\n]*/) || [""])[0]);
     const bar = await page.evaluate(() => { const el = [...document.querySelectorAll("div")].find(d => d.style.width === "92%" && d.style.height === "100%"); return el ? el.style.background : null; });
     ok(!!bar && /rgb\(\s*\d+,\s*(1[6-9]\d|2\d\d),/.test(bar.replace(/\s/g, " ")) && !/255,\s*140,\s*74/.test(bar), "the fuel bar at 92% is green, not orange", bar);
     await page.getByText(/^Fill-ups \(/).first().click();

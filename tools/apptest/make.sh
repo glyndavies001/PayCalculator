@@ -25,7 +25,7 @@ assert len(i) == 1, "couldn't find the Supabase client line"
 lines[i[0]] = mock
 # what test2.js calls, where this App.js has it (an older one may not)
 names = ["autoFileChoice", "policyFromProvider", "monthNum", "extraPayLine", "addPayslip", "normaliseMonth",
-         "carTrips", "carLevelColour", "carFillGauge", "carStats", "carAlerts", "carWeekStart"]
+         "carTrips", "carLevelColour", "carFillGauge", "carGaugeLitres", "carStats", "carAlerts", "carWeekStart"]
 have = [n for n in names if re.search(r"^(function|const) " + n + r"\b", src, re.M)]
 lines.append("export { " + ", ".join(have) + " };" if have else "")
 open(sys.argv[3], "w", encoding="utf-8").write("\n".join(lines))
