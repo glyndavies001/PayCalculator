@@ -1058,7 +1058,7 @@ function parseTierOverride(v) {
   if (typeof v === "object" && Number.isInteger(v.tierIdx)) return v.period === getCurrentPayPeriodKey() ? v.tierIdx : null;
   return null;
 }
-const APP_VERSION = "1.48.0";
+const APP_VERSION = "1.48.1";
 // What's new: after an update, a note of what's changed shows once on each phone (every version
 // since it was last opened; not on a new install), and again from Diag → App & Status.
 // Add an entry, newest first, with every update you'd notice. Each point is {b: bold start, t: the rest}.
@@ -1067,6 +1067,9 @@ const newsFor = (notes, isOwner) => notes
   .map(n => ({ ...n, items: n.items.filter(it => (!it.owner || isOwner) && (!it.partner || !isOwner)) }))
   .filter(n => n.items.length);
 const WHATS_NEW = [
+  { v: "1.48.1", date: "18 Dec 2026", items: [
+    { b: "Paid in early", t: " — the joint account card on Overview moves on to the next payday as soon as either of you pays in early for it, so you can see it's in. Before, it waited until a week before payday." },
+  ] },
   { v: "1.48.0", date: "17 Dec 2026", items: [
     { b: "Post", t: " — a new look, with Needs you, All post and Done along the top. Swipe left on an email when it's done, search your post, or show just bills, deliveries, work, accounts or adverts. New emails have a blue dot.", owner: true },
     { b: "Reading an email", t: " — you see the whole conversation, your replies included, with older emails and quoted text folded away and links you can tap. Not needed tells Claude not to flag emails like it again.", owner: true },
@@ -1952,6 +1955,13 @@ function shareTarget(win, cur, me) {
   const owe = since <= 8 && (cur ? !(Number(cur[me]) > 0) : since === 0);
   const pd = owe ? cyc.start : cyc.next;
   return { pd, owe, late: owe && since > 3, days: Math.round((pd - today) / DAY_MS) };
+}
+// The joint account card moves on to the coming payday before its week-ahead view (v1.48.1) once either
+// of you has paid in early for it (next: from paydayTransfers, from 2 weeks before payday) and both of
+// last payday's shares are in (last), so a missed payment is never hidden. Amounts in pence.
+function jointEarlyView(last, next) {
+  return !!(last && Number(last.glyn) > 0 && Number(last.hollie) > 0
+    && next && (Number(next.glyn) > 0 || Number(next.hollie) > 0));
 }
 // The month the Budget opens on: the one you're paying into the joint account for. Each payday's
 // transfers pay for the month after it, and once Monzo shows you've both paid in it moves on a month.
@@ -3924,7 +3934,8 @@ function JointCard({ check, me = "glyn" }) {
   const card = { background: "#141824", borderRadius: 12, border: "1px solid #1e2535", padding: "13px 14px", marginBottom: 12 };
   const lab = { fontSize: 12.5, color: SUBTEXT, fontWeight: 600, letterSpacing: 0.5, textTransform: "uppercase" };
   const dshort = d => d.toLocaleDateString("en-GB", { day: "numeric", month: "short" });
-  // A week before payday (v1.30.0) it shows that payday instead: each share, to pay in, ticked when it lands.
+  // A week before payday (v1.30.0), or once either of you has paid in early for it (v1.48.1), it shows that
+  // payday instead: each share, to pay in, ticked when it lands.
   const ahead = !!check.ahead;
   // Ticked only when the transfer matches the share to the penny (a 50/50 split can come to half a
   // penny, so 1p either way still matches); any other gap is shown, under £1 in pence ("50p").
@@ -14298,19 +14309,23 @@ const calcTimesheetTotals = days => {
     const S=!isOwner&&bankSummary;
     if(!S||!sharedLeft)return null;
     const row=sharedLeft.rows[0];
-    if(jointNext.ahead){
-      const pd=jointNext.cyc.next,A=S.ahead&&S.ahead.payday===localISO(pd)?S.ahead:null;
+    const pd=jointNext.cyc.next,A=S.ahead&&S.ahead.payday===localISO(pd)?S.ahead:null;
+    const J=S.joint;
+    // The coming payday a week before it, or earlier once someone's paid in for it (v1.48.1), as on Glyn's.
+    const last=J&&J.payday===localISO(jointNext.cyc.start)?J:null;
+    if(jointNext.ahead||jointEarlyView(last,A)){
       const {month,want}=jointWant(pd);
       return {payday:pd,month,glyn:A?Number(A.glyn)||0:0,hollie:A?Number(A.hollie)||0:0,want,late:false,ahead:true,row};
     }
-    const J=S.joint;
     if(!J)return null;
-    const pd=new Date(J.payday+"T00:00:00");
-    return {payday:pd,month:new Date(J.month+"T00:00:00"),glyn:J.glyn,hollie:J.hollie,
-      want:jointWant(pd).want,late:nowTick-pd.getTime()>3*DAY_MS,row};
+    const jd=new Date(J.payday+"T00:00:00");
+    return {payday:jd,month:new Date(J.month+"T00:00:00"),glyn:J.glyn,hollie:J.hollie,
+      want:jointWant(jd).want,late:nowTick-jd.getTime()>3*DAY_MS,row};
   })();
   const sharedPots=!isOwner&&bankSummary&&Array.isArray(bankSummary.pots)?bankSummary.pots.map(p=>({name:p.n,balance:p.b})):null;
-  const jointView=jointAheadPay||jointPay;
+  // The card: the coming payday from a week before it (v1.30.0), or earlier once either of you has paid
+  // in early for it (v1.48.1); otherwise last payday's.
+  const jointView=jointAheadPay||(jointEarlyView(jointPay,jointEarly)?{...jointEarly,late:false,ahead:true}:null)||jointPay;
   const jointCheck=jointView&&bankLeft?{payday:jointView.payday,month:jointView.month,glyn:jointView.glyn,hollie:jointView.hollie,
     want:jointView.want,row:bankLeft.rows.find(r=>r.id===jointView.jointId),late:jointView.late,ahead:!!jointView.ahead}:null;
   // Home (v1.30.0): your share for the coming payday, or last payday's while yours isn't in yet.
