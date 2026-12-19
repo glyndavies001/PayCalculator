@@ -117,6 +117,31 @@ function aiJson(text, kind) {
   return JSON.parse(m ? m[0] : text);
 }
 
+// Timesheet emails (v1.49.0, moved from api/timesheet.js): what Claude is asked, and what the subject and text say.
+const TS_EMAIL_PROMPT = `This is a JLI timesheet email. Extract every day row as a JSON array.
+Return ONLY a JSON array, no other text:
+[{"date":"DD/MM","day":"Mon","hours":"8h 15m","holiday":""}]
+
+Rules:
+- Include ALL rows including weekends, holidays, and zero-hour days
+- "holiday" field: copy the EXACT text from the Holiday column. If empty or shows "-", use "" (empty string). Do NOT normalise — preserve whatever JLI put there
+- Holiday rows have "-" for In/Out and "0h 00m" for hours — still include them
+- Weekend rows with 0h 00m: include with hours "0h 00m"
+- Use the hours column value exactly as shown
+
+Email body:
+`;
+// {isMonthly, period "YYYY-MM-DD to YYYY-MM-DD", payMonth "Nov 2026", totalHrs "171h 05m", subject}. A period of 20+
+// days is a monthly timesheet, and its pay month is the month it ends in.
+function tsEmailMeta(subject, body) {
+  const pm = String(subject || "").match(/(\d{4})-(\d{2})-(\d{2}) to (\d{4})-(\d{2})-(\d{2})/);
+  const period = pm ? pm[0] : "";
+  const isMonthly = !!pm && (Date.UTC(+pm[4], pm[5] - 1, +pm[6]) - Date.UTC(+pm[1], pm[2] - 1, +pm[3])) / 86400000 >= 20;
+  const payMonth = pm ? ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][pm[5] - 1] + " " + pm[4] : "";
+  const th = String(body || "").match(/Total [Hh]ours?:\s*([\d]+h\s*[\d]+m)/i);
+  return { isMonthly, period, payMonth, totalHrs: th ? th[1].trim() : "", subject: subject || "" };
+}
+
 // Contracted hours for the pay period ENDING on the 28th of the given month
 // (month is 1-12). Same working-day count and contract rate as the live figure.
 function monthHoursFor(year, month) {
@@ -393,11 +418,6 @@ function billShares(b) {
 // localStorage keys -- only truly device-local settings (Supabase has the rest)
 const SK = {
   notifPerm:    "vaulted_notif_perm",    // browser notification permission (device-specific)
-  tsSecret:     "vaulted_ts_secret",     // device-specific (could differ per device)
-  tsLastEmail:  "vaulted_ts_last_email", // device-specific dedup tracking
-  pickerTap:    "vaulted_picker_tap",    // ms timestamp of last upload-box tap (survives reload)
-  pickerEvent:  "vaulted_picker_event",  // ms timestamp of last change event received
-  loadCount:    "vaulted_load_count",    // app load counter (picker-death diagnostics)
   paySeen:      "vaulted_pay_seen",      // the wage payment whose payday card was dismissed
   seenVersion:  "vaulted_seen_version",  // the version whose What's new this phone has seen
   potNote:      "vaulted_pot_note",      // Budget: the standing order reminder until Done (v1.37.0)
@@ -419,7 +439,6 @@ const SK = {
   todo:         "vaulted_todo",          // To-do: the last jobs, ticks and quotes read, so it shows straight away
   credit:       "vaulted_credit",        // Credit scores: this login's, kept with its user id (v1.43.0)
   policyView:   "vaulted_policy_view",   // Policies: yours or the other one's, last looked at on this phone (v1.44.0)
-  checkSeen:    "vaulted_check_seen",    // To check (v1.45.0 only): no longer used
   mailHome:     "vaulted_mail_home",     // Post's tile: connected or not, and counts (v1.46.0)
   mailSeen:     "vaulted_mail_seen",     // Post: when Glyn last left it, so newer emails show as new (v1.48.0)
   // Below kept for backward compat - falls back to defaults if missing
@@ -430,6 +449,10 @@ const SK = {
   glynCats:     "vaulted_gcats",
   glynBillCats: "vaulted_gbillcats",
 };
+// Retired (v1.49.0): the timesheet secret and the old queue's last email (timesheets come straight from email now),
+// the payslip picker's diagnostics and To check. Cleared from the phone; never reuse these names.
+try { ["vaulted_ts_secret", "vaulted_ts_last_email", "vaulted_picker_tap", "vaulted_picker_event", "vaulted_load_count", "vaulted_check_seen"]
+  .forEach(k => localStorage.removeItem(k)); } catch (e) {}
 
 // Supabase DB helpers
 // Retry a read once after a short delay when Supabase rejects a freshly-
@@ -495,7 +518,7 @@ const db = {
     return data || [];
   },
   async upsertSharedBill(b) {
-    const row = { bill_id: b.id, name: b.name, total: b.total, is_car_glyn: false, split_mode: b.splitMode || null, split_value: b.splitValue != null ? b.splitValue : null };
+    const row = { bill_id: b.id, name: b.name, total: b.total, split_mode: b.splitMode || null, split_value: b.splitValue != null ? b.splitValue : null };
     if (b.amounts !== undefined) row.amounts = b.amounts;   // untouched bills never write this column
     if (b.history !== undefined) row.history = b.history;   // (nor this one)
     const save = () => supabase.from("shared_bills").upsert(row, { onConflict: "bill_id" });
@@ -658,7 +681,7 @@ const db = {
     return data || [];
   },
   async upsertScheduledBill(b) {
-    const { error } = await supabase.from("scheduled_bills").upsert({ id: b.id, name: b.name, total: b.total, is_car_glyn: false, split_mode: b.split_mode || null, split_value: b.split_value != null ? b.split_value : null, scope: b.scope, owner: b.owner, freq: b.freq, months: b.months, year: b.year }, { onConflict: "id" });
+    const { error } = await supabase.from("scheduled_bills").upsert({ id: b.id, name: b.name, total: b.total, split_mode: b.split_mode || null, split_value: b.split_value != null ? b.split_value : null, scope: b.scope, owner: b.owner, freq: b.freq, months: b.months, year: b.year }, { onConflict: "id" });
     reportDbError("upsertScheduledBill", error);
   },
   async deleteScheduledBill(id) {
@@ -1058,7 +1081,7 @@ function parseTierOverride(v) {
   if (typeof v === "object" && Number.isInteger(v.tierIdx)) return v.period === getCurrentPayPeriodKey() ? v.tierIdx : null;
   return null;
 }
-const APP_VERSION = "1.48.3";
+const APP_VERSION = "1.49.0";
 // What's new: after an update, a note of what's changed shows once on each phone (every version
 // since it was last opened; not on a new install), and again from Diag → App & Status.
 // Add an entry, newest first, with every update you'd notice. Each point is {b: bold start, t: the rest}.
@@ -1067,6 +1090,12 @@ const newsFor = (notes, isOwner) => notes
   .map(n => ({ ...n, items: n.items.filter(it => (!it.owner || isOwner) && (!it.partner || !isOwner)) }))
   .filter(n => n.items.length);
 const WHATS_NEW = [
+  { v: "1.49.0", date: "19 Dec 2026", items: [
+    { b: "Timesheets", t: " — they now come straight from your email, with no secret to paste. The secret box and the queue have gone from Diag, and Vaulted no longer checks for them every minute.", owner: true },
+    { b: "UW bills", t: " — Utility Warehouse's bill emails now keep the Budget's UW bill up to date, and a bill email that matches your Budget no longer sits in Needs you (unless something's wrong, like a missed payment).", owner: true },
+    { b: "Timesheet fixes", t: " — the upload preview shows the same overtime the Pay Calc will, the monthly check no longer lists a day twice, and January days sort after December ones.", owner: true },
+    { b: "Tidier", t: " — old workarounds and unused code removed, so Vaulted does less in the background." },
+  ] },
   { v: "1.48.3", date: "18 Dec 2026", items: [
     { b: "Early money put away", t: " — money paid in early for next month that's then moved into a pot, or used for one of next month's bills like the car tax, now counts as set aside, so the joint account no longer shows as short." },
     { b: "Paid ahead", t: " — next month's car tax or pot top-up paid early from that money counts as paid for next month, so January shows the car tax and the Car pot as done." },
@@ -2946,41 +2975,10 @@ function SyncIndicator({ onClick, label, updating = false }) {
   );
 }
 
-// Temporary on-screen PWA diagnostic (no devtools needed). Shows why Chrome
-// may not be offering install. Remove once the install issue is resolved.
-function DiagProbe({ prompt, user }) {
-  const [info, setInfo] = React.useState(null);
+// Diag: is this the installed app with its offline copy, is it online, and when was the last backup (v1.49.0; it
+// replaced the install checks from when Chrome wouldn't offer to install).
+function AppStatus({ user }) {
   const [backup, setBackup] = React.useState("checking...");
-  const run = React.useCallback(async () => {
-    const out = {};
-    out.secure = window.isSecureContext;
-    out.swSupported = "serviceWorker" in navigator;
-    out.standalone = window.matchMedia("(display-mode: standalone)").matches;
-    out.controller = !!(navigator.serviceWorker && navigator.serviceWorker.controller);
-    out.online = navigator.onLine;
-    out.host = window.location.host;
-    if (navigator.serviceWorker) {
-      try {
-        const regs = await navigator.serviceWorker.getRegistrations();
-        out.regCount = regs.length;
-        const r = regs[0];
-        out.swState = r ? (r.active ? "active" : r.waiting ? "waiting" : r.installing ? "installing" : "none") : "none";
-        out.swScope = r ? r.scope : "";
-      } catch (e) { out.regErr = String(e.message || e); }
-    } else { out.regErr = "serviceWorker unavailable"; }
-    try {
-      const m = await fetch("/manifest.json", { cache: "no-store" });
-      out.manifestStatus = m.status;
-      const mj = await m.json();
-      out.iconCount = (mj.icons || []).length;
-    } catch (e) { out.manifestErr = String(e.message || e); }
-    try {
-      const s = await fetch("/sw.js", { cache: "no-store" });
-      out.swStatus = s.status;
-    } catch (e) { out.swFetchErr = String(e.message || e); }
-    setInfo(out);
-  }, []);
-  React.useEffect(() => { run(); }, [run]);
   React.useEffect(() => {
     let alive = true;
     (async () => {
@@ -2988,46 +2986,26 @@ function DiagProbe({ prompt, user }) {
       try {
         const b = await db.getBackups(user.id, 1);
         if (!alive) return;
-        if (b && b.length) {
-          const d = new Date(b[0].created_at);
-          setBackup(d.toLocaleString("en-GB", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" }));
-        } else { setBackup("none found"); }
+        setBackup(b && b.length ? new Date(b[0].created_at).toLocaleString("en-GB", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" }) : "none found");
       } catch (e) { if (alive) setBackup("error"); }
     })();
     return () => { alive = false; };
   }, [user]);
-
-  const host = info ? info.host : "";
-  const isLocal = /localhost|127\.0\.0\.1/.test(host);
-  const isProd = /pay-calculator-iota\.vercel\.app/.test(host);
-  const urlBad = !!info && !isLocal && !isProd;
-
-  const Row = ({ k, v, warn }) => (
-    <div style={{ display: "flex", justifyContent: "space-between", gap: 10, padding: "3px 0", fontSize: 13 }}>
-      <span style={{ color: SUBTEXT }}>{k}</span>
-      <span style={{ color: warn ? "#ff6b8a" : SUBTEXT, textAlign: "right", wordBreak: "break-all", fontWeight: warn ? 700 : 400 }}>{String(v)}</span>
-    </div>
-  );
-
-  if (!info) return <div style={{ fontSize: 12.5, color: SUBTEXT }}>Checking...</div>;
+  const sw = typeof navigator !== "undefined" && navigator.serviceWorker;
+  const rows = [
+    ["installed", window.matchMedia("(display-mode: standalone)").matches ? "yes" : "no"],
+    ["online", navigator.onLine ? "yes" : "no", !navigator.onLine],
+    ["offline copy", sw && sw.controller ? "on" : "off", !(sw && sw.controller)],
+    ["last backup", backup],
+  ];
   return (
     <div>
-      <Row k="deploy URL" v={info.host} warn={urlBad} />
-      {urlBad && <div style={{ fontSize: 12.5, color: "#ff6b8a", padding: "2px 0 4px" }}>This isn't the stable URL. Use pay-calculator-iota.vercel.app so install &amp; updates work.</div>}
-      <Row k="install prompt fired" v={prompt ? "YES" : "no"} />
-      <Row k="installed (standalone)" v={info.standalone} />
-      <Row k="online" v={info.online} warn={!info.online} />
-      <Row k="last backup" v={backup} />
-      <Row k="secure context" v={info.secure} warn={!info.secure} />
-      <Row k="SW state" v={info.swState} warn={info.swState !== "active"} />
-      <Row k="controlling page" v={info.controller} warn={!info.controller} />
-      <Row k="/sw.js status" v={info.swStatus} warn={info.swStatus !== 200} />
-      <Row k="manifest status" v={info.manifestStatus} warn={info.manifestStatus !== 200} />
-      <Row k="icon count" v={info.iconCount} warn={!info.iconCount} />
-      {info.regErr && <Row k="reg error" v={info.regErr} warn />}
-      {info.manifestErr && <Row k="manifest error" v={info.manifestErr} warn />}
-      {info.swFetchErr && <Row k="sw fetch error" v={info.swFetchErr} warn />}
-      <button onClick={run} style={{ marginTop: 8, width: "100%", background: "#1a2535", border: "1px solid #4a9eff", borderRadius: 6, color: "#4a9eff", fontSize: 12.5, fontWeight: 700, padding: "8px", cursor: "pointer" }}>Re-check</button>
+      {rows.map(([k, v, warn]) => (
+        <div key={k} style={{ display: "flex", justifyContent: "space-between", gap: 10, padding: "3px 0", fontSize: 13 }}>
+          <span style={{ color: SUBTEXT }}>{k}</span>
+          <span style={{ color: warn ? "#ff6b8a" : SUBTEXT, textAlign: "right", fontWeight: warn ? 700 : 400 }}>{v}</span>
+        </div>
+      ))}
     </div>
   );
 }
@@ -9178,7 +9156,7 @@ function TodoPage({ todo, myId, isOwner, schedBills, onAddBill, onToast, payees 
 
   // ── A row in the list ──
   const rowEl = (r, i, list) => {
-    const { job, st, ticks, quotes } = r;
+    const { job, st, quotes } = r;
     const doneToday = job.kind === "regular" && st.last === today;
     const on = st.done || doneToday;
     const ring = on ? "#00c88c" : st.k === "late" || st.k === "today" || st.k === "soon" ? TODO_TONE[st.k] : "#3d5170";
@@ -10242,6 +10220,26 @@ function useInbox(user, on, tick) {
   }, []);
   return { items, reload, mark, file };
 }
+// Timesheet emails waiting for this phone (v1.49.0): JLI's "Your Timesheet Summary", kept by the inbox function.
+function useTsInbox(user, on, tick) {
+  const [items, setItems] = useState([]);
+  const uid = user ? user.id : null;
+  const reload = useCallback(async () => {
+    if (!uid || !on) { setItems([]); return; }
+    const { data, error } = await jwtRetry(() => supabase.from("timesheet_emails").select("id,gmail_id,subject,received_at,body,status,note").in("status", ["new", "error"]).order("received_at", { ascending: true }).limit(20));
+    if (error) { if (!/timesheet_emails|schema cache|does not exist/i.test(String(error.message || ""))) reportDbError("getTsEmails", error); return; }
+    setItems(data || []);
+  }, [uid, on]);
+  useEffect(() => { reload(); }, [reload, tick]);
+  // Done (it leaves the list), new again (Try again), or error with why.
+  const mark = useCallback(async (item, status, note = null) => {
+    setItems(l => (status === "done" ? l.filter(x => x.id !== item.id) : l.map(x => (x.id === item.id ? { ...x, status, note: status === "error" ? note : null } : x))));
+    const patch = status === "done" ? { status, note: null, done_at: new Date().toISOString() } : { status, note: status === "error" && note ? String(note).slice(0, 300) : null };
+    const { error } = await trackSave(supabase.from("timesheet_emails").update(patch).eq("id", item.id));
+    if (error) reportDbError("tsEmailMark", error);
+  }, []);
+  return { items, reload, mark };
+}
 // "Direct Line", or the sender's domain when the email gave no name.
 const inboxFrom = it => (it.from_name && it.from_name.trim()) || (it.from_addr ? it.from_addr.split("@").pop() : "an email");
 const checkDay = d => new Date(d).toLocaleDateString("en-GB", { day: "numeric", month: "short" });
@@ -10312,8 +10310,9 @@ function todoPaymentFor(job, ticks, txns, today) {
 // What Vaulted changes by itself is logged in auto_done ("Done for you", with Undo): prices Monzo took, to-do
 // jobs paid for, policy documents filed, bills from email, payslips saved, and (from the server) his shifts.
 const AI_TRIAGE = { model: "claude-sonnet-5-5", thinking: { type: "between_tools" } };   // Sonnet 5.5's lowest setting
+// Words in Claude's note on a bill email that mean it still needs Glyn, even when it matches the Budget (v1.49.0).
+const BILL_TROUBLE = /\b(miss(ed|ing)?|fail(ed|ure)?|declined?|bounced|overdue|arrears?|unpaid|late payment|final notice|debt|collections?|suspend(ed)?|disconnect(ed|ion)?|cancel(led|lation)?|action (needed|required)|act now|problem|incorrect|wrong)\b/i;
 const MAIL_TAGS = { bill: "💷", renewal: "🔁", payment: "⚠️", delivery: "📦", appointment: "📅", reply: "✉️", account: "🔐", work: "💼", info: "📰", promo: "🏷️" };
-const DONE_ICON = { price: "💷", bill: "🧾", todo: "✅", policy: "🛡️", payslip: "💰", shifts: "💼" };
 const MAIL_RETURN = {
   linked: "Your email's connected. Vaulted's having its first look now.",
   cancelled: "Connecting your email was cancelled.",
@@ -10478,6 +10477,13 @@ function billForCompany(company, sharedBills, glynBills, policies) {
   if (pols.length === 1) {
     const hit = all.find(x => x.ref === pols[0].bill_ref);
     if (hit) return { ...hit, pol: pols[0].price_period === "month" ? pols[0] : null };
+  }
+  // Every live policy from the company points at the same bill (UW: energy, broadband and boiler cover are each part
+  // of the Budget's one "UW" bill, v1.49.0): that bill. The policies' own prices are left alone (pol: null).
+  const parts = live.filter(p => p.bill_ref && close(p.provider));
+  if (parts.length && parts.every(p => p.bill_ref === parts[0].bill_ref)) {
+    const hit = all.find(x => x.ref === parts[0].bill_ref);
+    if (hit) return { ...hit, pol: null };
   }
   const named = all.filter(x => close(x.bill.name));
   if (named.length !== 1) return null;
@@ -11178,7 +11184,7 @@ function MailSettings({ mfa, onEnterCode, returned, onReturnTaken, onChanged }) 
         {linked && st.email && <div style={{ ...small, wordBreak: "break-all" }}>{st.email}</div>}
         {linked && !reauth && <div style={small}>{st.syncedAt ? "Checked " + mailAgo(st.syncedAt) + " · every 30 minutes" : "Having its first look…"}</div>}
         {linked && st.problem && <div style={{ fontSize: 13, color: "#ffb84a", marginTop: 4, lineHeight: 1.5 }}>{st.problem}</div>}
-        {linked && !reauth && <div style={{ ...small, marginTop: 4 }}>{st.timesheets ? "Timesheets come in from here too." : "Timesheets: add your timesheet secret in Diag → Timesheet, and they'll come in from here too."}</div>}
+        {linked && !reauth && <div style={{ ...small, marginTop: 4 }}>Timesheets come in from here too.</div>}
         {!st.configured && <div style={{ ...small, marginTop: 8, color: "#ffb84a" }}>{MAIL_ERR.not_configured}</div>}
         {st.configured && (!linked || reauth) && <>
           <div style={{ ...small, marginTop: 8 }}>In Google Cloud (the project your Calendar uses):</div>
@@ -11462,31 +11468,7 @@ export default function App() {
   const pullStart=useRef(null);
   const pullDist=useRef(0);
   const [uploading,setUploading]=useState(false);
-  const [lastPickerEvent,setLastPickerEvent]=useState(null);
-  const [pickerDeath,setPickerDeath]=useState(false);
-  const [pickerStalled,setPickerStalled]=useState(false);  // tap, then nothing at all
-  const payslipInput=useRef(null);
   const lastBatchSig=useRef("");    // guards against handling the same files twice
-  // Picker-death detection: if the app (re)loads while a recent upload-box tap has no
-  // matching change event, Android killed the page while the document picker was open.
-  useEffect(()=>{
-    const n=(parseInt(localStorage.getItem(SK.loadCount))||0)+1;
-    localStorage.setItem(SK.loadCount,String(n));
-    const tap=parseInt(localStorage.getItem(SK.pickerTap))||0;
-    const evt=parseInt(localStorage.getItem(SK.pickerEvent))||0;
-    if(tap && Date.now()-tap<3*60*1000 && evt<tap) setPickerDeath(true);
-  },[]);
-  // A tap that produces neither an event nor a rescued file within 60s means the
-  // picker route has failed on this device - point at Share -> Vaulted instead.
-  useEffect(()=>{
-    const t=setInterval(()=>{
-      const tap=parseInt(localStorage.getItem(SK.pickerTap))||0;
-      const evt=parseInt(localStorage.getItem(SK.pickerEvent))||0;
-      const age=Date.now()-tap;
-      if(tap&&evt<tap&&age>60*1000&&age<10*60*1000&&!document.hidden)setPickerStalled(true);
-    },5000);
-    return ()=>clearInterval(t);
-  },[]);
 
   const [importMsg,setImportMsg]=useState(null);
   const [multiResults,setMultiResults]=useState([]);
@@ -11900,6 +11882,7 @@ export default function App() {
   React.useEffect(()=>{ if(tab!=="Post"){setPostTab(null);setPostNeeds(null);} },[tab]);
   const mailHere=tab==="Home"||tab==="Post";
   const inbox=useInbox(user,isOwner&&roleKnown,policyTick*1000+mailTick*2+(tab==="Home"?1:0));
+  const tsInbox=useTsInbox(user,isOwner&&roleKnown,policyTick*1000+mailTick*2+(tab==="Home"||tab==="Timesheet"?1:0));
   const mailHome=useMailHome(user,isOwner&&roleKnown,policyTick*1000+mailTick*2+(mailHere?1:0));
   const autoDone=useAutoDone(user,isOwner&&roleKnown,policyTick*1000+mailTick*2+(mailHere?1:0));
   const shifts=useWorkShifts(user,isOwner&&roleKnown,policyTick*1000+mailTick);
@@ -12053,7 +12036,6 @@ export default function App() {
           const empty = {otHrs:0,weekendOtHrs:0,weeks:[],days:[],lastUpload:null};
           accumulatedRef.current = empty;
           setAccumulated(empty);
-          setTsLastUpload(null);
           if (live) db.saveAccumulator(user.id, empty, null);
           setCMany({ otHrs:0, weekendOtHrs:0, holidayHrs:0, stdHrs:getCurrentMonthHours() });
         } else {
@@ -12061,7 +12043,6 @@ export default function App() {
           const cleaned = { ...accData.data, days: t.days, otHrs: t.otHrs, weekendOtHrs: t.weekendOtHrs };
           accumulatedRef.current = cleaned;
           setAccumulated(cleaned);
-          setTsLastUpload(accData.lastUpload);
           setCMany({ otHrs: t.otHrs, weekendOtHrs: t.weekendOtHrs, holidayHrs: t.holidayHrs });
           // Persist the cleaned accumulator so a previous period's days don't linger.
           if (live && t.days.length !== (accData.data.days || []).length) db.saveAccumulator(user.id, cleaned, accData.lastUpload);
@@ -12157,7 +12138,6 @@ export default function App() {
           if (acc && acc.data) {
             const t = currentPeriodTotals(acc.data.days);
             setAccumulated({ ...acc.data, days: t.days, otHrs: t.otHrs, weekendOtHrs: t.weekendOtHrs });
-            setTsLastUpload(acc.lastUpload);
             setCMany({ otHrs: t.otHrs, weekendOtHrs: t.weekendOtHrs, holidayHrs: t.holidayHrs });
           }
         });
@@ -12382,27 +12362,14 @@ export default function App() {
     return result;
   };
 
-  // -- Timesheet auto-import polling ----------------------------------------
-  const [tsSecret, setTsSecret] = useState(() => load(SK.tsSecret, ""));
-  const [tsLastEmail, setTsLastEmail] = useState(() => load(SK.tsLastEmail, ""));
+  // -- Timesheets from email (v1.49.0) ---------------------------------------
   const [tsAutoMsg, setTsAutoMsg] = useState(null); // { text, ok } -- brief status toast
 
   // Apply timesheet days (auto-import, or a manual upload with emailId null). savedAcc is the
   // copy saved online, read just before, so days saved but not on screen are never dropped.
   const applyTimesheetDays = async (days, emailId, meta = null, savedAcc = null) => {
-    const STD = 8.25;
     const today = new Date();
-    const enrichedDays = days.map(d => {
-      const norm = normaliseHoliday(d.holiday);
-      const { isHoliday, isHalf, isPartialHol, holHrs: partialHolHrs } = norm;
-      const isWeekend = d.day.toLowerCase().startsWith("sat") || d.day.toLowerCase().startsWith("sun");
-      const hrs = isHoliday ? 0 : parseHM(d.hours);
-      const holHrs = isPartialHol ? partialHolHrs : 0;
-      const effectiveHrs = hrs + holHrs;
-      const otHrs = (isHoliday || isWeekend) ? 0 : Math.max(0, Math.round((effectiveHrs - STD) * 100) / 100);
-      const wkOtHrs = (!isHoliday && isWeekend) ? hrs : 0;
-      return { ...d, hrs, holHrs, otHrs, wkOtHrs, isHoliday, isHalf, isPartialHol };
-    });
+    const enrichedDays = enrichTsDays(days);
 
     // Auto-log holidays to leave. Local dates (so summer days aren't a day early),
     // and only days not already logged are saved (no duplicate rows).
@@ -12432,7 +12399,8 @@ export default function App() {
     // app opened saved 2-8 Nov over 29 Oct-1 Nov).
     const prev = accumulatedRef.current || {};
     const savedDays = (savedAcc && savedAcc.days) || [];
-    const weeklyBefore = [...savedDays, ...(prev.days || [])];   // for the monthly cross-check
+    // For the monthly cross-check: each day once (the saved copy and the screen usually hold the same days).
+    const weeklyBefore = [...savedDays, ...(prev.days || [])].filter((d, i, all) => all.findIndex(x => x.date === d.date && x.day === d.day) === i);
     const seen = new Set();
     const merged = sortTsDays([...currentDays, ...(prev.days || []), ...savedDays.filter(d => inCurrentPeriod(d, today))]
       .filter(d => {
@@ -12460,14 +12428,6 @@ export default function App() {
       if (user && !(await db.saveAccumulator(user.id, newAcc, now).catch(() => false))) return false;
     }
 
-    if (currentDays.length > 0) {
-      const now = new Date().toISOString();
-      setTsLastUpload(now);
-    }
-    if (emailId) {
-      setTsLastEmail(emailId);
-      save(SK.tsLastEmail, emailId);
-    }
 
     // If monthly timesheet, save to history and run discrepancy check
     if (meta && meta.isMonthly) {
@@ -12508,62 +12468,49 @@ export default function App() {
 
 
 
-  // Timesheet queue. One drainer at a time, and each item is only removed from the
-  // server once it has been applied (by its email id), so nothing is applied twice
-  // or lost. Glyn's timesheets, so the owner's phone only.
-  const queueBusy = useRef(false);
-  const drainQueue = useCallback(async () => {
-    const secret = loadText(SK.tsSecret);
-    if (!secret || !user || queueBusy.current || !accReadyRef.current) return 0;   // saved hours first
-    queueBusy.current = true;
-    const headers = { "x-timesheet-token": secret };   // in a header, so it isn't in Vercel's logs
-    let processed = 0;
-    try {
-      for (let i = 0; i < 20; i++) {
-        const res = await fetch("/api/timesheet", { headers });
-        if (!res.ok) break;
-        const data = await res.json();
-        if (data.status !== "pending" || !data.data) break;
-        const { emailId, days } = data.data;
-        if (!emailId || emailId !== loadText(SK.tsLastEmail)) {
-          // Added to the copy saved online, read just before (not only to what's on screen).
+  // Timesheets from email (v1.49.0): the inbox function keeps each JLI timesheet email in timesheet_emails, and
+  // this phone has Claude read it and adds the days, the same steps as a manual upload. Glyn's phone only, one
+  // email at a time, and only once the saved hours have loaded. One that doesn't save waits for next time; one
+  // Claude can't read is marked with why (Diag → Timesheets can try it again).
+  const tsEmailBusy = useRef(false);
+  useEffect(() => {
+    if (!isOwner || !roleKnown || !user || dataLoading || !accReady || tsEmailBusy.current) return;
+    const list = tsInbox.items.filter(x => x.status === "new");
+    if (!list.length) return;
+    tsEmailBusy.current = true;
+    (async () => {
+      let added = 0;
+      try {
+        for (const it of list) {
+          // One copy of Vaulted at a time (as with payslips): a lock that frees itself after ten minutes.
+          const lk = await autoDone.claim({ ref: "lock:timesheet:" + it.id + ":" + Math.floor(Date.now() / 600000), kind: "payslip", title: "In hand" });
+          if (!lk) continue;
+          let days;
+          try {
+            const { data } = await askClaude({ ...AI_READ, max_tokens: 4000, messages: [{ role: "user", content: TS_EMAIL_PROMPT + it.body }] }, "timesheet");
+            days = aiJson(aiText(data), "array");
+            if (!Array.isArray(days) || !days.length) throw new Error("No days found in it");
+          } catch (e) {
+            autoDone.drop(lk.id);
+            if (isNetworkError(e)) break;   // no signal: next time
+            await tsInbox.mark(it, "error", String((e && e.message) || e));
+            continue;
+          }
           const saved = await db.getAccumulator(user.id);
-          if (saved === undefined) break;   // couldn't read it: try again next time
-          if (!(await applyTsRef.current(days || [], emailId || null, data.data.meta || null, saved ? saved.data : null))) break;
-          processed++;
+          if (saved === undefined) { autoDone.drop(lk.id); break; }   // couldn't read the saved hours: next time
+          if (!(await applyTsRef.current(days, it.gmail_id, tsEmailMeta(it.subject, it.body), saved ? saved.data : null))) { autoDone.drop(lk.id); break; }
+          await tsInbox.mark(it, "done");
+          added++;
         }
-        // What Claude's read of the email cost (once per email, however many times it's taken).
-        if (data.data.usage && emailId) await db.logAiUsage(user.id, data.data.usage, "timesheet", "email:" + emailId).catch(() => {});
-        const del = await fetch(`/api/timesheet?emailId=${encodeURIComponent(emailId || "")}`, { method: "DELETE", headers });
-        if (!del.ok) break;
+      } catch (e) { console.error("Timesheet from email:", e); }
+      finally { tsEmailBusy.current = false; }
+      if (added > 0) {
+        setTsAutoMsg({ text: `✅ ${added} timesheet${added !== 1 ? "s" : ""} imported`, ok: true });
+        setTimeout(() => setTsAutoMsg(null), 4000);
+        sendNotification("📋 Timesheet imported", "Your JLI timesheet has been added to Vaulted.", "ts-auto");
       }
-    } catch (e) { /* offline or server hiccup: try again next time */ }
-    finally { queueBusy.current = false; }
-    if (processed > 0) {
-      setTsAutoMsg({ text: `✅ ${processed} timesheet${processed !== 1 ? "s" : ""} imported`, ok: true });
-      setTimeout(() => setTsAutoMsg(null), 4000);
-      sendNotification("📋 Timesheet imported", "Your JLI timesheet has been automatically added to Vaulted.", "ts-auto");
-    }
-    return processed;
-  }, [user]);
-
-  // Check the queue once a minute while the app is open, and straight away on return
-  // (once the saved hours have loaded).
-  React.useEffect(() => {
-    if (!tsSecret || !user || !isOwner || !accReady) return;
-    let timer = null, stopped = false, running = false;
-    const tick = async () => {
-      if (running || stopped) return;
-      running = true;
-      clearTimeout(timer);
-      try { if (!document.hidden) await drainQueue(); } finally { running = false; }
-      if (!stopped) timer = setTimeout(tick, 60 * 1000);
-    };
-    const onVis = () => { if (!document.hidden) tick(); };
-    tick();
-    document.addEventListener("visibilitychange", onVis);
-    return () => { stopped = true; clearTimeout(timer); document.removeEventListener("visibilitychange", onVis); };
-  }, [tsSecret, user, isOwner, accReady, drainQueue]);
+    })();
+  }, [tsInbox.items, isOwner, roleKnown, user, dataLoading, accReady]);
 
   // -- Monthly timesheet history + discrepancy checker ---------------------
   const [monthlyTs, setMonthlyTs] = useState([]);
@@ -12774,12 +12721,8 @@ export default function App() {
       }
     });
 
-    // Sort mismatches by date
-    mismatches.sort((a,b) => {
-      const [ad,am] = (a.date||"").split("/").map(Number);
-      const [bd,bm] = (b.date||"").split("/").map(Number);
-      return am !== bm ? am - bm : ad - bd;
-    });
+    // Sort mismatches by date (dayDateOf handles the Dec -> Jan wrap)
+    mismatches.sort((a, b) => (+dayDateOf(a.date, now) || 0) - (+dayDateOf(b.date, now) || 0));
 
     const result = {
       status: mismatches.length === 0 ? "match" : "mismatch",
@@ -12861,7 +12804,6 @@ export default function App() {
   const [tsUploading,setTsUploading]=useState(false);
   const [tsProgress,setTsProgress]=useState(null);
   const [showPayslipUpload,setShowPayslipUpload]=useState(false);   // Diag sections start closed; alerts and shares open the right one
-  const [showQueueDiag,setShowQueueDiag]=useState(false);
   const [showDiagApp,setShowDiagApp]=useState(false);
   const [showDiagInfo,setShowDiagInfo]=useState(false);   // Diag → Diagnostics (v1.48.0)
   const [showDiagTimesheets,setShowDiagTimesheets]=useState(false);
@@ -12874,7 +12816,6 @@ export default function App() {
   const [backupLoading,setBackupLoading]=useState(false);
   const [tsPending,setTsPending]=useState(null); // extracted data awaiting confirmation
   const [tsResults,setTsResults]=useState([]);   // per-file outcome of a manual upload
-  const [tsLastUpload,setTsLastUpload]=useState(null);
   const [accumulated,setAccumulated]=useState({otHrs:0,weekendOtHrs:0,weeks:[],days:[],lastUpload:null});
   const accumulatedRef = useRef(accumulated);
   useEffect(() => { accumulatedRef.current = accumulated; }, [accumulated]);
@@ -12899,11 +12840,6 @@ export default function App() {
       }
     })();
   }, [tab, user, accumulated.days]);
-
-  // Opening the Timesheet tab checks the queue straight away.
-  React.useEffect(() => {
-    if (tab === "Timesheet" && tsSecret && user && isOwner && accReady) drainQueue();
-  }, [tab, tsSecret, user, isOwner, accReady, drainQueue]);
 
   // Auto-backup -- runs after data loads, if last backup was > 24h ago
   React.useEffect(() => {
@@ -13482,16 +13418,10 @@ export default function App() {
     return results;
   };
 
-  // Android Chrome sometimes populates input.files without ever firing change, so
-  // files can arrive from the event OR from us reading the input on return. Both
-  // routes come through here, and the signature stops a file being handled twice.
-  const intakePayslipFiles=async(files,input,{silent}={})=>{
-    setLastPickerEvent(new Date());
-    localStorage.setItem(SK.pickerEvent,String(Date.now()));
-    setPickerDeath(false);
-    setPickerStalled(false);
+  // Payslip PDFs picked by hand. The signature stops the same files being handled twice.
+  const intakePayslipFiles=async(files,input)=>{
     if(!files.length){
-      if(!silent)setMultiResults([{ok:false,name:"(no file)",err:"Picker returned no file — try selecting again"}]);
+      setMultiResults([{ok:false,name:"(no file)",err:"Picker returned no file — try selecting again"}]);
       if(input)input.value="";
       return;
     }
@@ -13501,35 +13431,9 @@ export default function App() {
     try { await processPayslipFiles(files); }
     finally { if(input)input.value=""; }
   };
-  // The latest intake, for the rescue below (a useCallback with no dependencies, so it must not
-  // hold on to the first render's copy, where the user wasn't signed in yet and nothing saved).
-  const intakePayslipRef=useRef(intakePayslipFiles);
-  intakePayslipRef.current=intakePayslipFiles;
   const handleUpload=async e=>{
     await intakePayslipFiles(Array.from(e.target.files||[]),e.target);
   };
-  // Returning to the app after a tap: read the input directly in case the event
-  // never came. Silent when empty - the user may simply have cancelled.
-  const rescuePayslipFiles=useCallback(async()=>{
-    const el=payslipInput.current;
-    if(!el)return;
-    const tap=parseInt(localStorage.getItem(SK.pickerTap))||0;
-    if(!tap||Date.now()-tap>3*60*1000)return;
-    const evt=parseInt(localStorage.getItem(SK.pickerEvent))||0;
-    if(evt>=tap)return;                       // the change event already handled it
-    const files=Array.from(el.files||[]);
-    if(!files.length)return;
-    await intakePayslipRef.current(files,el,{silent:true});
-  },[]);
-
-  // Re-check the input every time the app comes back to the foreground.
-  useEffect(()=>{
-    const onVisible=()=>{ if(!document.hidden) setTimeout(rescuePayslipFiles,180); };
-    const onFocus=()=>setTimeout(rescuePayslipFiles,180);
-    document.addEventListener("visibilitychange",onVisible);
-    window.addEventListener("focus",onFocus);
-    return ()=>{ document.removeEventListener("visibilitychange",onVisible); window.removeEventListener("focus",onFocus); };
-  },[rescuePayslipFiles]);
 
   // Android share-target intake: sw.js stashes shared PDFs in the "vaulted-share"
   // cache and redirects here. Once the user is signed in, pull them out, process
@@ -13581,8 +13485,6 @@ export default function App() {
   const sharedToPayslips=async files=>{
     setTab("Diag");
     setShowPayslipUpload(true);
-    setLastPickerEvent(new Date());
-    localStorage.setItem(SK.pickerEvent,String(Date.now()));
     await processPayslipFiles(files);
   };
   useEffect(()=>{
@@ -13965,6 +13867,16 @@ export default function App() {
     const m = mMatch ? parseInt(mMatch[1]) : 0;
     return Math.round((h + m / 60) * 100) / 100;
   };
+  // A timesheet's rows with the figures the app works from: holidays, part-day leave, weekday and weekend overtime.
+  const enrichTsDays = days => (days || []).map(d => {
+    const { isHoliday, isHalf, isPartialHol, holHrs: partialHolHrs } = normaliseHoliday(d.holiday);
+    const isWeekend = /^(sat|sun)/i.test(d.day || "");
+    const hrs = isHoliday ? 0 : parseHM(d.hours || "");
+    const holHrs = isPartialHol ? partialHolHrs : 0;
+    const otHrs = (isHoliday || isWeekend) ? 0 : Math.max(0, Math.round((hrs + holHrs - STD_DAY_HRS) * 100) / 100);
+    const wkOtHrs = (!isHoliday && isWeekend) ? hrs : 0;
+    return { ...d, hrs, holHrs, otHrs, wkOtHrs, isHoliday, isHalf, isPartialHol };
+  });
 
   // Normalise whatever JLI puts in the Holiday column into a standard value.
 // Returns: { isHoliday: bool, isHalf: bool, rawValue: string }
@@ -14639,11 +14551,18 @@ const calcTimesheetTotals = days => {
   };
   // A bill from an email (Claude read its amount): the Budget bill it's for, when the amount's changed. Only this
   // month's or later (one about an old bill changes nothing).
-  const autoBill = async (m, bill) => {
+  const autoBill = async (m, bill, t) => {
     const cur = billFnsRef.current;
     if (!cur) return;
     const hit = billForCompany(bill.company, cur.sharedBills, cur.glynBills, myPoliciesRef.current);
     if (!hit || isVariable(hit.bill)) return;
+    // A bill email for a bill in the Budget doesn't need him, changed amount or not: the Budget follows it (v1.49.0).
+    // Unless Claude's note says something's wrong (a missed or failed payment, arrears, something to do).
+    if (t && t.needs && !BILL_TROUBLE.test(String(t.why || ""))) {
+      const { error } = await supabase.from("mail_items").update({ needs: false, why: "Matches the Budget" }).eq("gmail_id", m.gmail_id);
+      if (error) console.error("Bill email not cleared:", error);
+      else { mailHome.reload(); setMailTick(x => x + 1); }
+    }
     const mk = String(bill.due || m.received_at || localISO()).slice(0, 7);
     if (!/^\d{4}-\d{2}$/.test(mk) || mk < localISO().slice(0, 7)) return;
     const from = Math.round(amountOf(hit.bill, mk) * 100) / 100;
@@ -14794,7 +14713,7 @@ const calcTimesheetTotals = days => {
             const { error: e2 } = await supabase.from("mail_items").update({ needs: t.needs, why: t.why, tag: t.tag, due: t.due, bill: t.bill, triaged_at: at, triage_model: x.model }).eq("gmail_id", x.m.gmail_id);
             if (e2) throw e2;
             did++;
-            if (t.bill) bills.push([x.m, t.bill]);
+            if (t.bill) bills.push([x.m, t.bill, t]);
           }
           if (data.length < 12) break;
         }
@@ -14805,21 +14724,9 @@ const calcTimesheetTotals = days => {
         triageBusy.current = false;
         if (did) { mailHome.reload(); setMailTick(t => t + 1); }
       }
-      for (const [m, b] of bills) { try { await autoBill(m, b); } catch (e) { console.error("Bill from email:", e); } }
+      for (const [m, b, t] of bills) { try { await autoBill(m, b, t); } catch (e) { console.error("Bill from email:", e); } }
     })();
   }, [user, isOwner, roleKnown, mfa.level, mailHome.data]);
-  // The timesheet secret to the server once, so timesheets can come in from his email.
-  const mailTsSent = useRef(false);
-  React.useEffect(() => {
-    if (mailTsSent.current || !user || !isOwner || !roleKnown || mfa.level !== "aal2" || !mailHome.data || !mailHome.data.linked) return;
-    const token = loadText(SK.tsSecret);
-    if (!token) return;
-    mailTsSent.current = true;
-    (async () => {
-      const st = await mailCall("status");
-      if (st && !st.error && st.linked && !st.timesheets) await mailCall("timesheet_key", { token });
-    })();
-  }, [isOwner, roleKnown, mfa.level, mailHome.data]);
   // Post's "Needs you" from the inbox: a payslip or document from email Vaulted couldn't use.
   const mailProblems = !isOwner || !roleKnown ? [] : inbox.items.filter(it => it.status === "error").map(it => ({
     key: "inbox:" + it.id, item: it,
@@ -17997,33 +17904,13 @@ const calcTimesheetTotals = days => {
               </div>
               {showPayslipUpload&&(<div style={{padding:"0 14px 14px",textAlign:"center"}}>
                 <p style={{fontSize:13,color:SUBTEXT,marginBottom:16}}>Select one or more payslip PDFs. They will be read and added to your history automatically.</p>
-                {pickerStalled&&!uploading&&(
-                  <div style={{background:"#0e1726",border:"1px solid #2a5a8a",borderRadius:8,padding:"10px 12px",marginBottom:10}}>
-                    <div style={{fontSize:13,fontWeight:700,color:"#8ec5ff",marginBottom:4}}>Picker didn't hand the file back</div>
-                    <div style={{fontSize:12.5,color:SUBTEXT,lineHeight:1.5}}>
-                      Android opened the picker but never returned the file, and it wasn't sitting on the input either.
-                      Open the PDF in your Files app and use <b>Share → Vaulted</b> instead — that route bypasses the picker entirely and works reliably.
-                    </div>
-                    <button onClick={()=>{haptic();localStorage.removeItem(SK.pickerTap);setPickerStalled(false);}} style={{marginTop:8,background:"#4a9eff22",border:"1px solid #2a5a8a",borderRadius:6,color:"#8ec5ff",fontSize:12.5,fontWeight:700,padding:"6px 12px",cursor:"pointer"}}>Dismiss</button>
-                  </div>
-                )}
-                {pickerDeath&&(
-                  <div style={{background:"#2a1500",border:"1px solid #ffb84a",borderRadius:8,padding:"10px 12px",marginBottom:10}}>
-                    <div style={{fontSize:13,fontWeight:700,color:"#ffb84a",marginBottom:4}}>⚠ Android reloaded the app while the file picker was open</div>
-                    <div style={{fontSize:12.5,color:"#c8a060",lineHeight:1.5}}>The selected file was lost with the old page. This is the silent-upload cause. Try again — if it repeats, we'll add a share-target route that bypasses the picker.</div>
-                    <button onClick={()=>{haptic();localStorage.removeItem(SK.pickerTap);setPickerDeath(false);}} style={{marginTop:8,background:"#ffb84a22",border:"1px solid #ffb84a",borderRadius:6,color:"#ffb84a",fontSize:12.5,fontWeight:700,padding:"6px 12px",cursor:"pointer"}}>Dismiss</button>
-                  </div>
-                )}
-                <label onClick={()=>{localStorage.setItem(SK.pickerTap,String(Date.now()));}} style={{display:"block",background:"#0d1117",border:"2px dashed #2a3050",borderRadius:10,padding:"24px 16px",cursor:uploading?"not-allowed":"pointer"}}>
-                  <input ref={payslipInput} type="file" accept="application/pdf" multiple onChange={handleUpload} onInput={handleUpload} disabled={uploading} style={{display:"none"}}/>
+                <label style={{display:"block",background:"#0d1117",border:"2px dashed #2a3050",borderRadius:10,padding:"24px 16px",cursor:uploading?"not-allowed":"pointer"}}>
+                  <input type="file" accept="application/pdf" multiple onChange={handleUpload} disabled={uploading} style={{display:"none"}}/>
                   {uploading
                     ?<div style={{textAlign:"center"}}><div style={{fontSize:20,marginBottom:6}}>⏳</div><div style={{color:"#4a9eff",fontSize:13.5}}>{uploadProgress||"Processing..."}</div></div>
                     :<div style={{textAlign:"center"}}><div style={{fontSize:20,marginBottom:6}}>☁️</div><div style={{color:"#4a9eff",fontSize:13.5,fontWeight:600}}>Tap to select PDFs</div><div style={{color:SUBTEXT,fontSize:12.5,marginTop:4}}>You can select multiple files at once</div></div>
                   }
                 </label>
-                <div style={{fontSize:11.5,color:SUBTEXT,marginTop:6,textAlign:"center"}}>
-                  Tap: {(()=>{const t=parseInt(localStorage.getItem(SK.pickerTap))||0;return t?new Date(t).toLocaleTimeString("en-GB"):"—";})()} · Event: {lastPickerEvent?lastPickerEvent.toLocaleTimeString("en-GB"):(()=>{const t=parseInt(localStorage.getItem(SK.pickerEvent))||0;return t?new Date(t).toLocaleTimeString("en-GB")+" (prev)":"—";})()} · Loads: {localStorage.getItem(SK.loadCount)||0}
-                </div>
               </div>)}
             </div>
             {multiResults.length>0&&(
@@ -18049,24 +17936,16 @@ const calcTimesheetTotals = days => {
                 <span style={{color:SUBTEXT,fontSize:14}}>{showDiagTimesheets?"⌃":"⌄"}</span>
               </div>
               {showDiagTimesheets&&(<div style={{padding:"0 14px 14px"}}>
-                <div style={{fontSize:11.5,color:SUBTEXT,fontWeight:700,letterSpacing:1,textTransform:"uppercase",marginBottom:8}}>Auto Import</div>
-                <div style={{fontSize:13,color:SUBTEXT,marginBottom:10,lineHeight:1.6}}>
-                  Paste your <span style={{color:"#4affd4",fontWeight:600}}>TIMESHEET_SECRET</span> from Vercel to enable automatic import from Gmail.
+                <div style={{fontSize:11.5,color:SUBTEXT,fontWeight:700,letterSpacing:1,textTransform:"uppercase",marginBottom:8}}>From your email</div>
+                <div style={{fontSize:13,color:SUBTEXT,marginBottom:12,lineHeight:1.6}}>
+                  JLI's timesheet emails come in by themselves (from your Gmail, under Connections).
+                  {tsInbox.items.filter(x=>x.status==="error").map(x=>(
+                    <div key={x.id} style={{marginTop:8,color:"#ff6b8a"}}>
+                      ⚠ {x.subject||"A timesheet email"}: {x.note||"it couldn't be read"}
+                      <button onClick={()=>{haptic();tsInbox.mark(x,"new");}} style={{marginLeft:8,background:"#1a2535",border:"1px solid #4a9eff",borderRadius:6,color:"#4a9eff",fontSize:12.5,fontWeight:700,padding:"4px 10px",cursor:"pointer"}}>Try again</button>
+                    </div>
+                  ))}
                 </div>
-                <input
-                  type="password"
-                  placeholder="Paste secret here..."
-                  value={tsSecret}
-                  onChange={e=>{setTsSecret(e.target.value);save(SK.tsSecret,e.target.value);}}
-                  style={{width:"100%",boxSizing:"border-box",background:"#0d1117",border:"1px solid #1e2535",borderRadius:8,color:"#e8eaf0",fontSize:13.5,padding:"10px 12px",fontFamily:"inherit",marginBottom:8}}
-                />
-                {tsSecret?(
-                  <div style={{fontSize:12.5,color:"#00c88c",marginBottom:4}}>✅ Secret saved — checking every minute</div>
-                ):(
-                  <div style={{fontSize:12.5,color:SUBTEXT,marginBottom:4}}>No secret set — auto-import disabled</div>
-                )}
-                {tsLastEmail&&<div style={{fontSize:12,color:SUBTEXT,marginBottom:12}}>Last email ID: {tsLastEmail.slice(0,12)}...</div>}
-                {!tsLastEmail&&<div style={{marginBottom:12}}/>}
 
                 <div style={{fontSize:11.5,color:SUBTEXT,fontWeight:700,letterSpacing:1,textTransform:"uppercase",marginBottom:8}}>Manual Upload <span style={{color:SUBTEXT,fontWeight:400,fontSize:11,textTransform:"none"}}>· backup option</span></div>
                 <label style={{display:"block",background:"#0d1117",border:"2px dashed #2a3050",borderRadius:10,padding:"20px 16px",cursor:tsUploading?"not-allowed":"pointer",marginBottom:tsPending?12:0}}>
@@ -18080,18 +17959,13 @@ const calcTimesheetTotals = days => {
                   <div key={i} style={{fontSize:12.5,color:"#ff6b8a",marginTop:6}}>⚠ {r.file}: {r.err}</div>
                 ))}
                 {tsPending&&(()=>{
-                  const STD=8.25;
-                  const enrichedNew=tsPending.days.map(d=>{
-                    const hrs=parseHM(d.hours);
-                    const isWeekend=d.day.toLowerCase().startsWith("sat")||d.day.toLowerCase().startsWith("sun");
-                    return{...d,hrs,otHrs:isWeekend?0:Math.max(0,Math.round((hrs-STD)*100)/100),wkOtHrs:isWeekend?hrs:0};
-                  });
+                  // The same merge as Apply (the new days win, this pay period only) and the same overtime as the Pay Calc.
                   const seen=new Set();
-                  const merged=[...(accumulated.days||[]),...enrichedNew]
-                    .sort((a,b)=>{const[ad,am]=(a.date||"").split("/").map(Number);const[bd,bm]=(b.date||"").split("/").map(Number);return am!==bm?am-bm:ad-bd;})
+                  const merged=[...enrichTsDays(tsPending.days).filter(d=>inCurrentPeriod(d)),...(accumulated.days||[])]
                     .filter(d=>{const k=d.date+"_"+d.day;if(seen.has(k))return false;seen.add(k);return true;});
-                  const projOT=Math.round(merged.reduce((s,d)=>s+(d.otHrs||0),0)*100)/100;
-                  const projWknd=Math.round(merged.reduce((s,d)=>s+(d.wkOtHrs||0),0)*100)/100;
+                  const net=netOvertime(merged);
+                  const projOT=net.otHrs;
+                  const projWknd=net.weekendOtHrs;
                   return(
                     <div style={{background:"#0d1a10",border:"1px solid #1a4030",borderRadius:10,padding:14,marginBottom:12}}>
                       <div style={{fontSize:12.5,fontWeight:700,color:"#00c88c",letterSpacing:1,textTransform:"uppercase",marginBottom:10}}>✓ Extracted — {tsPending.days.length} days</div>
@@ -18121,78 +17995,25 @@ const calcTimesheetTotals = days => {
                   );
                 })()}
 
-                {tsSecret&&(
-                  <div style={{marginTop:12,background:"#0d1117",border:"1px solid #1e2535",borderRadius:8,overflow:"hidden"}}>
-                    <div onClick={()=>{haptic();setShowQueueDiag(v=>!v);}} style={{padding:"10px 12px",cursor:"pointer",display:"flex",justifyContent:"space-between",alignItems:"center"}}>
-                      <div style={{fontSize:11.5,color:SUBTEXT,fontWeight:700,letterSpacing:1,textTransform:"uppercase"}}>Queue Diagnostics</div>
-                      <span style={{color:SUBTEXT,fontSize:12.5}}>{showQueueDiag?"⌃":"⌄"}</span>
-                    </div>
-                    {showQueueDiag&&(<div style={{padding:"0 10px 10px"}}>
-                      <div style={{display:"flex",gap:6}}>
-                        <button onClick={async()=>{
-                          haptic("medium");
-                          try{
-                            const r=await fetch("/api/timesheet",{headers:{"x-timesheet-token":tsSecret}});
-                            const d=await r.json();
-                            const cnt=d.remaining||(d.status==="pending"?1:0);
-                            setTsMsg(`Queue: ${cnt} item${cnt!==1?"s":""} waiting`);
-                            setTimeout(()=>setTsMsg(""),4000);
-                          }catch(e){setTsMsg("⚠️ Check failed");}
-                        }} style={{flex:1,background:"#1a2535",border:"1px solid #4a9eff",borderRadius:6,color:"#4a9eff",fontSize:12.5,fontWeight:700,padding:"8px",cursor:"pointer"}}>Check Queue</button>
-                        <button onClick={async()=>{
-                          haptic("medium");
-                          if(!window.confirm("Clear ALL queued timesheets? This deletes them from the server queue."))return;
-                          let cleared=0;
-                          for(let i=0;i<50;i++){
-                            const r=await fetch("/api/timesheet",{method:"DELETE",headers:{"x-timesheet-token":tsSecret}});
-                            const d=await r.json();
-                            cleared++;
-                            if((d.remaining||0)===0)break;
-                          }
-                          setTsMsg(`✓ Cleared ${cleared} item${cleared!==1?"s":""}`);
-                          setTimeout(()=>setTsMsg(""),4000);
-                        }} style={{flex:1,background:"#2a1a1a",border:"1px solid #ff6b8a",borderRadius:6,color:"#ff6b8a",fontSize:12.5,fontWeight:700,padding:"8px",cursor:"pointer"}}>Clear Queue</button>
-                      </div>
-                      <button onClick={()=>{
-                        haptic("medium");
-                        localStorage.removeItem(SK.tsLastEmail);
-                        setTsLastEmail("");
-                        setTsMsg("✓ Last email cleared — will re-poll");
-                        setTimeout(()=>setTsMsg(""),4000);
-                      }} style={{marginTop:6,width:"100%",background:"#1a1500",border:"1px solid #ffb84a",borderRadius:6,color:"#ffb84a",fontSize:12.5,fontWeight:700,padding:"8px",cursor:"pointer"}}>Reset Last Email ID</button>
-                      <button onClick={()=>{
-                        haptic("medium");
-                        // Never rescan (and save) before the saved hours have loaded.
-                        if(!accReadyRef.current){setTsMsg("⚠️ Your hours are still loading — try again in a moment");setTimeout(()=>setTsMsg(""),4000);return;}
-                        const STD=8.25;
-                        const rescanned=(accumulated.days||[]).map(d=>{
-                          const norm=normaliseHoliday(d.holiday);
-                          const{isHoliday,isHalf,isPartialHol,holHrs:partialHolHrs}=norm;
-                          const isWeekend=d.day.toLowerCase().startsWith("sat")||d.day.toLowerCase().startsWith("sun");
-                          const hrs=isHoliday?0:parseHM(d.hours);
-                          const holHrs=isPartialHol?partialHolHrs:0;
-                          const effectiveHrs=hrs+holHrs;
-                          const otHrs=(isHoliday||isWeekend)?0:Math.max(0,Math.round((effectiveHrs-STD)*100)/100);
-                          const wkOtHrs=(!isHoliday&&isWeekend)?hrs:0;
-                          return{...d,hrs,holHrs,otHrs,wkOtHrs,isHoliday,isHalf,isPartialHol};
-                        });
-                        const totalOtHrs=Math.round(rescanned.reduce((s,d)=>s+(d.otHrs||0),0)*100)/100;
-                        const totalWkndHrs=Math.round(rescanned.reduce((s,d)=>s+(d.wkOtHrs||0),0)*100)/100;
-                        const newAcc={...accumulated,otHrs:totalOtHrs,weekendOtHrs:totalWkndHrs,days:rescanned};
-                        accumulatedRef.current=newAcc;
-                        accWrites.current++;
-                        setAccumulated(newAcc);
-                        if(user)db.saveAccumulator(user.id,newAcc,new Date().toISOString()).catch(e=>console.error("Rescan save failed:",e));
-                        const pt=currentPeriodTotals(rescanned);
-                        setC("otHrs",pt.otHrs);
-                        setC("weekendOtHrs",pt.weekendOtHrs);
-                        setC("holidayHrs",pt.holidayHrs);
-                        setTsMsg(`✓ ${rescanned.length} days rescanned`);
-                        setTimeout(()=>setTsMsg(""),4000);
-                      }} style={{marginTop:6,width:"100%",background:"#0d1a1a",border:"1px solid #4affd4",borderRadius:6,color:"#4affd4",fontSize:12.5,fontWeight:700,padding:"8px",cursor:"pointer"}}>🔄 Rescan stored days</button>
-                    </div>)}
-                  </div>
-                )}
+                <button onClick={()=>{
+                  haptic("medium");
+                  // Never rescan (and save) before the saved hours have loaded.
+                  if(!accReadyRef.current){setTsMsg("⚠️ Your hours are still loading — try again in a moment");setTimeout(()=>setTsMsg(""),4000);return;}
+                  const rescanned=enrichTsDays(accumulated.days||[]);
+                  const totalOtHrs=Math.round(rescanned.reduce((s,d)=>s+(d.otHrs||0),0)*100)/100;
+                  const totalWkndHrs=Math.round(rescanned.reduce((s,d)=>s+(d.wkOtHrs||0),0)*100)/100;
+                  const newAcc={...accumulated,otHrs:totalOtHrs,weekendOtHrs:totalWkndHrs,days:rescanned};
+                  accumulatedRef.current=newAcc;
+                  accWrites.current++;
+                  setAccumulated(newAcc);
+                  if(user)db.saveAccumulator(user.id,newAcc,new Date().toISOString()).catch(e=>console.error("Rescan save failed:",e));
+                  const pt=currentPeriodTotals(rescanned);
+                  setC("otHrs",pt.otHrs);
+                  setC("weekendOtHrs",pt.weekendOtHrs);
+                  setC("holidayHrs",pt.holidayHrs);
+                  setTsMsg(`✓ ${rescanned.length} days rescanned`);
+                  setTimeout(()=>setTsMsg(""),4000);
+                }} style={{marginTop:12,width:"100%",background:"#0d1a1a",border:"1px solid #4affd4",borderRadius:6,color:"#4affd4",fontSize:12.5,fontWeight:700,padding:"8px",cursor:"pointer"}}>🔄 Rescan stored days</button>
                 {tsMsg&&(
                   <div style={{marginTop:10,padding:"10px 12px",borderRadius:8,background:tsMsg.startsWith("✓")?"#0a1a10":"#2a0f15",border:"1px solid "+(tsMsg.startsWith("✓")?"#1a4030":"#5a1a2a"),color:tsMsg.startsWith("✓")?"#00c88c":"#ff6b8a",fontSize:13,textAlign:"center"}}>
                     {tsMsg}
@@ -18242,7 +18063,7 @@ const calcTimesheetTotals = days => {
                 </div>
                 <div style={{marginTop:12,paddingTop:12,borderTop:"1px solid #1a1f2e"}}>
                   <div style={{fontSize:11.5,color:SUBTEXT,fontWeight:700,letterSpacing:1,textTransform:"uppercase",marginBottom:8}}>PWA / Sync</div>
-                  <DiagProbe prompt={pwaPrompt} user={user}/>
+                  <AppStatus user={user}/>
                   <div style={{marginTop:10,paddingTop:10,borderTop:"1px solid #1a1f2e"}}>
                     {dbError?(
                       <div style={{background:"#1a0a0a",border:"1px solid #3a1a1a",borderRadius:8,padding:"10px 12px"}}>

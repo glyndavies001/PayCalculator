@@ -13,7 +13,8 @@ voice ("Defaulted" means Vaulted, "Holly" means Hollie). Feature notes are in th
 - Bump `APP_VERSION` and add a `WHATS_NEW` entry (`owner: true` / `partner: true` for one phone only).
 - Mobile first. No grey text: captions use `SUBTEXT` (#a8e0ff).
 - localStorage keys use the `vaulted_*` prefix (`SK`); never rename one.
-- Everything stays in `src/App.js` (Glyn prefers one file). Forecasts assume no overtime.
+- Code lives in `src/App.js` for now. Glyn agreed (19 Dec 2026) to split it into files: see the Project doc
+  `claude/vaulted-cleanup-plan.md` (release 2). Forecasts assume no overtime.
 
 ## Before pushing to main (Vercel puts it live on both phones straight away)
 1. `CI=true npx react-scripts build`. The build fails on a misplaced React hook (`react-hooks/rules-of-hooks`). In
@@ -35,6 +36,8 @@ voice ("Defaulted" means Vaulted, "Holly" means Hollie). Feature notes are in th
 ## Where things are
 - Supabase project `yfbarahnwcrwewtpithb`. Edge functions in `supabase/functions` (deployed with verify_jwt off;
   each checks the caller itself), migrations in `supabase/migrations`.
-- Vercel project `prj_RMmaS6ythArQbSi7uLvGztgAGLEi`, live at pay-calculator-iota.vercel.app; serverless functions
-  in `api/` (`claude.js`, `timesheet.js`).
+- Vercel project `prj_RMmaS6ythArQbSi7uLvGztgAGLEi`, live at pay-calculator-iota.vercel.app; serverless function
+  `api/claude.js` (every Claude call goes through it).
+- Timesheets (v1.49.0): the inbox function keeps JLI's timesheet emails in `timesheet_emails`; Glyn's phone has Claude
+  read each one and adds the days. There's no timesheet secret or queue any more.
 - Roles: `profiles.role` is `owner` (Glyn, with two-step) or `partner` (Hollie).

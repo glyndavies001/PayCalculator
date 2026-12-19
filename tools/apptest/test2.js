@@ -1,6 +1,7 @@
 // Checks from v1.46.2 on: payslips from email added on top by themselves (or to the month they make up for), Undo, no double
 // adding, a re-issued copy still asking, and the filing decision for documents from email; the Car page (v1.47.x);
-// the Calendar page's colours and key (v1.47.4); Post's new look, Claude's flags and Diag's Connections (v1.48.0).
+// the Calendar page's colours and key (v1.47.4); Post's new look, Claude's flags and Diag's Connections (v1.48.0);
+// timesheets from email (v1.49.0).
 // node test2.js <port>
 // Playwright from the sandbox's tools (or one installed alongside); the system Chrome when there is one.
 const { chromium } = (() => { try { return require("/opt/npm-tools/node_modules/playwright"); } catch (e) { return require("playwright"); } })();
@@ -608,6 +609,35 @@ const near = (a, b) => Math.abs(Number(a) - Number(b)) < 0.001;
       await page.screenshot({ path: "/tmp/apptest/diag-owner.png", fullPage: true });
     } else ok(!t.includes("Gmail") && !t.includes("Google Calendar"), "partner: not Glyn's Gmail or Calendar");
     ok(errs.length === 0, who + ": no errors", errs);
+    await page.close();
+  }
+
+  console.log("P. Timesheets from email (v1.49.0): read, added and marked done; one Claude can't read waits with why");
+  {
+    const d = new Date(), dd = String(d.getDate()).padStart(2, "0"), mm = String(d.getMonth() + 1).padStart(2, "0");
+    const days = [{ date: dd + "/" + mm, day: ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"][d.getDay()], hours: "9h 15m", holiday: "" }];
+    const tsRow = id => ({ id, user_id: OWNER, gmail_id: "g-" + id, subject: "Your Timesheet Summary - 2026-12-14 to 2026-12-20",
+      received_at: new Date().toISOString(), body: "Date | Day | In | Out | Hours | Holiday", status: "new", note: null });
+    const { page, errs } = await open(browser, { ...seed([OCT, NOV], []), timesheet_emails: [tsRow("t1")] }, days);
+    ok(await waitFor(page, () => (window.__db.timesheet_emails || []).some(x => x.id === "t1" && x.status === "done"), null, 20000), "the email was read and marked done");
+    const db = await dbOf(page);
+    const acc = (db.timesheet_accumulator || [])[0];
+    const got = acc && acc.data && (acc.data.days || []).find(x => x.date === days[0].date);
+    ok(!!got && near(got.hrs, 9.25), "its day is in the saved hours", acc && acc.data);
+    ok(db.auto_done.some(x => /^lock:timesheet:t1:\d+$/.test(x.ref)), "a lock was taken first");
+    ok(errs.length === 0, "no errors", errs);
+    await page.close();
+  }
+  {
+    const tsRow = { id: "t2", user_id: OWNER, gmail_id: "g-t2", subject: "Your Timesheet Summary - 2026-12-14 to 2026-12-20",
+      received_at: new Date().toISOString(), body: "Something else", status: "new", note: null };
+    const { page, errs } = await open(browser, { ...seed([OCT, NOV], []), timesheet_emails: [tsRow] }, "Sorry, I can't see a timesheet in that.");
+    ok(await waitFor(page, () => (window.__db.timesheet_emails || []).some(x => x.id === "t2" && x.status === "error"), null, 20000), "an unreadable one is marked error");
+    const db = await dbOf(page);
+    const row = (db.timesheet_emails || []).find(x => x.id === "t2");
+    ok(row && /No days found/.test(row.note || ""), "with why", row && row.note);
+    ok(!db.auto_done.some(x => /^lock:timesheet:t2:/.test(x.ref)), "its lock was let go");
+    ok(errs.length === 0, "no errors", errs);
     await page.close();
   }
 

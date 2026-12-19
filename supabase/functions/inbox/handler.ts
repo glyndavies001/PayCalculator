@@ -6,7 +6,8 @@
 //     Policies in the private inbox bucket and inbox_items: his phone saves the payslips and files the documents,
 //   • reads JLI's rota ("Your Shift Schedule - Week N") into work_shifts, which his phone puts in the calendar
 //     (from JLI's system, from his manager's own address since Week 51, or forwarded by him: v1.47.3),
-//   • sends JLI's timesheets ("Your Timesheet Summary") to /api/timesheet, as his old timesheet script did.
+//   • keeps JLI's timesheets ("Your Timesheet Summary") in timesheet_emails, where his phone has Claude read them and
+//     adds the days (v1.49.0; before that they went to /api/timesheet with a secret, as his old timesheet script did).
 // His phone has Claude read each email for Post's flags. Nothing is ever sent, changed or deleted in Gmail.
 //
 // GET  …/inbox/callback?code=…&state=…          Google sends Glyn back here after he agrees
@@ -16,7 +17,6 @@
 // POST …/inbox {action:"thread", thread}          an email's whole conversation, for Post (two-step, v1.48.0)
 // POST …/inbox {action:"link"}                    the Google sign-in address (two-step)
 // POST …/inbox {action:"unlink"}                  forget the sign-in and Post's list (two-step)
-// POST …/inbox {action:"timesheet_key", token}    the timesheet secret from his phone (two-step)
 // POST …/inbox {action:"cron"} + x-cron-key       from the database scheduler, every 30 minutes
 //
 // Glyn only (profiles.role 'owner'). Google's access is never revoked here: grants are per Google account and
@@ -104,7 +104,7 @@ export async function config() {
   const [inb, cal] = await Promise.all([db("GET", "inbox_config?select=key,value"), db("GET", "cal_config?select=key,value")]);
   const i = Object.fromEntries((inb || []).map(r => [r.key, r.value]));
   const c = Object.fromEntries((cal || []).map(r => [r.key, r.value]));
-  return { id: c.client_id || "", secret: c.client_secret || "", cronKey: i.cron_key || "", password: i.payslip_password || "", tsToken: i.timesheet_token || "" };
+  return { id: c.client_id || "", secret: c.client_secret || "", cronKey: i.cron_key || "", password: i.payslip_password || "" };
 }
 const ready = cfg => !!(cfg.id && cfg.secret);
 const linkedOk = l => !!(l && l.refresh_token);
@@ -639,15 +639,15 @@ async function saveRota(owner, rota, row) {
     title: (rota.week ? "Week " + rota.week + "'s shifts" : "Your shifts") + " in your calendar", detail: rotaLine(rota.days),
   }], "resolution=ignore-duplicates,return=minimal");
 }
-// To /api/timesheet, as the old Google script did (Claude reads it there; his phone takes it from the queue).
-async function sendTimesheet(cfg, row, text) {
-  if (!cfg.tsToken) return { ok: false, why: "no_token" };
-  const res = await fetch(`${APP_URL}/api/timesheet`, {
-    method: "POST", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ token: cfg.tsToken, emailId: row.gmail_id, emailBody: text, emailSubject: row.subject || "", emailDate: row.received_at }),
-  });
-  const data = await res.json().catch(() => ({}));
-  return { ok: res.ok, why: res.ok ? String(data.status || "queued") : res.status === 401 ? "token" : `http ${res.status}` };
+// Into timesheet_emails (v1.49.0): his phone has Claude read it and adds the days to Timesheet, as it does with
+// payslips. One row per email; a second look at the same email changes nothing.
+async function keepTimesheet(owner, row, text) {
+  const body = String(text || "").slice(0, 60000);
+  if (!body.trim()) return false;
+  await db("POST", "timesheet_emails?on_conflict=user_id,gmail_id", [{
+    user_id: owner, gmail_id: row.gmail_id, subject: row.subject || null, received_at: row.received_at || null, body,
+  }], "resolution=ignore-duplicates,return=minimal");
+  return true;
 }
 // One new email: into Post, and whatever goes with it. Anything that fails is logged, and the email still
 // lists (a timesheet that didn't go is tried again by the next run).
@@ -687,10 +687,8 @@ async function takeMessage(ctx, id) {
     } else if (kind === "timesheet") {
       if (Date.parse(row.received_at) < linkedMs - TS_MARGIN_MS) {   // the old script had it
         row.handled = "timesheet"; row.handled_note = "Already in Timesheet";
-      } else {
-        const s = await sendTimesheet(cfg, row, textOf(msg));
-        if (s.ok) { row.handled = "timesheet"; row.handled_note = "Vaulted added it to Timesheet"; }
-        else if (s.why !== "no_token") console.error("timesheet", s.why);
+      } else if (await keepTimesheet(owner, row, textOf(msg))) {
+        row.handled = "timesheet"; row.handled_note = "Vaulted added it to Timesheet";
       }
     }
   } catch (e) {
@@ -700,17 +698,15 @@ async function takeMessage(ctx, id) {
   await db("POST", "mail_items?on_conflict=gmail_id", [row], "resolution=ignore-duplicates,return=minimal");
   return row;
 }
-// Timesheets that didn't go (no timesheet secret yet, or /api/timesheet was down): a few each run.
+// Timesheets that weren't kept when they came in (a failed write, say): a few each run.
 async function retryTimesheets(ctx) {
-  if (!ctx.cfg.tsToken) return 0;
   const since = iso(Math.max(ctx.linkedMs - TS_MARGIN_MS, Date.now() - 7 * DAY));
   const rows = (await db("GET", `mail_items?user_id=eq.${ctx.owner}&handled=is.null&from_addr=like.${enc("*jlitrading.co.uk")}&subject=ilike.${enc("*timesheet summary*")}&received_at=gte.${enc(since)}&select=gmail_id,subject,received_at&order=received_at.asc&limit=3`)) || [];
   let n = 0;
   for (const row of rows) {
     const r = await call(ctx.link, ctx.cfg, `/messages/${enc(row.gmail_id)}`, { format: "full" });
     if (!r.ok) continue;
-    const s = await sendTimesheet(ctx.cfg, row, textOf(r.data));
-    if (!s.ok) break;
+    if (!(await keepTimesheet(ctx.owner, row, textOf(r.data)))) continue;
     await db("PATCH", `mail_items?gmail_id=eq.${enc(row.gmail_id)}`, { handled: "timesheet", handled_note: "Vaulted added it to Timesheet" }, "return=minimal");
     n++;
   }
@@ -775,6 +771,7 @@ export async function sync(cfg) {
     const resent = await retryTimesheets(ctx);
     const rotas = await retryRotas(ctx);
     await db("DELETE", `mail_items?user_id=eq.${owner}&received_at=lt.${enc(iso(started - KEEP_DAYS * DAY))}`, null, "return=minimal");
+    await db("DELETE", `timesheet_emails?user_id=eq.${owner}&status=eq.done&done_at=lt.${enc(iso(started - KEEP_DAYS * DAY))}`, null, "return=minimal");
     const patch = { last_error: null };
     if (fresh.length <= MAX_NEW) patch.synced_at = iso(started);   // caught up (otherwise the rest next time, from the same place)
     await putLink(patch);
@@ -919,7 +916,7 @@ export async function handler(req) {
         consentedAt: linked ? link.consented_at || null : null,
         syncedAt: linked ? link.synced_at || null : null,
         problem: linked && link.last_error ? String(link.last_error).slice(0, 160) : null,
-        timesheets: !!cfg.tsToken, redirect: redirectUri(),
+        redirect: redirectUri(),
       });
     }
     if (body.action === "check") {
@@ -952,12 +949,6 @@ export async function handler(req) {
       await putLink({ access_token: null, refresh_token: null, access_expires: null, scope: null, status: null, last_error: null, pending_state: null, pending_at: null, sync_lock: null });
       await db("DELETE", `mail_items?user_id=eq.${user.id}`, null, "return=minimal");
       return json({ linked: false });
-    }
-    if (body.action === "timesheet_key") {
-      const token = String(body.token || "").trim();
-      if (token.length < 8 || token.length > 200 || /\s/.test(token)) return json({ error: "bad_token" }, 400);
-      await upsert("inbox_config", [{ key: "timesheet_token", value: token, updated_at: iso(Date.now()) }], "key");
-      return json({ timesheets: true });
     }
     return json({ error: "action" }, 400);
   } catch (e) {
